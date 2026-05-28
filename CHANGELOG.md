@@ -1,3 +1,7 @@
+## 1.4.0
+* Support multi-term name, branch, and tag filters by splitting filter text on spaces and requiring every term to match
+* Support negative filter terms with `!`, such as `!Cou` or `!Cou si`
+
 ## 1.3.1
 * Fix tag persistence so adding, removing, or clearing tags from one subfolder no longer deletes the on-disk tags of repositories discovered from a different subfolder
 

@@ -20,10 +20,17 @@ filterMap repos repoFilters =
     applyFilters :: FilePath -> RepoStatus -> RepoFilters -> Bool
     applyFilters key status filters =
       let passesDirty = not (filterDirty filters) || (statusPulls status > 0 || statusPushes status > 0 || statusModified status > 0)
-          passesName = null (filterName filters) || toLowerCase (filterName filters) `isInfixOf` toLowerCase (getRepoName key)
-          passesBranch = null (filterBranch filters) || toLowerCase (filterBranch filters) `isInfixOf` toLowerCase (statusBranch status)
-          passesTag = null (filterTag filters) || toLowerCase (filterTag filters) `isInfixOf` toLowerCase (statusTags status)
+          passesName = matchesFilterText (filterName filters) (getRepoName key)
+          passesBranch = matchesFilterText (filterBranch filters) (statusBranch status)
+          passesTag = matchesFilterText (filterTag filters) (statusTags status)
       in  passesDirty && passesName && passesBranch && passesTag
+
+matchesFilterText :: String -> String -> Bool
+matchesFilterText filterText target = all matchesToken (words filterText)
+  where
+    loweredTarget = toLowerCase target
+    matchesToken ('!':token) = null token || not (toLowerCase token `isInfixOf` loweredTarget)
+    matchesToken token       = toLowerCase token `isInfixOf` loweredTarget
 
 getPrint :: Int -> FilePath -> RepoStatus -> String
 getPrint maxLength dir status =

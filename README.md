@@ -1,6 +1,6 @@
 # RepoConductor
 
-[![Version](https://img.shields.io/badge/version-1.3.1-blue)](https://github.com/shichirouji21/RepoConductor/releases/tag/v1.3.1)
+[![Version](https://img.shields.io/badge/version-1.4.0-blue)](https://github.com/shichirouji21/RepoConductor/releases/tag/v1.4.0)
 [![AUR](https://img.shields.io/badge/AUR-repoconductor--bin-1793d1)](https://aur.archlinux.org/packages/repoconductor-bin)
 [![License](https://img.shields.io/badge/license-BSD--2--Clause-green)](LICENSE)
 
@@ -9,7 +9,7 @@ RepoConductor is a terminal dashboard for managing many Git repositories at once
 Run it from a directory such as `~/repos`, and it recursively discovers Git repositories below the current working directory. From there, you can inspect status, filter repositories, run common Git actions, open `lazygit`, and organize repositories with local tags.
 
 ```text
-[RepoConductor] (v1.3.1)
+[RepoConductor] (v1.4.0)
 
 Name                    Branch          <-   ->   M    Job   Tag
 
@@ -215,6 +215,15 @@ If a repository has a tag checked out, RepoConductor shows the tag name instead 
 | `T` | Filter by RepoConductor tag. |
 
 Filters affect both the displayed repositories and subsequent actions.
+
+Name, branch, and tag filters accept multiple space-separated terms. All terms must match. Prefix a term with `!` to exclude repositories containing that term:
+
+```text
+Cou        show entries containing "Cou"
+!Cou       hide entries containing "Cou"
+!Cou si    hide entries containing "Cou" and show only entries containing "si"
+api !old   show entries containing "api" but not "old"
+```
 
 ### Actions
 
