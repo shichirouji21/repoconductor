@@ -102,6 +102,40 @@ nix shell github:shichirouji21/RepoConductor
 
 The flake installs the binary plus bash, zsh, and fish completion files. It works on `x86_64-linux`, `aarch64-linux`, `x86_64-darwin`, and `aarch64-darwin`.
 
+For NixOS, nix-darwin, or Home Manager flakes, add RepoConductor as an input:
+
+```nix
+inputs.RepoConductor.url = "github:shichirouji21/RepoConductor";
+```
+
+Then install the package directly from the input:
+
+```nix
+environment.systemPackages = [
+  inputs.RepoConductor.packages.${pkgs.stdenv.hostPlatform.system}.default
+];
+```
+
+Home Manager uses `home.packages` instead:
+
+```nix
+home.packages = [
+  inputs.RepoConductor.packages.${pkgs.stdenv.hostPlatform.system}.default
+];
+```
+
+Or enable the overlay and install it as `pkgs.repoconductor`:
+
+```nix
+nixpkgs.overlays = [
+  inputs.RepoConductor.overlays.default
+];
+
+environment.systemPackages = with pkgs; [
+  repoconductor
+];
+```
+
 ### From Source
 
 Requirements:
