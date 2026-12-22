@@ -37,6 +37,19 @@ terminalTests = testGroup "terminal"
               waitFor terminal "finished"
               text <- plain <$> transcript terminal
               length (filter ("line" `B.isPrefixOf`) (C.lines text)) @?= 20000
+      , localOption (mkTimeout 20000000) $
+        testCase "ends a program whose output nobody has read, as when a test fails" $ withSandbox $ \sandbox ->
+          onTerminal (productEnvironment sandbox) (sandboxRoot sandbox) "/bin/sh"
+            ["-c", "i=0; while :; do i=$((i+1)); echo $i > progress; echo unread; done"] $ \_ ->
+              -- Nobody reads: the terminal fills up and the program blocks in the middle of a line.
+              eventually "a program that waits for its reader" $ do
+                let progress = do
+                      there <- doesFileExist (sandboxRoot sandbox </> "progress")
+                      if there then B.readFile (sandboxRoot sandbox </> "progress") else return ""
+                before <- progress
+                threadDelay 200000
+                now <- progress
+                return (if before == now && not (B.null now) then Just () else Nothing)
       ]
   , testGroup "fresh key"
       [ testCase "keys typed while the program works do not answer" $ withHost $ \sandbox terminal -> do

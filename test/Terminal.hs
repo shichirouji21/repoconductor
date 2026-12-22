@@ -63,8 +63,10 @@ onTerminal environment directory executable arguments = bracket start stop
       return terminal
     stop terminal = do
       _ <- try (signalProcess sigKILL (programId terminal)) :: IO (Either IOException ())
-      _ <- waitForProcess (program terminal)
+      -- In this order: on macOS a program that leads its terminal's session does not finish ending before its output
+      -- is read or the terminal is gone.
       closeTerminal terminal
+      () <$ waitForProcess (program terminal)
 
 foreign import ccall unsafe "login_tty" c_login_tty :: CInt -> IO CInt
 
