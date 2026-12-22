@@ -291,6 +291,8 @@ operationTests = testGroup "unfinished operations are refused before and after t
       write path "b" "changed\n"
       plan <- planFor sandbox TrackedOnly path
       planChanges plan @?= [Change "b" Modified InIndex]
+      publishNow sandbox TrackedOnly path plan >>= isPublished
+      committed sandbox path >>= (@?= [("b", Modified)])
 
 -- ---------------------------------------------------------------------------
 -- Which repository
@@ -436,6 +438,7 @@ upstreamTests = testGroup "branch and upstream"
       write clean "a" "dirty\n"
       plan <- planFor sandbox TrackedOnly clean
       planChanges plan @?= [Change "a" Modified InIndex]
+      publishNow sandbox TrackedOnly clean plan >>= isPublished
 
 -- ---------------------------------------------------------------------------
 -- Plan and commit agree
@@ -699,8 +702,12 @@ commitTests = testGroup "the commit" $
       forM_ [TrackedOnly, WithUntracked] $ \inclusion -> do
         plan <- planFor sandbox inclusion path
         before <- snapshot sandbox path
+        forgetCalls sandbox
         publishNow sandbox inclusion path plan >>= (@?= NotCommitted "no" [])
         snapshot sandbox path >>= assertUnchanged "the repository" before
+        calls <- map callArguments . writingCalls <$> recordedCalls sandbox
+        sort calls @?= sort (["commit", "-a", "-m", "message"] : if inclusion == TrackedOnly then [] else
+          [["update-index", "--add", "-z", "--stdin"], ["update-index", "--force-remove", "-z", "--stdin"]])
       ran <- B.readFile (path </> ".git" </> "hook-ran")
       length (C.lines ran) @?= 2
       -- Without the hook the same repository is published.
@@ -1020,6 +1027,34 @@ pushTests = testGroup "the push moves one branch to one commit"
       remoteReferences sandbox (repoRemote repo) >>= (@?= Map.insert "refs/heads/main" (planHead plan) before)
       git ["config", "--local", "--list"] >>= (@?= configuration)
       decideFor sandbox TrackedOnly path >>= (@?= NothingToDo 0 [])
+  , testCase "existing commits go out although a file was staged and set back" $ withSandbox $ \sandbox -> do
+      -- The status lists that file, but there is nothing to commit.
+      repo <- newRepo sandbox "repo"
+      let path = repoPath repo
+      write path "b" "two\n"
+      commitAll sandbox path "ahead"
+      write path "a" "two\n"
+      _ <- fixtureGit sandbox path ["add", "a"]
+      write path "a" "one\n"
+      fixtureGit sandbox path ["status", "--porcelain"] >>= (@?= "MM a")
+      plan <- planFor sandbox TrackedOnly path
+      publishNow sandbox TrackedOnly path plan >>= (@?= Published Nothing 1)
+      remoteReferences sandbox (repoRemote repo) >>= (@?= Map.fromList [("refs/heads/main", planHead plan)])
+      fixtureGit sandbox path ["status", "--porcelain"] >>= (@?= "MM a")
+  , testCase "to the confirmed commit, not to whatever is checked out by then" $ withSandbox $ \sandbox -> do
+      repo <- newRepo sandbox "repo"
+      let path = repoPath repo
+      plan <- dirty sandbox repo
+      outcome <- publishing sandbox TrackedOnly path plan $ \running -> do
+        holdCommand sandbox "push"
+        started running
+        _ <- waitHeld sandbox "push" 1
+        write path "b" "later\n"
+        commitAll sandbox path "later"
+        releaseCommand sandbox "push"
+      new <- fixtureGit sandbox path ["rev-parse", "HEAD~1"]
+      outcome @?= Published (Just new) 0
+      remoteReferences sandbox (repoRemote repo) >>= (@?= Map.fromList [("refs/heads/main", new)])
   , testCase "to the upstream's remote, whatever it is called, and not to origin" $ withSandbox $ \sandbox -> do
       repo <- newRepo sandbox "repo"
       let git = fixtureGit sandbox (repoPath repo)

@@ -50,6 +50,7 @@ Which work repos need attention today?
 | Fast refresh | Uses `git status --porcelain=v2 --branch` for compact status collection. |
 | Filters | Filter by dirty state, repository name, branch, or RepoConductor tag. |
 | Actions | Run `fetch`, `pull`, `switch`, commit and push, `lazygit`, or a manual command across filtered repositories. |
+| Deliberate publishing | Commit & Push shows every repository and every file it would publish, and changes nothing before you confirm. |
 | Failure reporting | Captures stderr from failed Git actions and prints it after the run completes. |
 | Tags | Add, remove, and clear local tags for groups of repositories. |
 | Safer built-ins | Built-in Git actions use argument-list process execution instead of shell string interpolation. |
@@ -266,11 +267,72 @@ api !old   show entries containing "api" but not "old"
 | `F` | Run `git fetch`. |
 | `P` | Run `git pull`. |
 | `S` | Prompt for a branch and run `git switch <branch>`. |
-| `C` | Prompt for a commit message, then run `git add .`, `git commit -m <message>`, and `git push`. |
+| `C` | Prompt for a commit message, show what would be committed and pushed, and do it after you press `y`. See [Commit & Push](#commit--push). |
 | `L` | Open `lazygit` for each filtered repository, one at a time. |
 | `M` | Prompt for a manual shell command and run it in each filtered repository. |
 
 Built-in actions are executed with the repository as the process working directory. Manual commands intentionally use the shell so you can run complex commands when you need to.
+
+### Commit & Push
+
+`A` then `C` asks for a message and then shows, for the repositories the filters currently show:
+
+- those that will be changed: branch and upstream, every path of the new commit with the kind of change, and how many existing local commits go out with it
+- those that will not, each with the reason
+- whether untracked files are included
+
+Nothing is changed until you press `y` at that question. Keys you typed earlier do not count. `u` includes untracked files or leaves them out again and shows a new preview; any other key cancels. An empty message cancels, too.
+
+```text
+Commit message: Fix the parser
+Includes: all staged and unstaged changes to tracked files. Untracked files are NOT included.
+
+Not changed (1):
+  notes
+      skipped: its branch has no upstream
+
+Will be changed (1):
+  api
+      main -> origin/main
+      new commit, 2 paths:
+        modified      src/Main.hs
+        deleted       src/Old.hs
+      1 untracked file, not included
+
+Publish 1 repository, tracked files only? y = yes, u = include untracked files, any other key = cancel:
+```
+
+Afterwards a report says what happened to each repository. It stays on the dashboard until you press a key.
+
+**What is committed.** Every change to a tracked file, staged or not, as `git commit -a` does. If you staged only part of your changes, that distinction is gone after a successful commit. With `u`, the untracked files named in the preview are added as well. Ignored files never are. Some untracked files cannot be added and are listed as left out: a Git repository inside the repository, a file whose removal from the index is staged, and a file that has the name of a tracked path that is gone from disk.
+
+**What is pushed.** Exactly one branch, to its upstream, never by force. This is less than your Git configuration may ask for: no tags (`push.followTags`), no other branches (`push.default=matching`), and no submodules. With `push.recurseSubmodules` set to `on-demand` or `only`, or with `submodule.recurse`, Git only checks that the submodule commits are published already, and the push stops if they are not. If the push goes to another address than the fetch, or to several, the preview names them all, with passwords masked.
+
+**What is not touched.**
+
+| Repository | Result |
+|---|---|
+| Unresolved conflicts, or an unfinished merge, rebase, cherry-pick, revert, `git am` or bisect, also after you resolved the conflicts | refused; finish or abort it yourself |
+| State cannot be read, or the directory is not a repository of its own | refused |
+| Detached `HEAD`, no commit yet, no upstream, or an upstream that is local or gone | skipped |
+| Behind its upstream, as last fetched | skipped; pull first |
+| Git would push the branch somewhere other than its upstream, or the remote is a mirror | skipped |
+| In sync, with no changes | nothing to do |
+
+RepoConductor never sets an upstream or picks a remote for you.
+
+**Good to know.**
+
+- Each repository is checked again when its turn comes. If it no longer matches the preview, it is refused. The check compares paths and kinds of change, not content: if you edit a listed file after the preview, the newer content is committed.
+- Existing local commits are counted, not listed.
+- Before the push, the new commit is compared with the preview. If a hook added a file, or another program committed in between, the commit stays local and the report says why. The next Commit & Push offers it as an existing commit.
+- Git keeps no record of a `git merge --squash`, `git cherry-pick --no-commit` or `git stash pop`. Once their conflicts are resolved, they are changes like any other.
+- "Upstream" means its state at the last fetch. If the branch was deleted on the remote since then, the push creates it again.
+- If a push fails, the commit is kept and the report says how far the branch is ahead. With several push addresses that number can be 0 although one address was not updated.
+- If a commit fails, for example because a hook rejects it, your staged and unstaged changes are as before. Whatever your own hooks changed is not undone. If Git refuses to take added files out of the index again, the report names them.
+- Hooks and signing programs started by Commit & Push cannot read from the terminal through standard input. Programs that open the terminal themselves still can.
+- If you interrupt RepoConductor during the run, there is no report, and whatever Git had finished stays. Untracked files you had included may remain staged; the next preview lists them as added.
+- On Linux in a locale without UTF-8, a repository whose branch or remote name is not plain ASCII is refused.
 
 ## Tags
 
@@ -315,6 +377,18 @@ Run:
 
 ```bash
 cabal run repoconductor
+```
+
+Test:
+
+```bash
+cabal test
+```
+
+The tests need Git and a pseudo-terminal. They work in a temporary directory with their own home, Git configuration and local remotes, and drive the executable that was just built. To drive another one:
+
+```bash
+REPOCONDUCTOR_EXE=/path/to/repoconductor cabal test --test-options='-p terminal'
 ```
 
 Clean build output:

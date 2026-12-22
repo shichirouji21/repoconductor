@@ -1,3 +1,14 @@
+## Unreleased
+* Commit & Push shows a preview with every repository and every path it would publish, and changes nothing until `y` is pressed at that question; keys typed earlier do not count
+* Commit & Push includes tracked files only; `u` at the question includes untracked files for that run
+* Commit & Push refuses repositories with conflicts or an unfinished merge, rebase, cherry-pick, revert, `git am` or bisect, and skips branches without a usable upstream, behind it, or with another push destination
+* Commit & Push pushes existing local commits of a clean branch, and reports a branch in sync as nothing to do
+* Commit & Push pushes one branch to its upstream only: no tags, other branches or submodules, whatever the Git configuration says
+* Commit & Push reads each repository again before changing it and checks a new commit before pushing it
+* Commit & Push reports the outcome for each repository, and the report stays until the next key
+* Commit & Push no longer runs from a manual command that starts with `git commit-and-push`
+* Add a test suite: `cabal test`
+
 ## 1.4.0
 * Support multi-term name, branch, and tag filters by splitting filter text on spaces and requiring every term to match
 * Support negative filter terms with `!`, such as `!Cou` or `!Cou si`

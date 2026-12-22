@@ -7,7 +7,7 @@
 -- whose output nobody reads blocks, and a driver that does not read judges an old screen.
 module Terminal
   ( Terminal, onTerminal, execOnTerminal
-  , send, waitFor, waitForAll, waitKeyRead, waitLineRead, quietFor, waitExit, closeTerminal, interrupt
+  , send, waitFor, waitForAll, waitKeySign, waitKeyRead, waitLineRead, quietFor, waitExit, closeTerminal, interrupt
   , screen, transcript, plain
   ) where
 
@@ -100,11 +100,16 @@ waitOn terminal what condition = getMonotonicTime >>= go
       holds <- condition
       unless holds $ do
         now <- getMonotonicTime
-        when (now - start > deadlineSeconds) $ do
-          text <- readIORef (seen terminal)
-          assertFailure ("waited in vain for " ++ what ++ "; the terminal ends with:\n" ++ C.unpack (C.takeEnd 3000 (plain text)))
+        ended <- getProcessExitCode (program terminal)
         pump terminal 0.5
-        go start
+        -- A program that has ended says nothing more; what it said last has just been read.
+        finally <- if isJust ended then readToTheEnd terminal >> condition else return False
+        unless finally $ do
+          when (isJust ended || now - start > deadlineSeconds) $ do
+            text <- readIORef (seen terminal)
+            assertFailure ((if isJust ended then "the program ended before " else "waited in vain for ") ++ what
+              ++ "; the terminal ends with:\n" ++ C.unpack (C.takeEnd 3000 (plain text)))
+          go start
 
 -- | Waits for text the program writes after the last key that was sent.
 waitFor :: Terminal -> ByteString -> IO ()
@@ -119,15 +124,30 @@ waitForAll terminal texts = waitOn terminal (show texts) $ do
 
 -- | Waits until the program reads a single key. Echo goes off last, also where earlier input is discarded, so from
 -- then on a key counts. To be called after the prompt has appeared: an earlier read had echo off, too.
-waitKeyRead :: Terminal -> IO ()
-waitKeyRead terminal = waitOn terminal "a read of a single key" $
+waitKeySign :: Terminal -> IO ()
+waitKeySign terminal = waitOn terminal "a read of a single key" $
   not . terminalMode EnableEcho <$> getTerminalAttributes (master terminal)
+
+-- | The same, and what the program wrote before is read to its end.
+waitKeyRead :: Terminal -> IO ()
+waitKeyRead terminal = waitKeySign terminal >> readToTheEnd terminal
 
 -- | Waits until the program reads a line.
 waitLineRead :: Terminal -> IO ()
-waitLineRead terminal = waitOn terminal "a read of a line" $ do
-  attributes <- getTerminalAttributes (master terminal)
-  return (terminalMode EnableEcho attributes && terminalMode ProcessInput attributes)
+waitLineRead terminal = do
+  waitOn terminal "a read of a line" $ do
+    attributes <- getTerminalAttributes (master terminal)
+    return (terminalMode EnableEcho attributes && terminalMode ProcessInput attributes)
+  readToTheEnd terminal
+
+-- | A terminal's mode can be seen before the last bytes in front of it are read. When the program waits for input,
+-- everything it had to say is written; without this a screen may lack its last line.
+readToTheEnd :: Terminal -> IO ()
+readToTheEnd terminal = do
+  before <- B.length <$> readIORef (seen terminal)
+  pump terminal 5
+  after <- B.length <$> readIORef (seen terminal)
+  unless (before == after) (readToTheEnd terminal)
 
 send :: Terminal -> ByteString -> IO ()
 send terminal keys = do

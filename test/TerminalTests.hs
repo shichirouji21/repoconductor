@@ -71,7 +71,7 @@ terminalTests = testGroup "terminal"
           release sandbox
           forM_ [1 .. 60 :: Int] $ \n -> do
             waitFor terminal ("question " <> C.pack (show n) <> ">")
-            waitKeyRead terminal
+            waitKeySign terminal
             send terminal "u"
             waitFor terminal ("answer " <> C.pack (show n) <> " Just 'u'")
       , testCase "the end of input is no key" $ withHost $ \sandbox terminal -> do
@@ -594,14 +594,28 @@ typeAheadTests = testGroup "h5-type-ahead"
       send terminal "acmessage\ry"
   , testCase "y while the repositories are read" $ typedAhead (whileReading "y")
   , testCase "y and Enter while the repositories are read" $ typedAhead (whileReading "y\r")
-  , testCase "the switch and y in one write: the second question is asked anew" $ typedAhead $ \_ terminal -> do
+  , testCase "the switch and y in one write: the second question is asked anew" $ typedAhead $ \sandbox terminal -> do
       _ <- ask terminal "message"
+      before <- snapshot sandbox (scanRoot sandbox </> "repo")
       send terminal "uy"
-      waitFor terminal "INCLUDED"
-      waitFor terminal "any other key"
+      waitFor terminal "untracked files included? y = yes"
       quietFor terminal 400
+      snapshot sandbox (scanRoot sandbox </> "repo") >>= assertUnchanged "the repository, by a y from before the question," before
+      waitKeyRead terminal
       send terminal "u"
   , testCase "the switch while the repositories are read" $ typedAhead (whileReading "u")
+  , testCase "a y sent at the sign of readiness, without delay, publishes every time" $ withSandbox $ \sandbox -> do
+      repo <- newRepo sandbox "repo"
+      withProduct sandbox [] $ \terminal -> do
+        menu terminal
+        forM_ [1 .. 8 :: Int] $ \n -> do
+          write (repoPath repo) "a" (C.pack (show n))
+          promptBy terminal [("a", "(C)ommit & Push"), ("c", "Message:")]
+          send terminal "message\r"
+          waitFor terminal "any other key = cancel: "
+          waitKeySign terminal
+          _ <- confirmed terminal
+          assertPublished sandbox repo [("a", Modified)]
   ]
   where
     whileReading keys sandbox terminal = do
@@ -624,7 +638,6 @@ typeAheadTests = testGroup "h5-type-ahead"
         text <- C.lines <$> screen terminal
         assertBool (show text) (not (null text) && "Publish 1 repository, tracked files only?" `B.isPrefixOf` last text)
         snapshot sandbox (repoPath repo) >>= assertUnchanged "the repository" before
-        waitKeyRead terminal
         _ <- confirmed terminal
         assertPublished sandbox repo [("a", Modified), ("b", Modified)]
 
@@ -651,21 +664,24 @@ targetTests = testGroup "targets"
         after <- mapM (snapshot sandbox . repoPath) [hidden, clean]
         sequence_ (zipWith (assertUnchanged "a hidden repository") before after)
   , testCase "a repository the preview left alone stays alone, whatever it becomes" $ withSandbox $ \sandbox -> do
-      busy <- newRepo sandbox "busy"
-      idle <- newRepo sandbox "idle"
+      [busy, idle, later] <- mapM (newRepo sandbox) ["busy", "idle", "later"]
       write (repoPath busy) "a" "two\n"
       withProduct sandbox [] $ \terminal -> do
         menu terminal
-        _ <- ask terminal "message"
+        text <- ask terminal "message"
+        assertBool (show text) ("Publish 1 repository, " `B.isPrefixOf` last text)
+        -- One becomes publishable before the answer, one while another repository is being published.
+        write (repoPath idle) "a" "two\n"
         holdCommand sandbox "commit"
         send terminal "y"
         _ <- waitHeld sandbox "commit" 1
-        write (repoPath idle) "a" "two\n"
-        before <- snapshot sandbox (repoPath idle)
+        write (repoPath later) "a" "two\n"
+        before <- mapM (snapshot sandbox . repoPath) [idle, later]
         releaseCommand sandbox "commit"
         report <- reported terminal
-        about "idle" report @?= ["nothing to do"]
-        snapshot sandbox (repoPath idle) >>= assertUnchanged "idle" before
+        map (`about` report) ["idle", "later"] @?= [["nothing to do"], ["nothing to do"]]
+        after <- mapM (snapshot sandbox . repoPath) [idle, later]
+        sequence_ (zipWith (assertUnchanged "an unplanned repository") before after)
         assertPublished sandbox busy [("a", Modified)]
   , testCase "two repositories with the same directory name are told apart" $ withSandbox $ \sandbox -> do
       repos <- mapM (newRepo sandbox) ["x/app", "y/app"]
