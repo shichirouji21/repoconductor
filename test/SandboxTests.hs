@@ -863,6 +863,14 @@ pushTests = testGroup "a push of one commit to one branch"
           succeeded result @?= goes
           published <- Map.lookup "refs/heads/main" <$> remoteReferences sandbox (repoRemote repo)
           published @?= Just (if goes then planHead plan else planUpstreamCommit plan)
+          -- The commit id in place of a branch name already keeps Git from pushing the submodule, with a message
+          -- nobody understands. That the push stopped at Git's check for unpublished submodule commits is the flag.
+          unless goes $ assertBool (show result) ("The following submodule paths contain changes" `B.isInfixOf` errors result)
+          -- The fixture could: the same push by name does move the submodule's remote where it is configured to.
+          when (pushesSubmodule value) $ do
+            _ <- fixtureGit sandbox path ["push", "-q", "origin", "HEAD:refs/heads/main"]
+            moved <- remoteReferences sandbox submoduleRemote
+            when (moved == before) $ assertFailure "the fixture never pushes its submodule"
       | (key, value, goes) <-
           [ ("push.recurseSubmodules", "on-demand", False), ("push.recurseSubmodules", "only", False)
           , ("push.recurseSubmodules", "check", False), ("submodule.recurse", "true", False)
@@ -880,6 +888,7 @@ pushTests = testGroup "a push of one commit to one branch"
       remoteReferences sandbox (repoRemote repo) >>= (@?= before)
       decideFor sandbox TrackedOnly (repoPath repo) >>= (@?= Skipped (RemoteIsMirror "origin"))
   ]
+  where pushesSubmodule = (`elem` ["on-demand", "only", "true"])
 
 remoteReferences :: Sandbox -> FilePath -> IO (Map.Map ByteString ByteString)
 remoteReferences sandbox remote = do
