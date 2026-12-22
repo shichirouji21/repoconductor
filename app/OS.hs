@@ -34,6 +34,8 @@ getFreshKey = hFlush stdout >> discardWaiting >> Just <$> getSingleChar
       if waiting == 0 then return () else c_getch >> discardWaiting
 #else
 import Control.Concurrent (threadWaitRead)
+import Control.Monad (replicateM_)
+import Data.Word (Word8)
 import Foreign.C.Error (eNOENT, eNOTDIR, Errno(..))
 import Foreign.Marshal.Alloc (alloca, allocaBytes)
 import Foreign.Storable (peek)
@@ -42,7 +44,8 @@ import System.Directory (getHomeDirectory)
 import System.IO (hGetBufNonBlocking)
 import System.Posix.Files (deviceID, fileID, getFileStatus, getSymbolicLinkStatus)
 import System.Posix.IO (fdReadBuf, stdInput)
-import System.Posix.Terminal (TerminalAttributes, TerminalMode(EnableEcho, ProcessInput), TerminalState(Immediately, WhenFlushed), getTerminalAttributes, setTerminalAttributes, withoutMode)
+import System.Posix.Terminal (QueueSelector(InputQueue), TerminalAttributes, TerminalMode(EnableEcho, ProcessInput), TerminalState(Immediately, WhenFlushed), discardData, getTerminalAttributes, setTerminalAttributes, withoutMode)
+import System.Timeout (timeout)
 
 getSingleChar :: IO Char
 getSingleChar = withNoBuffering $
@@ -63,6 +66,9 @@ oneKeyUnseen attrs = withoutMode (withoutMode attrs ProcessInput) EnableEcho
 -- needed, and in the terminal's queue. The buffer is emptied first. Then one call waits until the output is written,
 -- empties the queue and turns echo off. So once echo is off nothing is discarded any more, and a key counts. That
 -- the terminal stops waiting for whole lines is no such sign: it happens earlier. The key is read past the buffer.
+--
+-- A key can send several bytes. They belong to it, so none is left for the next read: a letter outside ASCII arrives as
+-- a replacement character, and a key that sends an escape sequence as the escape alone.
 getFreshKey :: IO (Maybe Char)
 getFreshKey = do
   hFlush stdout
@@ -80,11 +86,30 @@ getFreshKey = do
       if count > 0 then emptyInputBuffer else return ()
 
     readKey = do
+      first <- readByte
+      case first of
+        Nothing -> return Nothing
+        Just byte
+          | byte == 0x1b -> discardData stdInput InputQueue >> return (Just '\ESC')
+          | byte >= 0x80 -> do
+              replicateM_ (continuationBytes byte) (timeout 100000 readByte)
+              return (Just '\xfffd')
+          | otherwise    -> return (Just (toEnum (fromEnum byte)))
+
+    continuationBytes :: Word8 -> Int
+    continuationBytes lead
+      | lead >= 0xf0 = 3
+      | lead >= 0xe0 = 2
+      | lead >= 0xc0 = 1
+      | otherwise    = 0
+
+    readByte :: IO (Maybe Word8)
+    readByte = do
       result <- try $ alloca $ \byte -> do
         threadWaitRead stdInput
         count <- fdReadBuf stdInput byte 1
-        if count == 0 then return Nothing else Just . toEnum . fromEnum <$> peek byte
-      return (either (const Nothing :: IOException -> Maybe Char) id result)
+        if count == 0 then return Nothing else Just <$> peek byte
+      return (either (const Nothing :: IOException -> Maybe Word8) id result)
 #endif
 
 withNoBuffering :: IO a -> IO a

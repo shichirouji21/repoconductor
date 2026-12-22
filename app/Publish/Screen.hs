@@ -163,7 +163,8 @@ outcomeLines charset plan outcome = case outcome of
   CommitUnclear success headNow trouble left ->
     [ "unclear: the commit command " ++ (if success then "reported success" else "failed")
       ++ ", HEAD was " ++ maybe "unknown" (short . planHead) plan ++ " and is " ++ maybe "unreadable" short headNow
-      ++ "; nothing was pushed" ] ++ map ("  " ++) (said trouble) ++ stillInIndex left
+      ++ "; nothing was pushed" ] ++ map ("  " ++) (said trouble)
+    ++ (if headNow == Nothing then ["  these files may still be staged: " ++ names left | not (null left)] else stillInIndex left)
   NotPushed new failure distance ->
     [ case new of
         Just commit -> "committed " ++ short commit ++ ", but NOT pushed; the commit is kept"

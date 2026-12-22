@@ -313,6 +313,26 @@ cancelTests = testGroup "cancelling changes nothing"
         _ <- ask terminal "message"
         _ <- confirmed terminal
         assertPublished sandbox repo [("a", Modified), ("b", Modified)]
+  , testCase "a key of several bytes is one key, at the question and at the report" $ withSandbox $ \sandbox -> do
+      repo <- newRepo sandbox "repo"
+      write (repoPath repo) "a" "two\n"
+      withProduct sandbox [] $ \terminal -> do
+        menu terminal
+        -- An accented letter, an arrow, Alt with a: no part of it may reach the main menu as a key of its own.
+        forM_ ["\195\169", "\ESC[A", "\ESCa"] $ \key -> do
+          _ <- ask terminal "message"
+          send terminal key
+          waitFor terminal "Commit & Push cancelled. Nothing was changed."
+          menu terminal
+          quietFor terminal 100
+          text <- screen terminal
+          assertBool (show (key, text)) (not ("(M)anual" `B.isInfixOf` text) && "Nothing was changed." `B.isInfixOf` text)
+          takesKeys terminal
+        _ <- ask terminal "message"
+        _ <- confirmed terminal
+        send terminal "\195\169" >> menu terminal
+        takesKeys terminal
+        assertPublished sandbox repo [("a", Modified)]
   , testCase "a2-empty-message: the end of input at the message" $ withSandbox $ \sandbox -> do
       repo <- mixed sandbox "repo"
       withProduct sandbox [] $ \terminal -> do
