@@ -1,9 +1,9 @@
 module Main (main) where
 
-import Candidate (commitHost)
-import System.Environment (getArgs)
+import GHC.IO.Encoding (mkTextEncoding, setFileSystemEncoding, setForeignEncoding, setLocaleEncoding)
+import System.Environment (getArgs, lookupEnv)
 import Sandbox (withSharedTools)
-import SandboxTests (sandboxTests)
+import SandboxTests (commitHost, sandboxTests)
 import Terminal (execOnTerminal)
 import TerminalTests (freshKeyHost, terminalTests)
 import Test.Tasty
@@ -12,6 +12,12 @@ import UnitTests (unitTests)
 -- | The test runner. It also starts itself for small programs that a test has to run in a process of their own.
 main :: IO ()
 main = do
+  -- GHC takes UTF-8 on macOS whatever the locale says. A test that is about another encoding names it here, before
+  -- the first string is decoded.
+  lookupEnv "REPOCONDUCTOR_SUITE_ENCODING" >>= mapM_ (\name -> do
+    mkTextEncoding name >>= setLocaleEncoding
+    mkTextEncoding (name ++ "//ROUNDTRIP") >>= setFileSystemEncoding
+    mkTextEncoding (name ++ "//IGNORE") >>= setForeignEncoding)
   arguments <- getArgs
   case arguments of
     "--exec-on-terminal" : rest         -> execOnTerminal rest

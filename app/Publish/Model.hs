@@ -10,6 +10,8 @@ module Publish.Model
   , LeftOutReason(..), LeftOut(..), Untracked(..)
   , Facts(..)
   , Reason(..), Decision(..), Plan(..)
+  , Difference(..), CommitResult(..), Obstacle(..), NewCommit(..), BeforePush(..)
+  , PushFailure(..), Outcome(..)
   ) where
 
 import Data.ByteString (ByteString)
@@ -159,3 +161,65 @@ data Plan = Plan
   , planUntracked      :: Int       -- ^ untracked files that exist and are not included
   , planLeftOut        :: [LeftOut]
   } deriving (Eq, Show)
+
+-- | How a repository differs from what was confirmed for it.
+data Difference
+  = NowDecided Decision             -- ^ it would no longer be published at all
+  | NowOnBranch Ref
+  | HeadNowAt CommitId
+  | UpstreamNow Ref
+  | UpstreamNowAt CommitId
+  | PushesNowTo [Address]
+  | ExistingNow Int
+  | PathsNow [Change] [Change]      -- ^ appeared since, gone since
+  | LeftOutNow [LeftOut]
+  deriving (Eq, Show)
+
+-- | What a commit command did, judged by its status and by HEAD together.
+data CommitResult
+  = CommitCreated CommitId
+  | CommitNotCreated                -- ^ it failed and HEAD is where it was
+  | CommitContradicts (Maybe CommitId)
+      -- ^ it failed and HEAD is elsewhere, or it succeeded and HEAD is where it was; HEAD now, if it can be read
+  deriving (Eq, Show)
+
+-- | The commit RepoConductor made, as it is.
+data NewCommit = NewCommit
+  { commitParents :: Either Trouble [CommitId]
+  , commitPaths   :: Either Trouble [(Change, Bool)]   -- ^ and whether the path is a submodule now
+  } deriving (Eq, Show)
+
+-- | The state when a push is about to start.
+data BeforePush = BeforePush
+  { checkedOut      :: Either Trouble (Maybe Ref)
+  , branchCommit    :: Either Trouble CommitId
+  , addressesNow    :: Either Trouble [Address]
+  } deriving (Eq, Show)
+
+-- | Why a commit is not pushed although the push was confirmed.
+data Obstacle
+  = OtherBranchCheckedOut (Maybe Ref)
+  | BranchPointsElsewhere CommitId
+  | OtherParents [CommitId]
+  | UnconfirmedPaths [Change]
+  | OtherAddresses [Address]
+  | CannotCheck Trouble
+  deriving (Eq, Show)
+
+data PushFailure
+  = HeldBack [Obstacle]             -- ^ the check before the push failed; Git was not asked to push
+  | PushFailed Trouble
+  deriving (Eq, Show)
+
+-- | What happened to one repository.
+data Outcome
+  = AsPreviewed Decision            -- ^ nothing to do, skipped or refused, as the preview said
+  | ChangedSince [Difference]       -- ^ refused when its turn came
+  | Published (Maybe CommitId) Int  -- ^ the new commit, if any, and the number of existing ones
+  | NotCommitted Trouble [Path]     -- ^ why, and which added files Git would not take out of the index again
+  | CommitUnclear Bool (Maybe CommitId) Trouble [Path]
+      -- ^ whether the command reported success, HEAD afterwards, what Git said, and the same files
+  | NotPushed (Maybe CommitId) PushFailure (Maybe Int)
+      -- ^ the new commit, if any; why; how far the branch is ahead now, if that can be read
+  | Broken Trouble                  -- ^ RepoConductor itself failed
+  deriving (Eq, Show)

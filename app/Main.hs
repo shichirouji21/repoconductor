@@ -66,6 +66,8 @@ main = do
       },
       execute      = "update",
       mode         = "normal",
+      scanRoot     = mempty,
+      notice       = Nothing,
       options      = mergeOptions userOptions
     }
     -- Allow --no-recurse / --no-startup-refresh to coexist with the flag-based

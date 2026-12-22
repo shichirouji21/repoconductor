@@ -1,0 +1,48 @@
+-- | The conversation before anything is changed: read the repositories, show what would happen, ask.
+module Publish.Confirm (Confirmed(..), confirm, terminalCharset) where
+
+import Control.Monad (forM_)
+import Data.ByteString (ByteString)
+import qualified Data.ByteString.Char8 as C
+import System.IO (hFlush, hGetEncoding, stdout)
+import Concurrency (runBounded)
+import OS (getFreshKey)
+import Publish.Decide
+import Publish.Git
+import Publish.Model
+import Publish.Screen
+import Publish.Text (Charset(..))
+import Static (clearScreen)
+
+-- | What the user said yes to: these decisions, for these repositories, under this policy.
+data Confirmed = Confirmed Inclusion [(FilePath, Decision)]
+
+-- | Asks until the user confirms or cancels. Every preview is made from a fresh look at the same repositories, and
+-- every question waits for a key that was pressed after it had appeared.
+confirm :: Git -> Int -> Charset -> [(FilePath, String)] -> ByteString -> IO (Maybe Confirmed)
+confirm how limit charset repositories message = ask TrackedOnly
+  where
+    ask inclusion = do
+      putStrLn "\nReading the repositories ..."
+      hFlush stdout
+      observed <- runBounded limit [(directory, observe how directory) | (directory, _) <- repositories]
+                    (\_ -> return ()) (\_ _ -> return ())
+      let decisions = [(directory, either unreadable (decide inclusion) facts) | (directory, facts) <- observed]
+          unreadable trouble = Refused [Unreadable (C.pack trouble)]
+          count = length [() | (_, Publish _) <- decisions]
+          named = zipWith (\(_, name) (_, decision) -> (name, decision)) repositories decisions
+      putStr clearScreen
+      forM_ (previewLines charset inclusion message named) putStrLn
+      putStr (questionLine inclusion count)
+      key <- getFreshKey
+      putStrLn ""
+      case answerFor (count > 0) key of
+        Confirm         -> return (Just (Confirmed inclusion decisions))
+        SwitchUntracked -> ask (if inclusion == TrackedOnly then WithUntracked else TrackedOnly)
+        Cancel          -> return Nothing
+
+-- | What can be printed without an error.
+terminalCharset :: IO Charset
+terminalCharset = do
+  encoding <- hGetEncoding stdout
+  return (if fmap show encoding == Just "UTF-8" then Utf8 else AsciiOnly)

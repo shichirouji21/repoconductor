@@ -7,7 +7,7 @@
 -- whose output nobody reads blocks, and a driver that does not read judges an old screen.
 module Terminal
   ( Terminal, onTerminal, execOnTerminal
-  , send, waitFor, waitForAll, waitKeyRead, waitLineRead, quietFor, waitExit, closeTerminal, interrupt, killProgram, programId
+  , send, waitFor, waitForAll, waitKeyRead, waitLineRead, quietFor, waitExit, closeTerminal, interrupt
   , screen, transcript, plain
   ) where
 
@@ -33,6 +33,7 @@ import System.Process
 import System.Timeout (timeout)
 import Control.Concurrent (threadWaitRead)
 import qualified Data.ByteString.Unsafe as B (unsafeUseAsCStringLen)
+import Sandbox (eventually)
 import Test.Tasty.HUnit
 
 data Terminal = Terminal
@@ -148,9 +149,9 @@ quietFor terminal milliseconds = getMonotonicTime >>= go
       when (left > 0) $ pump terminal left >> go start
 
 waitExit :: Terminal -> IO ExitCode
-waitExit terminal = do
-  waitOn terminal "the program to end" (isJust <$> getProcessExitCode (program terminal))
-  waitForProcess (program terminal)
+waitExit terminal = eventually "the end of the program" $ do
+  pump terminal 5
+  getProcessExitCode (program terminal)
 
 -- | Closes the driver's end, as a terminal window that is closed.
 closeTerminal :: Terminal -> IO ()
@@ -161,10 +162,6 @@ closeTerminal terminal = do
 -- | Types Ctrl-C: the terminal sends the interrupt to every process in its foreground.
 interrupt :: Terminal -> IO ()
 interrupt terminal = send terminal "\ETX"
-
--- | Ends the program itself, and nothing it started.
-killProgram :: Terminal -> IO ()
-killProgram terminal = signalProcess sigKILL (programId terminal)
 
 transcript :: Terminal -> IO ByteString
 transcript = readIORef . seen

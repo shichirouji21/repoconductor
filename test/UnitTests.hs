@@ -9,13 +9,16 @@ import qualified Data.Set as Set
 import Publish.Decide
 import Publish.Model
 import Publish.Parse
+import Publish.Screen
 import Publish.Text
+import Data.List (isInfixOf)
 import Test.Tasty
 import Test.Tasty.HUnit
 
 unitTests :: TestTree
 unitTests = testGroup "unit"
-  [ decisionTests, precedenceTests, contentTests, untrackedTests, parserTests, nameTests, maskingTests ]
+  [ decisionTests, precedenceTests, contentTests, untrackedTests, parserTests, nameTests, maskingTests
+  , messageTests, answerTests, comparisonTests, commitResultTests, obstacleTests, previewTests, reportTests ]
 
 -- | A repository with one changed file, one untracked file and nothing in the way.
 ready :: Facts
@@ -231,3 +234,183 @@ maskingTests = testGroup "secrets in addresses"
       maskSecrets ["ssh://git:pw@host/p"] "git says pw" @?= "git says ***"
       maskSecrets ["ssh://git@host/p", "/local"] "git says no" @?= "git says no"
   ]
+
+messageTests :: TestTree
+messageTests = testCase "a message needs something besides white space" $
+  map usableMessage ["", "   ", "\t \160", "x", " x "] @?= [False, False, False, True, True]
+
+answerTests :: TestTree
+answerTests = testCase "only y confirms, and only where there is something to publish" $ do
+  [key | key <- Nothing : map Just ['\0' .. '\255'], answerFor True key == Confirm] @?= [Just 'y']
+  [key | key <- Nothing : map Just ['\0' .. '\255'], answerFor False key == Confirm] @?= []
+  [key | publishable <- [True, False], key <- Nothing : map Just ['\0' .. '\255'], answerFor publishable key == SwitchUntracked]
+    @?= [Just 'u', Just 'u']
+
+comparisonTests :: TestTree
+comparisonTests = testGroup "comparison with the confirmed plan"
+  [ testCase "the same state is no difference" $ changedSince plan (Publish plan) @?= []
+  , testCase "each part that the preview showed counts on its own" $
+      [changedSince plan (Publish changed) | (changed, _) <- parts] @?= [[difference] | (_, difference) <- parts]
+  , testCase "the number of untracked files left out is information only" $
+      changedSince plan (Publish plan { planUntracked = 7 }) @?= []
+  , testCase "a repository that would not be published any more" $
+      changedSince plan (Skipped (IsBehind 1)) @?= [NowDecided (Skipped (IsBehind 1))]
+  , testCase "appeared and gone paths are told apart" $
+      changedSince plan (Publish plan { planChanges = [Change "a" Deleted InIndex] })
+        @?= [PathsNow [Change "a" Deleted InIndex] [Change "a" Modified InIndex]]
+  ]
+  where
+    parts =
+      [ (plan { planBranch = "refs/heads/x" }, NowOnBranch "refs/heads/x"), (plan { planHead = "c9" }, HeadNowAt "c9")
+      , (plan { planUpstream = "refs/remotes/origin/x" }, UpstreamNow "refs/remotes/origin/x")
+      , (plan { planRemote = "fork" }, UpstreamNow (planUpstream plan)), (plan { planRemoteBranch = "refs/heads/x" }, UpstreamNow (planUpstream plan))
+      , (plan { planUpstreamCommit = "c8" }, UpstreamNowAt "c8"), (plan { planPushAddresses = ["/x"] }, PushesNowTo ["/x"])
+      , (plan { planExisting = 3 }, ExistingNow 3), (plan { planChanges = [] }, PathsNow [] [Change "a" Modified InIndex])
+      , (plan { planLeftOut = [LeftOut "n/" NestedRepository] }, LeftOutNow [LeftOut "n/" NestedRepository]) ]
+
+commitResultTests :: TestTree
+commitResultTests = testCase "a commit counts only if the command succeeded and HEAD moved" $ do
+  commitResult True  "c1" (Just "c2") @?= CommitCreated "c2"
+  commitResult False "c1" (Just "c1") @?= CommitNotCreated
+  commitResult False "c1" (Just "c2") @?= CommitContradicts (Just "c2")
+  commitResult True  "c1" (Just "c1") @?= CommitContradicts (Just "c1")
+  commitResult True  "c1" Nothing     @?= CommitContradicts Nothing
+  commitResult False "c1" Nothing     @?= CommitContradicts Nothing
+
+obstacleTests :: TestTree
+obstacleTests = testGroup "the check before the push"
+  [ testCase "a commit as confirmed" $ obstacles plan "c2" (Just made) now @?= []
+  , testCase "existing commits as confirmed" $ obstacles plan "c1" Nothing now { branchCommit = Right "c1" } @?= []
+  , testCase "fewer paths than confirmed are fine" $ obstacles plan "c2" (Just made { commitPaths = Right [] }) now @?= []
+  , one "another branch" made now { checkedOut = Right (Just "refs/heads/x") } (OtherBranchCheckedOut (Just "refs/heads/x"))
+  , one "no branch" made now { checkedOut = Right Nothing } (OtherBranchCheckedOut Nothing)
+  , one "the branch moved on" made now { branchCommit = Right "c3" } (BranchPointsElsewhere "c3")
+  , one "another parent" made { commitParents = Right ["c0"] } now (OtherParents ["c0"])
+  , one "a merge" made { commitParents = Right ["c1", "c0"] } now (OtherParents ["c1", "c0"])
+  , one "a path that was not confirmed" made { commitPaths = Right [(Change "b" Modified InIndex, False)] } now
+      (UnconfirmedPaths [Change "b" Modified InIndex])
+  , one "another kind of change" made { commitPaths = Right [(Change "a" Deleted InIndex, False)] } now
+      (UnconfirmedPaths [Change "a" Deleted InIndex])
+  , one "another address" made now { addressesNow = Right ["/r.git", "/x"] } (OtherAddresses ["/r.git", "/x"])
+  , one "an unreadable address" made now { addressesNow = Left "no" } (CannotCheck "no")
+  , one "unreadable parents" made { commitParents = Left "no" } now (CannotCheck "no")
+  , one "unreadable paths" made { commitPaths = Left "no" } now (CannotCheck "no")
+  , one "an unreadable branch" made now { branchCommit = Left "no" } (CannotCheck "no")
+  , one "an unreadable HEAD" made now { checkedOut = Left "no" } (CannotCheck "no")
+  , testCase "an untracked file that became a repository of its own" $ do
+      let named = plan { planChanges = [Change "new" Added FromUntracked] }
+          commit submodule = Just made { commitPaths = Right [(Change "new" Added InIndex, submodule)] }
+      obstacles named "c2" (commit False) now @?= []
+      obstacles named "c2" (commit True) now @?= [UnconfirmedPaths [Change "new" Added InIndex]]
+  ]
+  where
+    made = NewCommit { commitParents = Right ["c1"], commitPaths = Right [(Change "a" Modified InIndex, False)] }
+    now = BeforePush { checkedOut = Right (Just "refs/heads/main"), branchCommit = Right "c2", addressesNow = Right ["/r.git"] }
+    one name commit state expected = testCase name $ obstacles plan "c2" (Just commit) state @?= [expected]
+
+previewTests :: TestTree
+previewTests = testGroup "preview"
+  [ testCase "the whole of it" $ previewLines Utf8 TrackedOnly "Fix it" decisions @?=
+      [ "Commit message: Fix it"
+      , "Includes: all staged and unstaged changes to tracked files. Untracked files are NOT included."
+      , ""
+      , "Not changed (2):"
+      , "  notes"
+      , "      skipped: its branch has no upstream"
+      , "  old"
+      , "      refused: 2 paths with unresolved conflicts: x, \"y \""
+      , "      merge in progress (MERGE_HEAD)"
+      , ""
+      , "Nothing to do (1):"
+      , "  site"
+      , "      in sync with its upstream as last fetched; 2 untracked files, not included"
+      , ""
+      , "Will be changed (2):"
+      , "  api"
+      , "      main -> origin/main"
+      , "      pushes to: https://***@host/r.git"
+      , "      pushes to: /second.git"
+      , "      new commit, 4 paths:"
+      , "        added         \"n\\nl\""
+      , "        deleted       d"
+      , "        type changed  t"
+      , "        added         u  (untracked)"
+      , "      2 existing local commits, published with it"
+      , "      1 untracked file, not included"
+      , "      left out: nest/  (a Git repository of its own)"
+      , "  tool"
+      , "      main -> origin/main"
+      , "      no new commit"
+      , "      1 existing local commit"
+      , "" ]
+  , testCase "the policy line and the question say when untracked files are included" $ do
+      assertBool "policy" ("Untracked files are INCLUDED" `isInfixOf` unlines (previewLines Utf8 WithUntracked "x" []))
+      questionLine TrackedOnly 2 @?= "Publish 2 repositories, tracked files only? y = yes, u = include untracked files, any other key = cancel: "
+      questionLine WithUntracked 1 @?= "Publish 1 repository, untracked files included? y = yes, u = leave untracked files out, any other key = cancel: "
+      questionLine TrackedOnly 0 @?= "Nothing to publish. u = include untracked files, any other key = back: "
+  , testCase "every reason has words of its own" $ do
+      let reasons = [ Unreadable "broken", NotItsOwnRepository "/top", Unmerged ["x"], HeadIsDetached, NoCommitYet, HasNoUpstream
+                    , UpstreamIsLocal "refs/heads/x", UpstreamIsGone "refs/remotes/origin/x", PushGoesElsewhere "refs/remotes/origin/x" ""
+                    , PushGoesElsewhere "refs/remotes/origin/x" "refs/remotes/fork/x", RemoteIsMirror "origin", IsBehind 3 ]
+                    ++ [ Unfinished (InProgress operation "M")
+                       | operation <- [Merge, CherryPick, Revert, Rebase, ApplyPatches, RebaseOrApplyPatches, Sequence, Bisect] ]
+          texts = [unlines (previewLines Utf8 TrackedOnly "x" [("r", Refused [reason])]) | reason <- reasons]
+      length (Set.fromList texts) @?= length reasons
+  , testCase "repositories never look the same" $ do
+      identities Utf8 "/root" ["/root/x/app", "/root/y/app"] @?= [("/root/x/app", "x/app"), ("/root/y/app", "y/app")]
+      identities Utf8 "/some/tool/" ["/some/tool"] @?= [("/some/tool", "tool (the scan root itself)")]
+      -- A byte the locale cannot decode arrives as a character of its own.
+      map snd (identities Utf8 "/r" ["/r/a\ESCb", "/r/a\xdcff\&b"]) @?= ["\"a\\x1bb\"", "\"a\\xffb\""]
+  ]
+  where
+    decisions =
+      [ ("notes", Skipped HasNoUpstream), ("api", Publish plan
+          { planPushAddresses = ["https://me:pw@host/r.git", "/second.git"], planLeftOut = [LeftOut "nest/" NestedRepository]
+          , planChanges = [Change "n\nl" Added InIndex, Change "d" Deleted InIndex, Change "t" TypeChanged InIndex, Change "u" Added FromUntracked] })
+      , ("site", NothingToDo 2 []), ("old", Refused [Unmerged ["x", "y "], Unfinished (InProgress Merge "MERGE_HEAD")])
+      , ("tool", Publish plan { planChanges = [], planExisting = 1, planUntracked = 0 }) ]
+
+reportTests :: TestTree
+reportTests = testGroup "report"
+  [ testCase "every outcome has words of its own" $
+      concat [reportLines Utf8 [("r", Just plan, outcome)] | outcome <- outcomes] @?= concat
+        [ ["Commit & Push:", "  r"] ++ map ("      " ++) text
+        | text <-
+            [ ["nothing to do"]
+            , ["skipped: its branch has no upstream"]
+            , ["refused: merge in progress (MERGE_HEAD)"]
+            , ["refused: changed since the preview, nothing was done", "  HEAD is now c9", "  now also: deleted       b"]
+            , ["committed 0123456789 and pushed to origin/main, with 2 existing commits"]
+            , ["pushed 1 existing commit to origin/main"]
+            , ["commit not created: no", "why"]
+            , ["commit not created: no", "  Git refused to take the added files out of the index again; still there: x, y"]
+            , ["unclear: the commit command failed, HEAD was c1 and is c2; nothing was pushed", "  killed"]
+            , [ "committed c2, but NOT pushed; the commit is kept", "  the push was not completed", "  rejected"
+              , "  the branch is 3 commits ahead of origin/main" ]
+            , [ "existing commits NOT pushed", "  the push was not completed", "  rejected"
+              , "  how far the branch is ahead could not be read" ]
+            , [ "committed c2, but NOT pushed; the commit is kept", "  it is not what was confirmed, so it was not pushed:"
+              , "  not confirmed:", "    added         extra", "  the branch is 1 commit ahead of origin/main"
+              , "  a later Commit & Push would offer this commit as an existing one" ]
+            , ["RepoConductor failed here; check this repository yourself: oops"] ] ]
+  , testCase "with several addresses the ahead count is said to prove nothing" $ do
+      let text = unlines (reportLines Utf8 [("r", Just plan { planPushAddresses = ["/a", "/b"] }, NotPushed (Just "c2") (PushFailed "no") (Just 0))])
+      assertBool text ("at least one address was not updated" `isInfixOf` text)
+      assertBool text ("that cannot tell which address was not updated" `isInfixOf` text)
+  , testCase "what Git says loses secrets and power over the terminal" $
+      reportLines Utf8 [("r", Just plan { planPushAddresses = ["https://me:pa%24s@host/r"] }
+                        , NotPushed Nothing (PushFailed "to https://me:pa%24s@host/r\n\ESC[2Jpa$s ssh://u:other@h/x") Nothing)]
+        @?= [ "Commit & Push:", "  r", "      existing commits NOT pushed", "        the push was not completed"
+            , "        to https://***@host/r", "        \\x1b[2J*** ssh://u:***@h/x"
+            , "        how far the branch is ahead could not be read" ]
+  ]
+  where
+    outcomes =
+      [ AsPreviewed (NothingToDo 0 []), AsPreviewed (Skipped HasNoUpstream)
+      , AsPreviewed (Refused [Unfinished (InProgress Merge "MERGE_HEAD")])
+      , ChangedSince [HeadNowAt "c9", PathsNow [Change "b" Deleted InIndex] []]
+      , Published (Just "0123456789abcdef") 2, Published Nothing 1
+      , NotCommitted "no\nwhy" [], NotCommitted "no" ["x", "y"], CommitUnclear False (Just "c2") "killed" []
+      , NotPushed (Just "c2") (PushFailed "rejected") (Just 3), NotPushed Nothing (PushFailed "rejected") Nothing
+      , NotPushed (Just "c2") (HeldBack [UnconfirmedPaths [Change "extra" Added InIndex]]) (Just 1)
+      , Broken "oops" ]

@@ -1,4 +1,4 @@
-module Types (RepoFilters(..), RepoMap, RepoStatus(..), JobState(..), jobLabel, ConductorOptions(..), defaultOptions) where
+module Types (RepoFilters(..), RepoMap, RepoStatus(..), JobState(..), jobLabel, ConductorOptions(..), defaultOptions, Notice(..)) where
 
 import Data.Map (Map)
 
@@ -41,6 +41,12 @@ data ConductorOptions = ConductorOptions {
   optionJobs             :: Maybe Int,
   optionStartupRefresh   :: Bool,
   optionDebug            :: Bool
+} deriving (Eq, Show)
+
+-- | Lines that stay on the dashboard until the next key.
+data Notice = Notice {
+  noticeLines    :: [String],
+  noticeFreshKey :: Bool        -- ^ whether keys typed before it was shown are discarded
 } deriving (Eq, Show)
 
 defaultOptions :: ConductorOptions

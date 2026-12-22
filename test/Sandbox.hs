@@ -12,7 +12,7 @@ module Sandbox
   , Repo(..), newRepo, newClone, bareRemote, cloneOf, write, writeHook, commitAll, advanceRemote
   , Snapshot, snapshot, snapshotWithGitDirectory, assertUnchanged, differences
   , Call(..), recordedCalls, forgetCalls, writingCalls
-  , holdCommand, releaseCommand, waitHeld, eventually
+  , holdCommand, releaseCommand, releaseOne, waitHeld, eventually
   ) where
 
 import Control.Concurrent (threadDelay)
@@ -52,21 +52,27 @@ scanRoot sandbox = sandboxRoot sandbox </> "work"
 withSandbox :: (Sandbox -> IO a) -> IO a
 withSandbox action = do
   temporary <- canonicalizePath =<< getTemporaryDirectory
-  bracket (mkdtemp (temporary </> "repoconductor-suite-")) removePathForcibly $ \root -> do
+  bracket (mkdtemp (temporary </> "repoconductor-suite-")) removePathForcibly $ \root ->
+    furnish root >>= action
+
+-- | Makes an empty directory a sandbox.
+furnish :: FilePath -> IO Sandbox
+furnish root = do
     git <- maybe (assertFailure "git is not on PATH") canonicalizePath =<< findExecutable "git"
     let sandbox = Sandbox root git
     forM_ [home, tools, records, holds, scanRoot] $ \place -> createDirectory (place sandbox)
     createDirectory (root </> "tmp")
     writeFile (root </> "gitconfig") $ unlines
       [ "[user]", "\tname = Sandbox", "\temail = sandbox@example.invalid"
-      , "[init]", "\tdefaultBranch = main", "[advice]", "\tdetachedHead = false" ]
+      , "[init]", "\tdefaultBranch = main", "\ttemplateDir =", "[advice]", "\tdetachedHead = false" ]
     shared <- sharedTools
     createSymbolicLink (shared </> "git") (tools sandbox </> "git")
     createSymbolicLink git (tools sandbox </> "real-git")
-    action sandbox
+    return sandbox
 
--- | Writes the scripts every sandbox links to, once for the whole run. macOS examines each new executable file for
--- about 200 ms when it first runs, one after the other, which a script of its own in every sandbox would pay for.
+-- | Prepares what the sandboxes share, once for the whole run: the scripts they link to, because macOS examines each
+-- new executable file for about 200 ms when it first runs, one after the other; and the repository that 'newRepo'
+-- copies, because most of a test's time would go into making the same one again.
 withSharedTools :: IO a -> IO a
 withSharedTools action = do
   temporary <- canonicalizePath =<< getTemporaryDirectory
@@ -75,6 +81,9 @@ withSharedTools action = do
       writeFile (directory </> name) (unlines script)
       setFileMode (directory </> name) 0o755
     setEnv toolsVariable directory
+    createDirectory (directory </> "model")
+    model <- furnish (directory </> "model")
+    makeRepo model (scanRoot model </> "model") =<< bareRemote model "model"
     action
 
 toolsVariable :: String
@@ -91,13 +100,14 @@ standIn =
   [ "#!/bin/sh"
   , "root=${0%/bin/*}"
   , "printf '%s\\0' \"$PWD\" \"$@\" > \"$root/calls/$$\""
+  , "if [ -t 0 ]; then echo \"$*\" >> \"$root/given-the-terminal\"; fi"
   , "for word in \"$@\"; do"
   , "  case $word in"
-  , "    status|for-each-ref|update-index|commit|push|fetch)"
+  , "    status|symbolic-ref|update-index|commit|push|fetch)"
   , "      if [ -e \"$root/holds/$word\" ]; then"
   , "        printf '%s' \"$PWD\" > \"$root/holds/held-$word.$$\""
   , "        turns=0"
-  , "        while [ -e \"$root/holds/$word\" ]; do"
+  , "        while [ -e \"$root/holds/$word\" ] && ! rm \"$root/holds/pass-$word\" 2>/dev/null; do"
   , "          turns=$((turns + 1)); [ $turns -lt 3000 ] || exit 97"
   , "          sleep 0.02"
   , "        done"
@@ -232,9 +242,20 @@ bareRemote sandbox name = do
 -- | A repository @work/NAME@ with the tracked files @a@ and @b@, in sync with its own remote.
 newRepo :: Sandbox -> String -> IO Repo
 newRepo sandbox name = do
-  remote <- bareRemote sandbox (map (\char -> if char == '/' then '-' else char) name)
-  let path = scanRoot sandbox </> name
-      git = fixtureGit sandbox path
+  model <- (</> "model") <$> sharedTools
+  let remote = sandboxRoot sandbox </> "remotes" </> map (\char -> if char == '/' then '-' else char) name ++ ".git"
+      path = scanRoot sandbox </> name
+  requireInside sandbox "a new repository" path
+  copyTree (model </> "remotes" </> "model.git") remote
+  copyTree (model </> "work" </> "model") path
+  _ <- fixtureGit sandbox path ["remote", "set-url", "origin", remote]
+  -- The copies are new files to Git; this makes its record of them current, as after a commit.
+  _ <- fixtureGit sandbox path ["update-index", "--refresh"]
+  return (Repo path remote)
+
+makeRepo :: Sandbox -> FilePath -> FilePath -> IO ()
+makeRepo sandbox path remote = do
+  let git = fixtureGit sandbox path
   createDirectoryIfMissing True path
   _ <- git ["init", "-q"]
   write path "a" "one\n"
@@ -243,7 +264,15 @@ newRepo sandbox name = do
   _ <- git ["commit", "-q", "-m", "first"]
   _ <- git ["remote", "add", "origin", remote]
   _ <- git ["push", "-q", "-u", "origin", "main"]
-  return (Repo path remote)
+  return ()
+
+copyTree :: FilePath -> FilePath -> IO ()
+copyTree from to = do
+  createDirectoryIfMissing True to
+  names <- listDirectory from
+  forM_ names $ \name -> do
+    directory <- doesDirectoryExist (from </> name)
+    (if directory then copyTree else copyFileWithMetadata) (from </> name) (to </> name)
 
 -- | Another clone of a repository's remote, outside the scan root.
 newClone :: Sandbox -> Repo -> String -> IO FilePath
@@ -435,7 +464,11 @@ holdCommand, releaseCommand :: Sandbox -> String -> IO ()
 holdCommand sandbox command = writeFile (holds sandbox </> command) ""
 releaseCommand sandbox command = removePathForcibly (holds sandbox </> command)
 
--- | Waits until the given number of calls of a held command wait, and returns the directories they were made in.
+-- | Lets one waiting call go on; later ones wait again.
+releaseOne :: Sandbox -> String -> IO ()
+releaseOne sandbox command = writeFile (holds sandbox </> "pass-" ++ command) ""
+
+-- | Waits until the given number of calls of a held command have come to wait, and returns the directories they were made in.
 waitHeld :: Sandbox -> String -> Int -> IO [FilePath]
 waitHeld sandbox command count = eventually ("git " ++ command ++ " held " ++ show count ++ " times") $ do
   names <- filter (("held-" ++ command ++ ".") `isPrefixOf`) <$> listDirectory (holds sandbox)

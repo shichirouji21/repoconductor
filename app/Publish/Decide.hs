@@ -4,12 +4,15 @@
 module Publish.Decide
   ( decide
   , openQuestions, commitChanges, untrackedParts
+  , usableMessage
+  , changedSince, commitResult, obstacles
   ) where
 
 import Data.ByteString (ByteString)
 import qualified Data.ByteString as B
 import qualified Data.ByteString.Char8 as C
-import Data.List (sort)
+import Data.Char (isSpace)
+import Data.List (sort, (\\))
 import qualified Data.Map.Strict as Map
 import Data.Map.Strict (Map)
 import qualified Data.Set as Set
@@ -75,7 +78,7 @@ decide inclusion facts = either id id $ do
       , planPushAddresses  = pushAddresses addresses
       , planChanges        = changes
       , planExisting       = aheadBy distance
-      , planUntracked      = if inclusion == TrackedOnly then fileCount else 0
+      , planUntracked      = if inclusion == TrackedOnly then fileCount else fileCount - length listed
       , planLeftOut        = leftOut
       }
   where
@@ -162,3 +165,59 @@ untrackedParts status = Untracked
       any (trackedNow . fst) (takeWhile (B.isPrefixOf below . fst) (Map.toAscList (snd (Map.split below entries))))
       where below = path <> "/"
     parents path = [B.take cut path | cut <- C.elemIndices '/' path]
+
+-- ---------------------------------------------------------------------------
+-- From the message to the push
+
+-- | A message with nothing but white space in it is a way to cancel.
+usableMessage :: String -> Bool
+usableMessage = not . all isSpace
+
+-- | How a fresh decision differs from the confirmed plan; empty if the repository is as the preview showed it.
+-- The number of untracked files that are not included is information: such a file cannot enter the commit.
+changedSince :: Plan -> Decision -> [Difference]
+changedSince confirmed (Publish now) = concat
+  [ differs planBranch (NowOnBranch . planBranch)
+  , differs planHead (HeadNowAt . planHead)
+  , differs (\p -> (planUpstream p, planRemote p, planRemoteBranch p)) (UpstreamNow . planUpstream)
+  , differs planUpstreamCommit (UpstreamNowAt . planUpstreamCommit)
+  , differs planPushAddresses (PushesNowTo . planPushAddresses)
+  , differs planExisting (ExistingNow . planExisting)
+  , differs planChanges (\p -> PathsNow (planChanges p \\ planChanges confirmed) (planChanges confirmed \\ planChanges p))
+  , differs planLeftOut (LeftOutNow . planLeftOut)
+  ]
+  where
+    differs :: Eq a => (Plan -> a) -> (Plan -> Difference) -> [Difference]
+    differs part difference = [difference now | part now /= part confirmed]
+changedSince _ other = [NowDecided other]
+
+-- | Neither the status of the command nor HEAD alone tells whether there is a new commit.
+commitResult :: Bool -> CommitId -> Maybe CommitId -> CommitResult
+commitResult success before after = case after of
+  Just commit
+    | success && commit /= before     -> CommitCreated commit
+    | not success && commit == before -> CommitNotCreated
+  _                                   -> CommitContradicts after
+
+-- | Everything that speaks against pushing the commit: the one just made, or else the confirmed HEAD.
+obstacles :: Plan -> CommitId -> Maybe NewCommit -> BeforePush -> [Obstacle]
+obstacles plan commit new now = concat
+  [ check (checkedOut now) (\branch -> [OtherBranchCheckedOut branch | branch /= Just (planBranch plan)])
+  , check (branchCommit now) (\points -> [BranchPointsElsewhere points | points /= commit])
+  , case new of
+      Nothing   -> []
+      Just made ->
+        check (commitParents made) (\parents -> [OtherParents parents | parents /= [planHead plan]])
+        ++ check (commitPaths made) (\paths -> case [change | (change, submodule) <- paths, not (confirmed change submodule)] of
+             []         -> []
+             unexpected -> [UnconfirmedPaths unexpected])
+  , check (addressesNow now) (\addresses -> [OtherAddresses addresses | addresses /= planPushAddresses plan])
+  ]
+  where
+    check fact judge = either ((: []) . CannotCheck) judge fact
+    -- A file that was untracked may have become a repository of its own in between; that was not confirmed.
+    confirmed change submodule = or
+      [ changePath planned == changePath change && changeKind planned == changeKind change
+          && not (submodule && changeOrigin planned == FromUntracked)
+      | planned <- Map.findWithDefault [] (changePath change) byPath ]
+    byPath = Map.fromListWith (++) [(changePath planned, [planned]) | planned <- planChanges plan]

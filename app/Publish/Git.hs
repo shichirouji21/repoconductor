@@ -1,11 +1,14 @@
 {-# LANGUAGE OverloadedStrings #-}
 
 -- | The Git calls of Commit & Push.
-module Publish.Git (Git, openGit, openGitIn, Result(..), succeeded, complaint, git, gitWith, observe) where
+module Publish.Git
+  ( Git, openGit, openGitIn, Result(..), succeeded, complaint, git, gitWith, asking, askingIfAny, line, asBytes
+  , observe, readAddresses
+  ) where
 
 import Control.Concurrent.Async (concurrently)
 import Control.Exception (IOException, SomeException, evaluate, try)
-import Control.Monad (void)
+import Control.Monad (forM_, void)
 import Data.ByteString (ByteString)
 import qualified Data.ByteString as B
 import qualified Data.ByteString.Char8 as C
@@ -13,7 +16,7 @@ import Data.Char (toLower)
 import qualified Data.Map.Strict as Map
 import qualified Data.Set as Set
 import GHC.Foreign (peekCStringLen, withCStringLen)
-import GHC.IO.Encoding (getFileSystemEncoding)
+import GHC.IO.Encoding (TextEncoding, getFileSystemEncoding, getForeignEncoding)
 import System.Directory (doesFileExist)
 import System.Environment (getEnvironment)
 import System.Exit (ExitCode(..))
@@ -63,16 +66,13 @@ openGitIn program inherited = do
     carryConfiguration = ["GIT_CONFIG", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT"]
 
 git :: Git -> FilePath -> [ByteString] -> IO Result
-git how directory arguments = run how directory arguments Nothing
+git how directory arguments = gitWith how directory arguments ""
 
--- | Like 'git', with the given bytes on standard input.
+-- | Runs Git without a shell. Its standard input is a pipe with the given bytes, never the terminal, so that a hook
+-- that reads it comes to the end and takes no key meant for the dashboard. A Git that cannot be started is a failed
+-- result like any other.
 gitWith :: Git -> FilePath -> [ByteString] -> ByteString -> IO Result
-gitWith how directory arguments = run how directory arguments . Just
-
--- | Runs Git without a shell and without the terminal as its standard input. A Git that cannot be started is a
--- failed result like any other.
-run :: Git -> FilePath -> [ByteString] -> Maybe ByteString -> IO Result
-run (Git program variables) directory arguments input = do
+gitWith (Git program variables) directory arguments input = do
   words' <- mapM argument arguments
   case sequence words' of
     Nothing -> return (failure "a name cannot be passed to Git exactly in this locale")
@@ -83,22 +83,29 @@ run (Git program variables) directory arguments input = do
 
     start strings =
       withCreateProcess (proc program strings)
-        { cwd = Just directory, env = Just variables, std_out = CreatePipe, std_err = CreatePipe
-        , std_in = maybe NoStream (const CreatePipe) input } $ \stdinPipe stdoutPipe stderrPipe process -> do
-          let feed = case (stdinPipe, input) of
-                (Just pipe, Just bytes) -> void (try (B.hPut pipe bytes >> hClose pipe) :: IO (Either IOException ()))
-                _                       -> return ()
+        { cwd = Just directory, env = Just variables, std_in = CreatePipe, std_out = CreatePipe
+        , std_err = CreatePipe } $ \stdinPipe stdoutPipe stderrPipe process -> do
+          let feed = forM_ stdinPipe $ \pipe ->
+                void (try (B.hPut pipe input >> hClose pipe) :: IO (Either IOException ()))
               contents = maybe (return "") B.hGetContents
           (_, (out, err)) <- concurrently feed (concurrently (contents stdoutPipe) (contents stderrPipe))
           code <- waitForProcess process
           return (Result code out err)
 
--- | The argument whose bytes, once encoded for the system call, are the given ones; none when there is no such.
+-- | The string that becomes exactly these bytes as an argument of a process; none when there is no such string.
+-- Arguments are encoded with the foreign encoding, which leaves out what it cannot represent without a word: a branch
+-- name would lose a byte and could become the name of another branch.
 argument :: ByteString -> IO (Maybe String)
-argument bytes
+argument bytes = getForeignEncoding >>= exactly bytes
+
+-- | The string that names this path to the file system.
+fileName :: ByteString -> IO (Maybe FilePath)
+fileName bytes = getFileSystemEncoding >>= exactly bytes
+
+exactly :: ByteString -> TextEncoding -> IO (Maybe String)
+exactly bytes encoding
   | C.all (< '\x80') bytes = return (Just (C.unpack bytes))
   | otherwise = do
-      encoding <- getFileSystemEncoding
       attempt <- try $ do
         string <- B.useAsCStringLen bytes (peekCStringLen encoding) >>= \s -> evaluate (length s) >> return s
         back <- withCStringLen encoding string B.packCStringLen
@@ -106,6 +113,10 @@ argument bytes
       return $ case attempt :: Either SomeException (String, ByteString) of
         Right (string, back) | back == bytes -> Just string
         _                                    -> Nothing
+
+-- | A string that was read from the terminal as the bytes that were typed.
+asBytes :: String -> IO ByteString
+asBytes string = getFileSystemEncoding >>= \encoding -> withCStringLen encoding string B.packCStringLen
 
 -- ---------------------------------------------------------------------------
 -- Observing a repository
@@ -123,7 +134,7 @@ observe how directory = do
     _ -> return (nothingRead { factPlace = place })
   where
     ask = asking how directory
-    located root = argument root >>= \name -> case name of
+    located root = fileName root >>= \name -> case name of
       Nothing   -> return (Left "the repository's location cannot be handled exactly in this locale")
       Just path -> either (Left . C.pack) (\same -> Right (if same then AtCandidate else Elsewhere root)) <$> sameDirectory directory path
 
@@ -137,7 +148,7 @@ nothingRead = Facts none none none none none none none none none none none
 observeHere :: Git -> FilePath -> IO Facts
 observeHere how directory = do
   operations <- readOperations how directory
-  branch <- run how directory ["symbolic-ref", "--quiet", "HEAD"] Nothing
+  branch <- git how directory ["symbolic-ref", "--quiet", "HEAD"]
   status <- (>>= parseStatus) <$> ask
     [ "--no-optional-locks", "status", "--porcelain=v2", "-z", "--branch", "--ahead-behind", "--no-renames"
     , "--untracked-files=all", "--ignore-submodules=dirty" ]
@@ -211,7 +222,7 @@ readOperations how directory = do
             _                         -> RebaseOrApplyPatches
         _ -> return ((\is -> [InProgress operation marker | is]) <$> there)
 
-    exists path = argument path >>= \name -> case name of
+    exists path = fileName path >>= \name -> case name of
       Nothing     -> return (Left "the location of the Git directory cannot be handled exactly in this locale")
       Just string -> do
         presence <- pathPresence (directory </> string)
@@ -288,10 +299,10 @@ ignoredSubmodules :: Git -> FilePath -> Status -> IO (Either Trouble (Set.Set Pa
 ignoredSubmodules how directory status
   | null moved = return (Right Set.empty)
   | otherwise = do
-      everywhere <- optional ["config", "--get", "diff.ignoreSubmodules"]
+      everywhere <- askingIfAny how directory ["config", "--get", "diff.ignoreSubmodules"]
       described <- doesFileExist (directory </> ".gitmodules")
       perModule <- if described
-        then optional ["config", "-z", "--file", ".gitmodules", "--get-regexp", "^submodule\\..*\\.(path|ignore)$"]
+        then askingIfAny how directory ["config", "-z", "--file", ".gitmodules", "--get-regexp", "^submodule\\..*\\.(path|ignore)$"]
         else return (Right "")
       return $ do
         setting <- everywhere
@@ -304,17 +315,20 @@ ignoredSubmodules how directory status
       let values suffix = Map.fromList [(name, value) | (key, Just value) <- modules, Just name <- [B.stripSuffix suffix key]]
           ignoring = Map.filter isAll (values ".ignore")
       in Map.elems (Map.intersection (values ".path") ignoring)
-    optional arguments = do
-      result <- git how directory arguments
-      return $ case exitCode result of
-        ExitSuccess   -> Right (output result)
-        ExitFailure 1 -> Right ""
-        _             -> Left (complaint result)
 
 asking :: Git -> FilePath -> [ByteString] -> IO (Either Trouble ByteString)
 asking how directory arguments = do
   result <- git how directory arguments
   return (if succeeded result then Right (output result) else Left (complaint result))
+
+-- | For questions that Git answers with status 1 and silence when there is nothing to say.
+askingIfAny :: Git -> FilePath -> [ByteString] -> IO (Either Trouble ByteString)
+askingIfAny how directory arguments = do
+  result <- git how directory arguments
+  return $ case exitCode result of
+    ExitSuccess   -> Right (output result)
+    ExitFailure 1 -> Right ""
+    _             -> Left (complaint result)
 
 -- | The first line of an answer that is one line.
 line :: ByteString -> ByteString

@@ -1,12 +1,12 @@
 {-# LANGUAGE OverloadedStrings #-}
 
 -- | Text for the screen, made from bytes that nobody vouches for.
-module Publish.Text (Charset(..), showName, showText, maskAddress, maskSecrets) where
+module Publish.Text (Charset(..), showName, showText, maskAddress, maskSecrets, maskAddressesIn, pathBytes) where
 
 import Data.ByteString (ByteString)
 import qualified Data.ByteString as B
 import qualified Data.ByteString.Char8 as C
-import Data.Char (GeneralCategory(..), chr, generalCategory, isAlphaNum, isHexDigit, isPrint, ord, toLower)
+import Data.Char (GeneralCategory(..), chr, generalCategory, isAlphaNum, isHexDigit, isPrint, isSpace, ord, toLower)
 import Data.List (sortOn)
 import Data.Ord (Down(..))
 import qualified Data.Text as T
@@ -72,6 +72,15 @@ decode bytes
            Nothing            -> []
            Just (byte, more)  -> Left byte : decode more
 
+-- | A path of the file system as bytes. The system hands out names it cannot decode with each such byte in a
+-- character of its own.
+pathBytes :: FilePath -> ByteString
+pathBytes = B.concat . map bytes
+  where
+    bytes char
+      | ord char >= 0xdc80 && ord char <= 0xdcff = B.singleton (fromIntegral (ord char - 0xdc00))
+      | otherwise                                = T.encodeUtf8 (T.singleton char)
+
 -- ---------------------------------------------------------------------------
 -- Secrets in addresses
 
@@ -92,6 +101,14 @@ maskSecrets addresses text = foldl hide text (sortOn (Down . B.length) secrets)
   where
     secrets = filter (not . B.null) (concat [[secret, percentDecoded secret] | secret <- concatMap secretsOf addresses])
     hide current secret = B.intercalate "***" (splitOn secret current)
+
+-- | Text in which everything that looks like an address is masked; for when the repository's own are not known.
+maskAddressesIn :: ByteString -> ByteString
+maskAddressesIn text = case C.span separates text of
+  (space, rest)
+    | B.null rest -> space
+    | otherwise   -> let (word, more) = C.break separates rest in space <> maskAddress word <> maskAddressesIn more
+  where separates char = isSpace char || char `elem` ("'\"<>()" :: String)
 
 secretsOf :: ByteString -> [ByteString]
 secretsOf address = case userPart address of

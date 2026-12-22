@@ -1,39 +1,41 @@
 {-# LANGUAGE OverloadedStrings #-}
 
-module SandboxTests (sandboxTests) where
+module SandboxTests (sandboxTests, commitHost, alterations, leftNamed) where
 
+import Control.Concurrent.Async (wait, withAsync)
+import Control.Concurrent.MVar (MVar, newEmptyMVar, putMVar, takeMVar)
 import Control.Exception (try)
 import Control.Monad (forM_, unless, when)
 import Data.ByteString (ByteString)
 import qualified Data.ByteString as B
 import qualified Data.ByteString.Char8 as C
-import Data.List (sort)
+import Data.List (isPrefixOf, sort)
 import qualified Data.Map.Strict as Map
 import qualified Data.Text as T
 import qualified Data.Text.Encoding as T
+import GHC.IO.Encoding (getFileSystemEncoding)
 import System.Directory
 import System.Environment (getExecutablePath)
 import System.Exit (ExitCode(..))
 import System.FilePath ((</>))
 import System.IO (hClose)
-import System.Posix.Files (createSymbolicLink, setFileMode, setFileTimes)
+import System.Posix.Files (createSymbolicLink, setFileMode)
 import System.Posix.Signals (sigKILL, signalProcess)
 import System.Process
-import Candidate
 import Publish.Decide
 import Publish.Git hiding (git)
 import qualified Publish.Git as Git
 import Publish.Model
-import Publish.Parse (parseRawChanges, TreeChange(..), kindBetween)
+import Publish.Run
+import Fixtures
 import Sandbox
-import Terminal
 import Test.Tasty hiding (after)
 import Test.Tasty.HUnit
 
 sandboxTests :: TestTree
 sandboxTests = testGroup "sandbox"
   [ harnessTests, writeFreeTests, operationTests, placeTests, upstreamTests, contentTests, nameTests
-  , untrackedCommitTests, pushTests ]
+  , commitTests, recheckTests, heldBackTests, pushTests ]
 
 -- ---------------------------------------------------------------------------
 -- What the product observes and decides
@@ -79,9 +81,6 @@ planFor sandbox inclusion directory = decideFor sandbox inclusion directory >>= 
 planOf :: Decision -> IO Plan
 planOf (Publish plan) = return plan
 planOf other          = assertFailure ("expected a plan, got " ++ show other)
-
-touch :: FilePath -> IO ()
-touch path = setFileTimes path 1900000000 1900000000
 
 -- ---------------------------------------------------------------------------
 
@@ -183,28 +182,6 @@ writeFreeTests = testCase "observing writes nothing, starts no index hook and re
 
 -- ---------------------------------------------------------------------------
 -- Unfinished operations
-
--- | A repository whose branches main and other changed the same line of a, with both of other's commits unpublished.
-diverged :: Sandbox -> [String] -> String -> IO FilePath
-diverged sandbox format name = do
-  repo <- newRepo sandbox name
-  path <- case format of
-    [] -> return (repoPath repo)
-    _  -> do
-      removePathForcibly (repoPath repo)
-      _ <- fixtureGit sandbox (scanRoot sandbox) (["clone", "-q"] ++ format ++ [repoRemote repo, repoPath repo])
-      return (repoPath repo)
-  let git = fixtureGit sandbox path
-  _ <- git ["checkout", "-q", "-b", "other"]
-  write path "a" "theirs\n"
-  commitAll sandbox path "theirs"
-  write path "b" "theirs, too\n"
-  commitAll sandbox path "second"
-  _ <- git ["checkout", "-q", "main"]
-  write path "a" "ours\n"
-  commitAll sandbox path "ours"
-  _ <- git ["push", "-q"]
-  return path
 
 operationTests :: TestTree
 operationTests = testGroup "unfinished operations are refused before and after the conflicts are resolved" $
@@ -463,15 +440,6 @@ upstreamTests = testGroup "branch and upstream"
 -- ---------------------------------------------------------------------------
 -- Plan and commit agree
 
--- | What a commit changed, read from its trees.
-committed :: Sandbox -> FilePath -> IO [(Path, ChangeKind)]
-committed sandbox path = do
-  listing <- fixtureGit sandbox path
-    ["diff-tree", "-r", "--raw", "-z", "--no-abbrev", "--no-renames", "--ignore-submodules=none", "HEAD~1", "HEAD"]
-  case parseRawChanges listing of
-    Left trouble -> assertFailure (C.unpack trouble)
-    Right changes -> return (sort [(treePath c, kind) | c <- changes, Just kind <- [kindBetween (oldMode c) (newMode c)]])
-
 contentTests :: TestTree
 contentTests = testGroup "the plan names exactly what git commit -a commits"
   [ agree "ordinary changes, staged or not" (\sandbox path -> do
@@ -550,19 +518,6 @@ contentTests = testGroup "the plan names exactly what git commit -a commits"
           git' sandbox path ["commit", "-q", "-a", "-m", "all"]
           committed sandbox path >>= (@?= expected)
 
-withSubmodule :: Sandbox -> FilePath -> IO ()
-withSubmodule sandbox path = do
-  library <- newRepo sandbox "library"
-  removePathForcibly (repoPath library)
-  _ <- fixtureGit sandbox path ["submodule", "--quiet", "add", repoRemote library, "sub"]
-  commitAll sandbox path "submodule"
-
-moveSubmodule :: Sandbox -> FilePath -> IO ()
-moveSubmodule sandbox path = do
-  before <- B.readFile (path </> "sub" </> "a")
-  write path "sub/a" (before <> "more\n")
-  commitAll sandbox (path </> "sub") "new in the submodule"
-
 -- ---------------------------------------------------------------------------
 -- Names
 
@@ -579,12 +534,14 @@ nameTests = testGroup "names are exact from Git to the plan and back" $
       forM_ oddNames $ \name -> writeRaw path name "x"
       plan <- planOf =<< decideWith sandbox more WithUntracked path
       planChanges plan @?= [Change name Added FromUntracked | name <- oddNames]
-      writeRaw path "x.txt" "appeared later"
-      how <- productGit sandbox more
-      ending <- commitPlanned how path "odd" plan
-      case ending of
-        Committed _ -> return ()
-        other       -> assertFailure (show other)
+      -- After the re-check a file appears that *.txt would match as a pattern.
+      outcome <- publishingWith more sandbox WithUntracked path plan $ \running -> do
+        holdCommand sandbox "update-index"
+        started running
+        _ <- waitHeld sandbox "update-index" 1
+        writeRaw path "x.txt" "appeared later"
+        releaseCommand sandbox "update-index"
+      isPublished outcome
       committed sandbox path >>= (@?= [(name, Added) | name <- oddNames])
   | (label, more) <- [ ("no variable set", []), ("GIT_LITERAL_PATHSPECS", [("GIT_LITERAL_PATHSPECS", "1")])
                      , ("GIT_GLOB_PATHSPECS", [("GIT_GLOB_PATHSPECS", "1")]) ] ]
@@ -600,7 +557,9 @@ nameTests = testGroup "names are exact from Git to the plan and back" $
       _ <- fixtureGit sandbox path ["update-ref", "HEAD", C.unpack commit]
       plan <- planFor sandbox TrackedOnly path
       planChanges plan @?= [Change "b\xff\x64" Deleted InIndex]
-  , testCase "in a locale without UTF-8 directory, branch and file names stay exact, too" $ withSandbox $ \sandbox -> do
+  ]
+  ++
+  [ testCase ("directory, branch and file names stay exact with the encoding " ++ encoding) $ withSandbox $ \sandbox -> do
       repo <- newRepo sandbox "r\233 po"
       let path = repoPath repo
           branch = "br\228nch"
@@ -608,13 +567,52 @@ nameTests = testGroup "names are exact from Git to the plan and back" $
       _ <- fixtureGit sandbox path ["push", "-q", "-u", "origin", branch]
       writeRaw path "caf\xc3\xa9" "x"
       self <- getExecutablePath
-      -- A process of its own, because a program's locale is that of its environment: LC_ALL=C here.
-      (code, _, err) <- readCreateProcessWithExitCode (proc self ["--commit-host", path])
-        { cwd = Just (sandboxRoot sandbox), env = Just (productEnvironment sandbox) } ""
+      -- A process of its own, because the encoding is one for the whole program.
+      (code, out, err) <- readCreateProcessWithExitCode (proc self ["--commit-host", path])
+        { cwd = Just (sandboxRoot sandbox)
+        , env = Just (("REPOCONDUCTOR_SUITE_ENCODING", encoding) : productEnvironment sandbox) } ""
       (code, err) @?= (ExitSuccess, "")
+      case lines out of
+        [used, outcome] | ("encoding " ++ encoding) `isPrefixOf` used, "Published" `isPrefixOf` outcome -> return ()
+        _ -> assertFailure out
       committed sandbox path >>= (@?= [("caf\xc3\xa9", Added)])
-      plan <- planFor sandbox TrackedOnly path
-      (planBranch plan, planExisting plan) @?= ("refs/heads/br\xc3\xa4nch", 1)
+      new <- fixtureGit sandbox path ["rev-parse", "HEAD"]
+      Map.lookup "refs/heads/br\xc3\xa4nch" <$> remoteReferences sandbox (repoRemote repo) >>= (@?= Just new)
+  | encoding <- ["ISO-8859-1", "UTF-8"] ]
+  ++
+  [ testCase "a branch name that this encoding cannot pass on is refused, its files are not the problem" $ withSandbox $ \sandbox -> do
+      repo <- newRepo sandbox "r\233 po"
+      let path = repoPath repo
+          host = do
+            self <- getExecutablePath
+            (_, out, _) <- readCreateProcessWithExitCode (proc self ["--commit-host", path])
+              { cwd = Just (sandboxRoot sandbox)
+              , env = Just (("REPOCONDUCTOR_SUITE_ENCODING", "ASCII") : productEnvironment sandbox) } ""
+            return (drop 1 (lines out))
+      writeRaw path "caf\xc3\xa9" "x"
+      _ <- fixtureGit sandbox path ["checkout", "-q", "-b", "br\228nch"]
+      _ <- fixtureGit sandbox path ["push", "-q", "-u", "origin", "br\228nch"]
+      before <- snapshot sandbox path
+      host >>= (@?= ["Refused [Unreadable \"a name cannot be passed to Git exactly in this locale\"]"])
+      snapshot sandbox path >>= assertUnchanged "the repository" before
+      _ <- fixtureGit sandbox path ["checkout", "-q", "main"]
+      map (take 9) <$> host >>= (@?= ["Published"])
+      committed sandbox path >>= (@?= [("caf\xc3\xa9", Added)])
+  , testCase "an upstream name that is not UTF-8 never becomes another branch" $ withSandbox $ \sandbox -> do
+      -- The names differ in one byte only, and without it the push would go to main.
+      repo <- newRepo sandbox "repo"
+      let path = repoPath repo
+          gitDirectory = path </> ".git"
+      _ <- fixtureGit sandbox path ["checkout", "-q", "-b", "work"]
+      commit <- fixtureGit sandbox path ["rev-parse", "HEAD"]
+      B.appendFile (gitDirectory </> "packed-refs") (commit <> " refs/remotes/origin/main\xff\n")
+      B.appendFile (gitDirectory </> "config")
+        "[push]\n\tdefault = upstream\n[branch \"work\"]\n\tremote = origin\n\tmerge = refs/heads/main\xff\n"
+      write path "a" "two\n"
+      before <- remoteReferences sandbox (repoRemote repo)
+      decision <- decideFor sandbox TrackedOnly path
+      decision @?= Refused [Unreadable "a name cannot be passed to Git exactly in this locale"]
+      remoteReferences sandbox (repoRemote repo) >>= (@?= before)
   , testCase "more names than fit on a command line" $ withSandbox $ \sandbox -> do
       repo <- newRepo sandbox "repo"
       let path = repoPath repo
@@ -625,23 +623,26 @@ nameTests = testGroup "names are exact from Git to the plan and back" $
       plan <- planFor sandbox WithUntracked path
       map changePath (planChanges plan) @?= names
       how <- productGit sandbox []
-      _ <- commitPlanned how path "many" plan
+      publish how WithUntracked "many" path plan >>= isPublished
       map fst <$> committed sandbox path >>= (@?= names)
-  , testCase "a named file that becomes a directory is not followed into it" $ withSandbox $ \sandbox -> do
+  , testCase "a named file that becomes a directory after the re-check is not followed into it" $ withSandbox $ \sandbox -> do
       repo <- newRepo sandbox "repo"
       let path = repoPath repo
       write path "one" "x"
       write path "two" "x"
       plan <- planFor sandbox WithUntracked path
-      removeFile (path </> "two")
-      write path "two/inside" "x"
-      before <- snapshot sandbox path
-      how <- productGit sandbox []
-      ending <- commitPlanned how path "x" plan
-      case ending of
-        NotPrepared _ -> return ()
-        other         -> assertFailure (show other)
-      snapshot sandbox path >>= assertUnchanged "the repository" before
+      outcome <- publishing sandbox WithUntracked path plan $ \running -> do
+        holdCommand sandbox "update-index"
+        started running
+        _ <- waitHeld sandbox "update-index" 1
+        removeFile (path </> "two")
+        write path "two/inside" "x"
+        releaseCommand sandbox "update-index"
+      case outcome of
+        NotCommitted reason [] -> assertBool (show reason) ("is a directory" `B.isInfixOf` reason)
+        other                  -> assertFailure (show other)
+      fixtureGit sandbox path ["status", "--porcelain", "-uall"] >>= (@?= "?? one\n?? two/inside")
+      fixtureGit sandbox path ["rev-parse", "HEAD"] >>= (@?= planHead plan)
   ]
   where
     -- The tests' own file names are bytes; the file system calls take strings in the locale's encoding.
@@ -653,26 +654,44 @@ nameTests = testGroup "names are exact from Git to the plan and back" $
     decodeLocal = T.unpack . T.decodeUtf8
 
 -- ---------------------------------------------------------------------------
--- Committing with untracked files
+-- Carrying out a plan
 
--- | One file staged and changed again, one changed, one untracked, one ignored.
-mixed :: Sandbox -> String -> IO Repo
-mixed sandbox name = do
-  repo <- newRepo sandbox name
-  let path = repoPath repo
-  write path ".gitignore" "ignored\n"
-  commitAll sandbox path "ignore"
-  _ <- fixtureGit sandbox path ["push", "-q"]
-  write path "a" "staged\n"
-  _ <- fixtureGit sandbox path ["add", "a"]
-  write path "a" "staged and changed\n"
-  write path "b" "changed\n"
-  write path "new" "untracked\n"
-  write path "ignored" "ignored\n"
-  return repo
+isPublished :: Outcome -> Assertion
+isPublished (Published _ _) = return ()
+isPublished other           = assertFailure ("not published: " ++ show other)
 
-untrackedCommitTests :: TestTree
-untrackedCommitTests = testGroup "a commit with untracked files" $
+publishNow :: Sandbox -> Inclusion -> FilePath -> Plan -> IO Outcome
+publishNow = publishWith []
+
+publishWith :: [(String, String)] -> Sandbox -> Inclusion -> FilePath -> Plan -> IO Outcome
+publishWith more sandbox inclusion path plan = do
+  requireSafeRepositories sandbox (productEnvironment sandbox) path
+  how <- productGit sandbox more
+  publish how inclusion "message" path plan
+
+-- | Runs a publish next to a test that holds one of its steps. The test starts it once its hold is in place.
+publishing :: Sandbox -> Inclusion -> FilePath -> Plan -> (MVar () -> IO ()) -> IO Outcome
+publishing = publishingWith []
+
+publishingWith :: [(String, String)] -> Sandbox -> Inclusion -> FilePath -> Plan -> (MVar () -> IO ()) -> IO Outcome
+publishingWith more sandbox inclusion path plan during = do
+  start <- newEmptyMVar
+  withAsync (takeMVar start >> publishWith more sandbox inclusion path plan) $ \running -> during start >> wait running
+
+started :: MVar () -> IO ()
+started start = putMVar start ()
+
+-- | Changes something after the re-check and before the commit command does its work.
+whileCommitting :: Sandbox -> Inclusion -> FilePath -> Plan -> IO () -> IO Outcome
+whileCommitting sandbox inclusion path plan change = publishing sandbox inclusion path plan $ \running -> do
+  holdCommand sandbox "commit"
+  started running
+  _ <- waitHeld sandbox "commit" 1
+  change
+  releaseCommand sandbox "commit"
+
+commitTests :: TestTree
+commitTests = testGroup "the commit" $
   [ testCase ("a rejecting " ++ hook ++ " hook leaves the split and the untracked files as they were") $ withSandbox $ \sandbox -> do
       repo <- mixed sandbox "repo"
       let path = repoPath repo
@@ -680,15 +699,32 @@ untrackedCommitTests = testGroup "a commit with untracked files" $
       forM_ [TrackedOnly, WithUntracked] $ \inclusion -> do
         plan <- planFor sandbox inclusion path
         before <- snapshot sandbox path
-        how <- productGit sandbox []
-        ending <- commitPlanned how path "x" plan
-        ending @?= NotCommitted "no" (Right ())
+        publishNow sandbox inclusion path plan >>= (@?= NotCommitted "no" [])
         snapshot sandbox path >>= assertUnchanged "the repository" before
       ran <- B.readFile (path </> ".git" </> "hook-ran")
       length (C.lines ran) @?= 2
+      -- Without the hook the same repository is published.
+      removeFile (path </> ".git" </> "hooks" </> hook)
+      planFor sandbox WithUntracked path >>= publishNow sandbox WithUntracked path >>= isPublished
+      committed sandbox path >>= (@?= [("a", Modified), ("b", Modified), ("new", Added)])
   | hook <- ["pre-commit", "commit-msg"] ]
   ++
-  [ testCase "a symbolic link is added as a link, nested repositories and blocked names are left out" $ withSandbox $ \sandbox -> do
+  [ testCase "tracked files only: nothing is staged beforehand, and untracked and ignored files stay out" $ withSandbox $ \sandbox -> do
+      repo <- mixed sandbox "repo"
+      let path = repoPath repo
+      plan <- planFor sandbox TrackedOnly path
+      forgetCalls sandbox
+      outcome <- publishNow sandbox TrackedOnly path plan
+      new <- fixtureGit sandbox path ["rev-parse", "HEAD"]
+      outcome @?= Published (Just new) 0
+      committed sandbox path >>= (@?= [("a", Modified), ("b", Modified)])
+      fixtureGit sandbox path ["status", "--porcelain", "--ignored"] >>= (@?= "?? new\n!! ignored")
+      remoteReferences sandbox (repoRemote repo) >>= (@?= Map.fromList [("refs/heads/main", new)])
+      calls <- map callArguments . writingCalls <$> recordedCalls sandbox
+      sort calls @?= sort
+        [ ["commit", "-a", "-m", "message"]
+        , ["push", "--no-follow-tags", "--recurse-submodules=no", "--", "origin", new <> ":refs/heads/main"] ]
+  , testCase "a symbolic link is added as a link; what cannot be added is left out by name and counts as untracked" $ withSandbox $ \sandbox -> do
       repo <- newRepo sandbox "repo"
       let path = repoPath repo
       write path "d/x" "x"
@@ -700,92 +736,73 @@ untrackedCommitTests = testGroup "a commit with untracked files" $
       removePathForcibly (path </> "d")
       write path "d" "a file now"
       _ <- fixtureGit sandbox path ["rm", "-q", "--cached", "a"]
+      planUntracked <$> planFor sandbox TrackedOnly path >>= (@?= 3)
       plan <- planFor sandbox WithUntracked path
+      planUntracked plan @?= 2
       planChanges plan @?= [Change "a" Deleted InIndex, Change "d/x" Deleted InIndex, Change "link" Added FromUntracked]
       sort (planLeftOut plan) @?= [LeftOut "a" RemovedFromIndex, LeftOut "d" BlockedByTrackedPath, LeftOut "nest/" NestedRepository]
-      how <- productGit sandbox []
-      _ <- commitPlanned how path "x" plan
+      publishNow sandbox WithUntracked path plan >>= isPublished
       committed sandbox path >>= (@?= [("a", Deleted), ("d/x", Deleted), ("link", Added)])
       entry <- fixtureGit sandbox path ["ls-tree", "HEAD", "link"]
       assertBool (show entry) ("120000 blob" `B.isPrefixOf` entry)
-  , testCase "an undo that Git refuses is reported, and the next plan names what was left" $ withSandbox $ \sandbox -> do
+  , testCase "an undo that Git refuses is reported by name, and the next plan names what was left" $ withSandbox $ \sandbox -> do
       repo <- mixed sandbox "repo"
       let path = repoPath repo
-          lock = path </> ".git" </> "index.lock"
+      writeHook (path </> ".git") "pre-commit" ["echo no >&2", "exit 1"]
       plan <- planFor sandbox WithUntracked path
-      how <- productGit sandbox []
-      prepared <- gitWith how path ["update-index", "--add", "-z", "--stdin"] "new\0"
-      assertBool (show prepared) (succeeded prepared)
-      write (path </> ".git") "index.lock" ""
-      undone <- undoPreparation how path ["new"]
-      case undone of
-        Left reason -> assertBool (show reason) ("index.lock" `B.isInfixOf` reason)
-        Right ()    -> assertFailure "the undo ignored the lock"
-      removeFile lock
+      outcome <- publishing sandbox WithUntracked path plan $ \running -> do
+        holdCommand sandbox "commit"
+        started running
+        _ <- waitHeld sandbox "commit" 1
+        holdCommand sandbox "update-index"
+        releaseCommand sandbox "commit"
+        _ <- waitHeld sandbox "update-index" 1
+        write (path </> ".git") "index.lock" ""
+        releaseCommand sandbox "update-index"
+      outcome @?= NotCommitted "no" ["new"]
+      removeFile (path </> ".git" </> "index.lock")
       leftNamed sandbox path (planHead plan)
-  , testCase "the program is killed while a hook holds the commit, and the hook rejects" $ held "exit 1" $ \sandbox path plan host -> do
-      signalProcess sigKILL (fst host)
-      _ <- waitForProcess (snd host)
-      letGo sandbox
-      hookEnded path
+  , testCase "a commit command that fails after HEAD moved is not undone and claims no commit" $ withSandbox $ \sandbox -> do
+      repo <- mixed sandbox "repo"
+      let path = repoPath repo
+      writeHook (path </> ".git") "post-commit" ["kill -9 $PPID"]
+      plan <- planFor sandbox WithUntracked path
+      before <- remoteReferences sandbox (repoRemote repo)
+      outcome <- publishNow sandbox WithUntracked path plan
+      now <- fixtureGit sandbox path ["rev-parse", "HEAD"]
+      assertBool "HEAD did not move" (now /= planHead plan)
+      case outcome of
+        CommitUnclear False headNow _ [] -> headNow @?= Just now
+        other                            -> assertFailure (show other)
+      fixtureGit sandbox path ["status", "--porcelain"] >>= (@?= "")
+      remoteReferences sandbox (repoRemote repo) >>= (@?= before)
+  , testCase "a commit command that succeeds and leaves HEAD where it was is undone and claims no commit" $ withSandbox $ \sandbox -> do
+      repo <- mixed sandbox "repo"
+      let path = repoPath repo
+      plan <- planFor sandbox WithUntracked path
+      writeHook (path </> ".git") "post-commit" ["git reset --soft HEAD~1"]
+      before <- remoteReferences sandbox (repoRemote repo)
+      outcome <- publishNow sandbox WithUntracked path plan
+      case outcome of
+        CommitUnclear True headNow _ [] -> headNow @?= Just (planHead plan)
+        other                           -> assertFailure (show other)
+      -- The preparation is gone; that the tracked changes are now staged is the hook's doing.
+      fixtureGit sandbox path ["status", "--porcelain"] >>= (@?= "M  a\nM  b\n?? new")
+      remoteReferences sandbox (repoRemote repo) >>= (@?= before)
+  , testCase "the program is killed while a hook holds the commit, and the hook rejects" $ killed "exit 1" $ \sandbox path plan _ ->
       leftNamed sandbox path (planHead plan)
-  , testCase "the program is killed while a hook holds the commit, and the hook accepts" $ held "exit 0" $ \sandbox path plan host -> do
-      signalProcess sigKILL (fst host)
-      _ <- waitForProcess (snd host)
-      letGo sandbox
-      hookEnded path
+  , testCase "the program is killed while a hook holds the commit, and the hook accepts" $ killed "exit 0" $ \sandbox path plan repo -> do
       now <- eventually "the commit without its starter" $ do
         commit <- fixtureGit sandbox path ["rev-parse", "HEAD"]
         lock <- doesPathExist (path </> ".git" </> "index.lock")
         return (if commit /= planHead plan && not lock then Just commit else Nothing)
       committed sandbox path >>= (@?= [("a", Modified), ("b", Modified), ("new", Added)])
-      decision <- decideFor sandbox TrackedOnly path
-      case decision of
-        Publish next -> (planHead next, planChanges next, planExisting next) @?= (now, [], 1)
-        other        -> assertFailure (show other)
-  , testCase "Ctrl-C reaches Git and the hook, too: no commit, and the next plan names what was left" $ withSandbox $ \sandbox -> do
-      repo <- mixed sandbox "repo"
-      let path = repoPath repo
-      holdingHook sandbox path "exit 0"
-      plan <- planFor sandbox WithUntracked path
-      self <- getExecutablePath
-      onTerminal (productEnvironment sandbox) (sandboxRoot sandbox) self ["--commit-host", path] $ \terminal -> do
-        waitFor terminal "committing"
-        hookStarted path
-        interrupt terminal
-        code <- waitExit terminal
-        when (code == ExitSuccess) $ assertFailure "the program ended as if nothing had happened"
-      _ <- eventually "the end of the interrupted commit" $ do
-        lock <- doesPathExist (path </> ".git" </> "index.lock")
-        return (if lock then Nothing else Just ())
-      letGo sandbox
-      leftNamed sandbox path (planHead plan)
-  , testCase "a commit command that fails after HEAD moved is not undone" $ withSandbox $ \sandbox -> do
-      repo <- mixed sandbox "repo"
-      let path = repoPath repo
-      writeHook (path </> ".git") "post-commit" ["kill -9 $PPID"]
-      plan <- planFor sandbox WithUntracked path
-      how <- productGit sandbox []
-      ending <- commitPlanned how path "x" plan
-      now <- fixtureGit sandbox path ["rev-parse", "HEAD"]
-      assertBool "HEAD did not move" (now /= planHead plan)
-      ending @?= Unclear (Just now)
-      fixtureGit sandbox path ["status", "--porcelain"] >>= (@?= "")
-  , testCase "a commit command that succeeds and leaves HEAD where it was is undone" $ withSandbox $ \sandbox -> do
-      repo <- mixed sandbox "repo"
-      let path = repoPath repo
-      plan <- planFor sandbox WithUntracked path
-      writeHook (path </> ".git") "post-commit" ["git reset --soft HEAD~1"]
-      how <- productGit sandbox []
-      ending <- commitPlanned how path "x" plan
-      case ending of
-        NotCommitted _ (Right ()) -> return ()
-        other                     -> assertFailure (show other)
-      -- The preparation is gone; that the tracked changes are now staged is the hook's doing.
-      fixtureGit sandbox path ["status", "--porcelain"] >>= (@?= "M  a\nM  b\n?? new")
+      remoteReferences sandbox (repoRemote repo) >>= (@?= Map.fromList [("refs/heads/main", planUpstreamCommit plan)])
+      next <- planFor sandbox TrackedOnly path
+      (planHead next, planChanges next, planExisting next) @?= (now, [], 1)
   ]
   where
-    held verdict action = withSandbox $ \sandbox -> do
+    killed verdict check = withSandbox $ \sandbox -> do
       repo <- mixed sandbox "repo"
       let path = repoPath repo
       holdingHook sandbox path verdict
@@ -795,79 +812,281 @@ untrackedCommitTests = testGroup "a commit with untracked files" $
         { cwd = Just (sandboxRoot sandbox), env = Just (productEnvironment sandbox), std_in = NoStream, std_out = CreatePipe }
       hookStarted path
       pid <- maybe (assertFailure "the program ended early") return =<< getPid process
-      action sandbox path plan (pid, process) :: IO ()
+      signalProcess sigKILL pid
+      _ <- waitForProcess process
+      letGo sandbox
+      hookEnded path
+      () <- check sandbox path plan repo
       hClose out
 
-    holdingHook sandbox path verdict = do
-      writeFile (sandboxRoot sandbox </> "hold-hook") ""
-      writeHook (path </> ".git") "pre-commit"
-        [ "turns=0", "while [ -e '" ++ sandboxRoot sandbox </> "hold-hook" ++ "' ]; do"
-        , "  turns=$((turns + 1)); [ $turns -lt 3000 ] || exit 97", "  sleep 0.02", "done"
-        , "echo ended >> '" ++ path </> ".git" </> "hook-ended" ++ "'", verdict ]
-    letGo sandbox = removePathForcibly (sandboxRoot sandbox </> "hold-hook")
-    hookStarted path = eventually "the start of the hook" $ appeared (path </> ".git" </> "hook-ran")
-    hookEnded path = eventually "the end of the hook" $ appeared (path </> ".git" </> "hook-ended")
-    appeared path = (\there -> if there then Just () else Nothing) <$> doesFileExist path
+-- | HEAD is where it was, the untracked file of a 'mixed' repository is still in the index, and a tracked-only plan
+-- says so.
+leftNamed :: Sandbox -> FilePath -> CommitId -> Assertion
+leftNamed sandbox path before = do
+  _ <- eventually "the end of the commit" $ do
+    lock <- doesPathExist (path </> ".git" </> "index.lock")
+    return (if lock then Nothing else Just ())
+  fixtureGit sandbox path ["rev-parse", "HEAD"] >>= (@?= before)
+  next <- planFor sandbox TrackedOnly path
+  planChanges next @?= [Change "a" Modified InIndex, Change "b" Modified InIndex, Change "new" Added InIndex]
 
-    -- HEAD is where it was, the untracked file is still in the index, and a tracked-only plan says so.
-    leftNamed sandbox path before = do
-      _ <- eventually "the end of the commit" $ do
-        lock <- doesPathExist (path </> ".git" </> "index.lock")
-        return (if lock then Nothing else Just ())
-      fixtureGit sandbox path ["rev-parse", "HEAD"] >>= (@?= before)
-      next <- planFor sandbox TrackedOnly path
-      planChanges next @?= [Change "a" Modified InIndex, Change "b" Modified InIndex, Change "new" Added InIndex]
+-- | A process of its own that publishes one repository with its untracked files, to be killed.
+commitHost :: FilePath -> IO ()
+commitHost directory = do
+  getFileSystemEncoding >>= putStrLn . ("encoding " ++) . show
+  opened <- openGit
+  case opened of
+    Left trouble -> C.putStrLn trouble
+    Right how -> do
+      decision <- decide WithUntracked <$> observe how directory
+      case decision of
+        Publish plan -> publish how WithUntracked "held" directory plan >>= print
+        other        -> print other
+
+-- ---------------------------------------------------------------------------
+-- What changed in between
+
+-- | The re-check when the repository's turn comes. Each change makes the confirmed plan wrong in one respect.
+recheckTests :: TestTree
+recheckTests = testGroup "the re-check"
+  ([ testCase name $ withSandbox $ \sandbox -> do
+       repo <- mixed sandbox "repo"
+       let path = repoPath repo
+       plan <- planFor sandbox inclusion path
+       change sandbox repo
+       before <- snapshot sandbox path
+       outcome <- publishNow sandbox inclusion path plan
+       case outcome of
+         ChangedSince found | expected plan found -> return ()
+         other -> assertFailure ("unexpected: " ++ show other)
+       snapshot sandbox path >>= assertUnchanged "the repository" before
+   | (name, inclusion, change, expected) <- alterations ]
+   ++
+   [ testCase "a new untracked file does not matter when untracked files are left out" $ withSandbox $ \sandbox -> do
+       repo <- mixed sandbox "repo"
+       plan <- planFor sandbox TrackedOnly (repoPath repo)
+       write (repoPath repo) "newer" "x"
+       publishNow sandbox TrackedOnly (repoPath repo) plan >>= isPublished
+       committed sandbox (repoPath repo) >>= (@?= [("a", Modified), ("b", Modified)])
+   , testCase "of two worktrees with one upstream the second is refused, with two both are published" $ withSandbox $ \sandbox -> do
+       repo <- newRepo sandbox "repo"
+       let path = repoPath repo
+           linked name = scanRoot sandbox </> name
+           git = fixtureGit sandbox
+       _ <- git path ["config", "push.default", "upstream"]
+       _ <- git path ["worktree", "add", "-q", "-b", "same", linked "same", "main"]
+       _ <- git (linked "same") ["branch", "-q", "--set-upstream-to=origin/main"]
+       _ <- git path ["worktree", "add", "-q", "-b", "own", linked "own", "main"]
+       _ <- git (linked "own") ["push", "-q", "-u", "origin", "own"]
+       forM_ [path, linked "same", linked "own"] $ \place -> write place "a" (C.pack place)
+       plans <- mapM (planFor sandbox TrackedOnly) [path, linked "same", linked "own"]
+       case plans of
+         [first, second, third] -> do
+           publishNow sandbox TrackedOnly path first >>= isPublished
+           moved <- fixtureGit sandbox path ["rev-parse", "HEAD"]
+           publishNow sandbox TrackedOnly (linked "same") second >>= (@?= ChangedSince [NowDecided (Skipped (IsBehind 1))])
+           publishNow sandbox TrackedOnly (linked "own") third >>= isPublished
+           Map.lookup "refs/heads/main" <$> remoteReferences sandbox (repoRemote repo) >>= (@?= Just moved)
+         _ -> assertFailure "three plans"
+   ])
+
+-- | Name, mode, change, and whether the reported differences are the right ones.
+alterations :: [(String, Inclusion, Sandbox -> Repo -> IO (), Plan -> [Difference] -> Bool)]
+alterations =
+  [ ("a new commit", TrackedOnly, \sandbox repo -> git sandbox repo ["commit", "-q", "--allow-empty", "-m", "x"], \_ found -> case found of
+      [HeadNowAt _, ExistingNow 1] -> True
+      _                            -> False)
+  , ("another branch at the same commit", TrackedOnly, \sandbox repo -> do
+      git sandbox repo ["push", "-q", "origin", "main:side"]
+      git sandbox repo ["checkout", "-q", "-b", "side", "--track", "origin/side"], \_ found -> case found of
+        [NowOnBranch "refs/heads/side", UpstreamNow "refs/remotes/origin/side"] -> True
+        _                                                                      -> False)
+  , ("a merge started", TrackedOnly, \sandbox repo ->
+      fixtureGit sandbox (repoPath repo) ["rev-parse", "HEAD"] >>= write (repoPath repo </> ".git") "MERGE_HEAD" . (<> "\n"), \_ found ->
+        found == [NowDecided (Refused [Unfinished (InProgress Merge "MERGE_HEAD")])])
+  , ("one more changed path", TrackedOnly, \_ repo -> write (repoPath repo) ".gitignore" "ignored\nmore\n", \_ found ->
+      found == [PathsNow [Change ".gitignore" Modified InIndex] []])
+  , ("a path whose kind of change differs", TrackedOnly, \_ repo -> removeFile (repoPath repo </> "b"), \_ found ->
+      found == [PathsNow [Change "b" Deleted InIndex] [Change "b" Modified InIndex]])
+  , ("a new untracked file while they are included", WithUntracked, \_ repo -> write (repoPath repo) "newer" "x", \_ found ->
+      found == [PathsNow [Change "newer" Added FromUntracked] []])
+  , ("a nested repository while untracked files are included", WithUntracked, \sandbox repo -> do
+      createDirectory (repoPath repo </> "nest")
+      () <$ fixtureGit sandbox (repoPath repo </> "nest") ["init", "-q"], \_ found ->
+        found == [LeftOutNow [LeftOut "nest/" NestedRepository]])
+  , ("another push address", TrackedOnly, \sandbox repo -> do
+      other <- bareRemote sandbox "other"
+      git sandbox repo ["config", "remote.origin.pushurl", other], \_ found -> case found of
+        [PushesNowTo [address]] -> "other.git" `B.isSuffixOf` address
+        _                       -> False)
+  , ("an upstream that moved back, so that more commits would go out", TrackedOnly, \sandbox repo ->
+      git sandbox repo ["update-ref", "refs/remotes/origin/main", "HEAD~1"], \_ found -> case found of
+        [UpstreamNowAt _, ExistingNow 1] -> True
+        _                                -> False)
+  ]
+  where git sandbox repo arguments = () <$ fixtureGit sandbox (repoPath repo) arguments
+
+-- | The last look before the push. The commit exists by then; it stays, and nothing reaches the remote.
+heldBackTests :: TestTree
+heldBackTests = testGroup "the check before the push"
+  [ testCase "a hook that adds a file" $ held (\_ repo ->
+      writeHook (repoPath repo </> ".git") "pre-commit" ["echo x > extra", "git add extra"]) (\_ _ -> return ()) $ \_ found ->
+        found == [UnconfirmedPaths [Change "extra" Added InIndex]]
+  , testCase "a hook that turns a change into a deletion" $ held (\_ repo ->
+      writeHook (repoPath repo </> ".git") "pre-commit" ["git rm -q --cached b"]) (\_ _ -> return ()) $ \_ found ->
+        found == [UnconfirmedPaths [Change "b" Deleted InIndex]]
+  , testCase "another commit below the new one" $ held nothing (\sandbox repo -> do
+      tree <- fixtureGit sandbox (repoPath repo) ["rev-parse", "HEAD^{tree}"]
+      between <- fixtureGit sandbox (repoPath repo) ["commit-tree", "-p", "HEAD", "-m", "between", C.unpack tree]
+      () <$ fixtureGit sandbox (repoPath repo) ["update-ref", "refs/heads/main", C.unpack between]) $ \_ found -> case found of
+        [OtherParents [_]] -> True
+        _                  -> False
+  , testCase "another branch checked out before the commit" $ held nothing (\sandbox repo ->
+      () <$ fixtureGit sandbox (repoPath repo) ["checkout", "-q", "-b", "side"]) $ \plan found ->
+        found == [OtherBranchCheckedOut (Just "refs/heads/side"), BranchPointsElsewhere (planHead plan)]
+  , testCase "another push address" $ held nothing (\sandbox repo -> do
+      other <- bareRemote sandbox "other"
+      () <$ fixtureGit sandbox (repoPath repo) ["config", "--add", "remote.origin.pushurl", other]) $ \_ found -> case found of
+        [OtherAddresses [address]] -> "other.git" `B.isSuffixOf` address
+        _                          -> False
+  , testCase "existing commits are held back when the branch has moved on" $ withSandbox $ \sandbox -> do
+      repo <- newRepo sandbox "repo"
+      let path = repoPath repo
+      write path "a" "two\n"
+      commitAll sandbox path "ahead"
+      plan <- planFor sandbox TrackedOnly path
+      before <- remoteReferences sandbox (repoRemote repo)
+      outcome <- publishing sandbox TrackedOnly path plan $ \running -> do
+        -- The re-check asks for the branch first; the next question about it comes before the push.
+        holdCommand sandbox "symbolic-ref"
+        started running
+        _ <- waitHeld sandbox "symbolic-ref" 1
+        releaseOne sandbox "symbolic-ref"
+        _ <- waitHeld sandbox "symbolic-ref" 2
+        write path "b" "two\n"
+        commitAll sandbox path "one more"
+        releaseCommand sandbox "symbolic-ref"
+      now <- fixtureGit sandbox path ["rev-parse", "HEAD"]
+      outcome @?= NotPushed Nothing (HeldBack [BranchPointsElsewhere now]) (Just 2)
+      remoteReferences sandbox (repoRemote repo) >>= (@?= before)
+  ]
+  where
+    nothing _ _ = return ()
+    held prepare during expected = withSandbox $ \sandbox -> do
+      repo <- mixed sandbox "repo"
+      let path = repoPath repo
+      () <- prepare sandbox repo
+      plan <- planFor sandbox TrackedOnly path
+      before <- remoteReferences sandbox (repoRemote repo)
+      outcome <- whileCommitting sandbox TrackedOnly path plan (during sandbox repo)
+      now <- fixtureGit sandbox path ["rev-parse", "HEAD"]
+      case outcome of
+        NotPushed (Just new) (HeldBack found) (Just _) | expected plan found -> new @?= now
+        other -> assertFailure ("unexpected: " ++ show other)
+      remoteReferences sandbox (repoRemote repo) >>= (@?= before)
+      others <- listDirectory (sandboxRoot sandbox </> "remotes")
+      forM_ (filter (== "other.git") others) $ \other ->
+        remoteReferences sandbox (sandboxRoot sandbox </> "remotes" </> other) >>= (@?= Map.empty)
 
 -- ---------------------------------------------------------------------------
 -- Pushing one branch
 
+-- | The files a and b changed and nothing else.
+dirty :: Sandbox -> Repo -> IO Plan
+dirty sandbox repo = do
+  write (repoPath repo) "a" "two\n"
+  planFor sandbox TrackedOnly (repoPath repo)
+
 pushTests :: TestTree
-pushTests = testGroup "a push of one commit to one branch"
-  [ testCase "moves no other branch, tag or repository, whatever is configured" $ withSandbox $ \sandbox -> do
+pushTests = testGroup "the push moves one branch to one commit"
+  [ testCase "no other branch and no tag, whatever is configured" $ withSandbox $ \sandbox -> do
       repo <- newRepo sandbox "repo"
       let path = repoPath repo
-          git' = fixtureGit sandbox path
-      _ <- git' ["config", "push.default", "matching"]
-      _ <- git' ["config", "push.followTags", "true"]
-      _ <- git' ["checkout", "-q", "-b", "second"]
-      _ <- git' ["push", "-q", "-u", "origin", "second"]
+          git = fixtureGit sandbox path
+      _ <- git ["config", "push.default", "matching"]
+      _ <- git ["config", "push.followTags", "true"]
+      _ <- git ["checkout", "-q", "-b", "second"]
+      _ <- git ["push", "-q", "-u", "origin", "second"]
       write path "b" "second\n"
       commitAll sandbox path "ahead on second"
-      _ <- git' ["checkout", "-q", "main"]
+      _ <- git ["checkout", "-q", "main"]
       write path "a" "two\n"
       commitAll sandbox path "ahead on main"
-      _ <- git' ["tag", "-a", "-m", "tag", "v1"]
+      _ <- git ["tag", "-a", "-m", "tag", "v1"]
       before <- remoteReferences sandbox (repoRemote repo)
       plan <- planFor sandbox TrackedOnly path
-      how <- productGit sandbox []
-      result <- pushPlanned how path plan (planHead plan)
-      assertBool (show result) (succeeded result)
-      after <- remoteReferences sandbox (repoRemote repo)
-      after @?= Map.insert "refs/heads/main" (planHead plan) before
+      configuration <- git ["config", "--local", "--list"]
+      publishNow sandbox TrackedOnly path plan >>= (@?= Published Nothing 1)
+      remoteReferences sandbox (repoRemote repo) >>= (@?= Map.insert "refs/heads/main" (planHead plan) before)
+      git ["config", "--local", "--list"] >>= (@?= configuration)
       decideFor sandbox TrackedOnly path >>= (@?= NothingToDo 0 [])
-  , testGroup "submodules"
+  , testCase "to the upstream's remote, whatever it is called, and not to origin" $ withSandbox $ \sandbox -> do
+      repo <- newRepo sandbox "repo"
+      let git = fixtureGit sandbox (repoPath repo)
+      other <- bareRemote sandbox "other"
+      _ <- git ["remote", "rename", "origin", "home"]
+      _ <- git ["remote", "add", "origin", other]
+      _ <- git ["push", "-q", "origin", "main"]
+      before <- remoteReferences sandbox other
+      dirty sandbox repo >>= publishNow sandbox TrackedOnly (repoPath repo) >>= isPublished
+      new <- git ["rev-parse", "HEAD"]
+      remoteReferences sandbox (repoRemote repo) >>= (@?= Map.fromList [("refs/heads/main", new)])
+      remoteReferences sandbox other >>= (@?= before)
+  , testCase "to the upstream branch, whatever the local one is called" $ withSandbox $ \sandbox -> do
+      repo <- newRepo sandbox "repo"
+      let git = fixtureGit sandbox (repoPath repo)
+      _ <- git ["branch", "-m", "renamed"]
+      _ <- git ["config", "push.default", "upstream"]
+      dirty sandbox repo >>= publishNow sandbox TrackedOnly (repoPath repo) >>= isPublished
+      new <- git ["rev-parse", "HEAD"]
+      remoteReferences sandbox (repoRemote repo) >>= (@?= Map.fromList [("refs/heads/main", new)])
+  , testGroup "to exactly the addresses the plan names"
+      [ testCase name $ withSandbox $ \sandbox -> do
+          repo <- newRepo sandbox "repo"
+          one <- bareRemote sandbox "one"
+          two <- bareRemote sandbox "two"
+          unrelated <- bareRemote sandbox "unrelated"
+          forM_ [one, two] $ \address -> fixtureGit sandbox (repoPath repo) ["push", "-q", address, "main"]
+          forM_ (settings (repoRemote repo) one two) $ \setting -> fixtureGit sandbox (repoPath repo) ("config" : setting)
+          plan <- dirty sandbox repo
+          planPushAddresses plan @?= map C.pack (receivers one two)
+          publishNow sandbox TrackedOnly (repoPath repo) plan >>= isPublished
+          new <- fixtureGit sandbox (repoPath repo) ["rev-parse", "HEAD"]
+          forM_ [repoRemote repo, one, two] $ \address -> do
+            points <- Map.lookup "refs/heads/main" <$> remoteReferences sandbox address
+            (address, points) @?= (address, Just (if address `elem` receivers one two then new else planHead plan))
+          remoteReferences sandbox unrelated >>= (@?= Map.empty)
+      | (name, settings, receivers) <-
+          [ ("one pushurl", \_ one _ -> [["remote.origin.pushurl", one]], \one _ -> [one])
+          , ("two of them", \_ one two -> [["--add", "remote.origin.pushurl", one], ["--add", "remote.origin.pushurl", two]], \one two -> [one, two])
+          , ("pushInsteadOf", \home' _ two -> [["url." ++ two ++ ".pushInsteadOf", home']], \_ two -> [two]) ] ]
+  , testGroup "no submodule"
       [ testCase (key ++ "=" ++ value) $ withSandbox $ \sandbox -> do
           repo <- newRepo sandbox "repo"
           let path = repoPath repo
           withSubmodule sandbox path
           _ <- fixtureGit sandbox path ["push", "-q"]
           moveSubmodule sandbox path
-          commitAll sandbox path "use it"
           _ <- fixtureGit sandbox path ["config", key, value]
           submoduleRemote <- C.unpack <$> fixtureGit sandbox (path </> "sub") ["config", "remote.origin.url"]
           before <- remoteReferences sandbox submoduleRemote
           plan <- planFor sandbox TrackedOnly path
-          how <- productGit sandbox []
-          result <- pushPlanned how path plan (planHead plan)
+          planChanges plan @?= [Change "sub" Modified InIndex]
+          outcome <- publishNow sandbox TrackedOnly path plan
+          new <- fixtureGit sandbox path ["rev-parse", "HEAD"]
           remoteReferences sandbox submoduleRemote >>= (@?= before)
-          succeeded result @?= goes
+          case outcome of
+            Published (Just commit) 0 | goes -> commit @?= new
+            -- The commit id in place of a branch name already keeps Git from pushing the submodule, with a message
+            -- nobody understands. That the push stopped at Git's check for unpublished submodule commits is the flag.
+            NotPushed (Just commit) (PushFailed reason) (Just 1) | not goes -> do
+              commit @?= new
+              assertBool (show reason) ("The following submodule paths contain changes" `B.isInfixOf` reason)
+            other -> assertFailure (show other)
           published <- Map.lookup "refs/heads/main" <$> remoteReferences sandbox (repoRemote repo)
-          published @?= Just (if goes then planHead plan else planUpstreamCommit plan)
-          -- The commit id in place of a branch name already keeps Git from pushing the submodule, with a message
-          -- nobody understands. That the push stopped at Git's check for unpublished submodule commits is the flag.
-          unless goes $ assertBool (show result) ("The following submodule paths contain changes" `B.isInfixOf` errors result)
+          published @?= Just (if goes then new else planUpstreamCommit plan)
           -- The fixture could: the same push by name does move the submodule's remote where it is configured to.
-          when (pushesSubmodule value) $ do
+          when (value `elem` ["on-demand", "only", "true"]) $ do
             _ <- fixtureGit sandbox path ["push", "-q", "origin", "HEAD:refs/heads/main"]
             moved <- remoteReferences sandbox submoduleRemote
             when (moved == before) $ assertFailure "the fixture never pushes its submodule"
@@ -875,22 +1094,41 @@ pushTests = testGroup "a push of one commit to one branch"
           [ ("push.recurseSubmodules", "on-demand", False), ("push.recurseSubmodules", "only", False)
           , ("push.recurseSubmodules", "check", False), ("submodule.recurse", "true", False)
           , ("push.recurseSubmodules", "no", True), ("submodule.recurse", "false", True) ] ]
-  , testCase "a mirror remote cannot take a single branch, so it is skipped at the preview" $ withSandbox $ \sandbox -> do
+  , testGroup "a push that fails keeps the commit and says how far ahead the branch is"
+      [ testCase (name ++ (if fresh then ", a new commit" else ", existing commits")) $ withSandbox $ \sandbox -> do
+          repo <- newRepo sandbox "repo"
+          let path = repoPath repo
+          () <- obstruct sandbox repo
+          write path "b" "two\n"
+          when (not fresh) $ commitAll sandbox path "ahead"
+          plan <- planFor sandbox TrackedOnly path
+          before <- remoteReferences sandbox (repoRemote repo)
+          outcome <- publishNow sandbox TrackedOnly path plan
+          new <- fixtureGit sandbox path ["rev-parse", "HEAD"]
+          when fresh $ committed sandbox path >>= (@?= [("b", Modified)])
+          case outcome of
+            NotPushed made (PushFailed reason) (Just 1) -> do
+              made @?= (if fresh then Just new else Nothing)
+              assertBool (show reason) (wanted `B.isInfixOf` reason)
+            other -> assertFailure (show other)
+          remoteReferences sandbox (repoRemote repo) >>= (@?= before)
+      | (name, obstruct, wanted) <-
+          [ ("the remote rejects", \_ repo -> writeHook (repoRemote repo) "pre-receive" ["echo not today >&2", "exit 1"], "not today")
+          , ("the remote has moved on", \sandbox repo -> advanceRemote sandbox repo "theirs\n", "rejected") ]
+      , fresh <- [True, False] ]
+  , testCase "of two addresses the second rejects: not completed, although Git's local view is in sync" $ withSandbox $ \sandbox -> do
       repo <- newRepo sandbox "repo"
-      write (repoPath repo) "a" "two\n"
-      commitAll sandbox (repoPath repo) "ahead"
-      plan <- planFor sandbox TrackedOnly (repoPath repo)
-      _ <- fixtureGit sandbox (repoPath repo) ["config", "remote.origin.mirror", "true"]
-      before <- remoteReferences sandbox (repoRemote repo)
-      how <- productGit sandbox []
-      result <- pushPlanned how (repoPath repo) plan (planHead plan)
-      succeeded result @?= False
-      remoteReferences sandbox (repoRemote repo) >>= (@?= before)
-      decideFor sandbox TrackedOnly (repoPath repo) >>= (@?= Skipped (RemoteIsMirror "origin"))
+      let git = fixtureGit sandbox (repoPath repo)
+      one <- bareRemote sandbox "one"
+      two <- bareRemote sandbox "two"
+      _ <- git ["config", "--add", "remote.origin.pushurl", one]
+      _ <- git ["config", "--add", "remote.origin.pushurl", two]
+      writeHook two "pre-receive" ["exit 1"]
+      outcome <- dirty sandbox repo >>= publishNow sandbox TrackedOnly (repoPath repo)
+      new <- git ["rev-parse", "HEAD"]
+      case outcome of
+        NotPushed made (PushFailed _) (Just 0) -> made @?= Just new
+        other                                  -> assertFailure (show other)
+      Map.lookup "refs/heads/main" <$> remoteReferences sandbox one >>= (@?= Just new)
+      remoteReferences sandbox two >>= (@?= Map.empty)
   ]
-  where pushesSubmodule = (`elem` ["on-demand", "only", "true"])
-
-remoteReferences :: Sandbox -> FilePath -> IO (Map.Map ByteString ByteString)
-remoteReferences sandbox remote = do
-  listing <- fixtureGit sandbox remote ["for-each-ref", "--format=%(refname) %(objectname)"]
-  return (Map.fromList [(name, B.drop 1 commit) | entry <- C.lines listing, let (name, commit) = C.break (== ' ') entry])

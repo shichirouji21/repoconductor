@@ -5,31 +5,43 @@ module Core (runConductor, ConductorState(..), ConductorStateT) where
 import Control.Concurrent (threadDelay)
 import Control.Concurrent.Async (async, cancel)
 import Control.Concurrent.STM (TVar, atomically, newTVarIO, readTVar, readTVarIO, writeTVar)
-import Control.Exception (SomeException, try)
+import Control.Exception (SomeException, throwIO, try)
 import Control.Monad (filterM, unless, when)
 import Control.Monad.State (StateT, get, liftIO, put)
+import Data.ByteString (ByteString)
+import Data.IORef (atomicModifyIORef', newIORef, readIORef)
 import Data.List (isInfixOf, isPrefixOf, stripPrefix)
 import qualified Data.Map as Map
 import System.Directory (doesDirectoryExist, doesPathExist, getCurrentDirectory, listDirectory, makeAbsolute, pathIsSymbolicLink)
 import System.Exit (ExitCode(..))
 import System.FilePath ((</>))
 import System.IO (hFlush, stdout)
+import System.IO.Error (eofErrorType, mkIOError)
 import System.Process (CreateProcess(..), StdStream(NoStream, CreatePipe), createProcess, proc, readProcess, shell, waitForProcess)
 import qualified System.IO as IO
 import Text.Printf (printf)
 import Text.Read (readMaybe)
 import Concurrency (jobLimit, runBounded)
 import Taggy (readTags, addTagFiltered, removeTagFiltered, clearTagsFiltered)
-import OS (getSingleChar, silenceOutput)
+import OS (getFreshKey, getSingleChar, silenceOutput)
+import Publish.Confirm (Confirmed(..), confirm, terminalCharset)
+import Publish.Decide (usableMessage)
+import Publish.Git (Git, asBytes, openGit)
+import Publish.Model (Decision(..), Outcome(..))
+import Publish.Run (publish)
+import Publish.Screen (identities, reportLines)
+import Publish.Text (Charset, showText)
 import Purity (filterMap, getPrint, getMaxLength, safeInit, getRepoName)
 import Static
-import Types (RepoFilters(..), RepoMap, RepoStatus(..), JobState(..), ConductorOptions(..))
+import Types (RepoFilters(..), RepoMap, RepoStatus(..), JobState(..), ConductorOptions(..), Notice(..))
 
 data ConductorState = ConductorState {
   repoMap      :: RepoMap,
   filters      :: RepoFilters,
   execute      :: String,
   mode         :: String,
+  scanRoot     :: FilePath,
+  notice       :: Maybe Notice,
   options      :: ConductorOptions
 }
 
@@ -39,7 +51,6 @@ data RepoCommand
   = GitFetch
   | GitPull
   | GitSwitch String
-  | GitCommitPush String
   | Lazygit
   | Manual String
 
@@ -56,6 +67,8 @@ fire :: FilePath -> ConductorStateT ()
 fire root = do
   conductorState <- get
   let opts = options conductorState
+  absoluteRoot <- liftIO $ makeAbsolute root
+  put conductorState { scanRoot = absoluteRoot }
   gitFolders <- liftIO $ discoverGitRepos (optionRecurse opts) root
   case gitFolders of
     [] -> liftIO $ putStrLn $ "No Git repositories found under " ++ root
@@ -121,7 +134,6 @@ parseRepoCommand command
   | command == "git fetch" = GitFetch
   | command == "git pull" = GitPull
   | "git switch " `isPrefixOf` command = GitSwitch (drop (length ("git switch " :: String)) command)
-  | "git commit-and-push " `isPrefixOf` command = GitCommitPush (drop (length ("git commit-and-push " :: String)) command)
   | command == "lazygit" = Lazygit
   | otherwise = Manual command
 
@@ -132,10 +144,6 @@ runRepoCommand command dir =
     GitFetch -> runGit ["fetch"]
     GitPull -> runGit ["pull"]
     GitSwitch branch -> runGit ["switch", branch]
-    GitCommitPush message -> do
-      runGit ["add", "."]
-      runGit ["commit", "-m", message]
-      runGit ["push"]
     Lazygit -> runProcessChecked $ (proc "lazygit" []) { cwd = Just dir }
     Manual manualCommand -> runProcessChecked $ (shell (silenceOutput manualCommand)) { cwd = Just dir }
   where
@@ -184,10 +192,7 @@ runWithProgress label workingMap targets perRepoJob = do
       opts = options conductorState
   liveVar <- liftIO $ newTVarIO baselineMap
   put conductorState { repoMap = baselineMap }
-  defaultLimit <- liftIO jobLimit
-  let limit = case optionJobs opts of
-                Just userLimit | userLimit > 0 -> userLimit
-                _                              -> defaultLimit
+  limit <- liftIO $ jobCap opts
 
   rendererHandle <- liftIO $ async (renderLoop label liveVar)
 
@@ -213,6 +218,11 @@ runWithProgress label workingMap targets perRepoJob = do
   put updatedState { repoMap = clearedMap }
 
   liftIO $ printFailures (optionDebug opts) results
+
+jobCap :: ConductorOptions -> IO Int
+jobCap opts = case optionJobs opts of
+  Just userLimit | userLimit > 0 -> return userLimit
+  _                              -> jobLimit
 
 markPending :: RepoMap -> [FilePath] -> RepoMap
 markPending repos targets =
@@ -316,6 +326,63 @@ identityUpdater :: RepoStatus -> RepoStatus
 identityUpdater = id
 
 -- ---------------------------------------------------------------------------
+-- Commit & Push
+
+-- | Asks for a message, shows what would happen and does it only after a fresh yes. The confirmed plan is handed on
+-- as a value; no text that is typed or stored anywhere else leads to 'publish'.
+commitAndPush :: ConductorStateT ()
+commitAndPush = do
+  liftIO $ putStrLn "Message: "
+  message <- liftIO getLine
+  conductorState <- get
+  let filteredRepos = filterMap (repoMap conductorState) (filters conductorState)
+      candidates = Map.keys filteredRepos
+
+      notify :: [String] -> ConductorStateT ()
+      notify text = put conductorState { notice = Just (Notice text False) }
+
+      talk :: Charset -> Git -> ConductorStateT ()
+      talk charset how = do
+        let names = identities charset (scanRoot conductorState) candidates
+        messageBytes <- liftIO $ asBytes message
+        limit <- liftIO $ jobCap (options conductorState)
+        answer <- liftIO $ confirm how limit charset names messageBytes
+        case answer of
+          Nothing        -> notify ["Commit & Push cancelled. Nothing was changed."]
+          Just confirmed -> carryOut charset how messageBytes filteredRepos names confirmed
+  if not (usableMessage message) then notify ["Commit & Push cancelled: no message. Nothing was changed."]
+    else if null candidates then notify ["Commit & Push: no repository is shown. Nothing was changed."]
+    else do
+      charset <- liftIO terminalCharset
+      opened <- liftIO openGit
+      either (notify . ("Commit & Push: Git cannot be used. Nothing was changed." :) . showText charset) (talk charset) opened
+
+-- | Publishes the repositories the confirmed preview planned to change, and no other, and leaves one line of report
+-- for every candidate.
+carryOut :: Charset -> Git -> ByteString -> RepoMap -> [(FilePath, String)] -> Confirmed -> ConductorStateT ()
+carryOut charset how message shownRepos names (Confirmed inclusion decisions) = do
+  finished <- liftIO $ newIORef Map.empty
+  runWithProgress "Committing and pushing" shownRepos (Map.keys plans) $ \directory -> do
+    outcome <- maybe (return (Broken "no plan")) (publish how inclusion message directory) (Map.lookup directory plans)
+    atomicModifyIORef' finished (\known -> (Map.insert directory outcome known, ()))
+    unless (published outcome) $ throwIO (userError "see the report")
+    return identityUpdater
+  outcomes <- liftIO $ readIORef finished
+  let outcomeOf directory decision
+        | Map.member directory plans = Map.findWithDefault (Broken "it did not finish") directory outcomes
+        | otherwise                  = AsPreviewed decision
+      report = reportLines charset
+        [ (name, Map.lookup directory plans, outcomeOf directory decision)
+        | ((directory, name), (_, decision)) <- zip names decisions ]
+  updatedState <- get
+  put updatedState { execute = "update", notice = Just (Notice report True) }
+  where
+    plans = Map.fromList [(directory, plan) | (directory, Publish plan) <- decisions]
+    published outcome = case outcome of
+      Published _ _ -> True
+      _             -> False
+
+-- ---------------------------------------------------------------------------
 -- Main loop
 
 process :: ConductorStateT ()
@@ -383,7 +450,6 @@ process = do
       | cmd == "git fetch"                             = "Fetching"
       | cmd == "git pull"                              = "Pulling"
       | "git switch " `isPrefixOf` cmd                 = "Switching"
-      | "git commit-and-push " `isPrefixOf` cmd        = "Committing and pushing"
       | otherwise                                      = "Running"
 
     displayColumnNames :: ConductorStateT ()
@@ -472,9 +538,14 @@ process = do
           put conductorState { filters = currentFilters { filterTag = filterTag currentFilters ++ [userAction] } }
           process
     getFeedback _ = do
+      shown <- notice <$> get
+      liftIO $ mapM_ putStrLn (maybe [] (("" :) . noticeLines) shown)
       liftIO $ putStrLn mainOptions
-      userAction <- liftIO getSingleChar
-      conductorState <- get
+      userAction <- liftIO $ if maybe False noticeFreshKey shown
+        then getFreshKey >>= maybe (ioError (mkIOError eofErrorType "the main menu" Nothing Nothing)) return
+        else getSingleChar
+      conductorState <- (\current -> current { notice = Nothing }) <$> get
+      put conductorState
       let currentFilters = filters conductorState
       case userAction of
         'f' -> do
@@ -506,16 +577,14 @@ process = do
                         liftIO $ putStrLn "Branch: "
                         branch <- liftIO getLine
                         return ("git switch " ++ branch)
-                      'c' -> do
-                        liftIO $ putStrLn "Message: "
-                        message <- liftIO getLine
-                        return ("git commit-and-push " ++ message)
+                      'c' -> commitAndPush >> execute <$> get
                       'l' -> return "lazygit"
                       'm' -> do
                         liftIO $ putStrLn "Command:"
                         liftIO getLine
                       _   -> return mempty
-          put conductorState { execute = newCommand }
+          updatedState <- get
+          put updatedState { execute = newCommand }
           process
         'u' -> do
           put conductorState { execute = "update" }
