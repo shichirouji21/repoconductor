@@ -86,20 +86,29 @@ mixed sandbox name = do
   return repo
 
 -- | A pre-commit hook that waits until 'letGo' and then ends with the given verdict.
+--
+-- It handles an interrupt by ending. Left to itself a shell goes on after Ctrl-C if the command it waits for happens to
+-- end normally at that moment, and a test could not tell that from an interrupt that never reached the hook. Its process
+-- id is written without starting a command, for the same reason.
 holdingHook :: Sandbox -> FilePath -> String -> IO ()
 holdingHook sandbox path verdict = do
   writeFile (sandboxRoot sandbox </> "hold-hook") ""
   writeHook (path </> ".git") "pre-commit"
-    [ "echo $$ > '" ++ path </> ".git" </> "hook-pid" ++ "'"
+    [ "trap 'exit 130' INT", "echo $$ > '" ++ record ++ "'"
     , "turns=0", "while [ -e '" ++ sandboxRoot sandbox </> "hold-hook" ++ "' ]; do"
     , "  turns=$((turns + 1)); [ $turns -lt 3000 ] || exit 97", "  sleep 0.02", "done"
     , "echo ended >> '" ++ path </> ".git" </> "hook-ended" ++ "'", verdict ]
+  where record = path </> ".git" </> "hook-pid"
 
 letGo :: Sandbox -> IO ()
 letGo sandbox = removePathForcibly (sandboxRoot sandbox </> "hold-hook")
 
 hookStarted, hookEnded :: FilePath -> IO ()
-hookStarted path = eventually "the start of the hook" $ appeared (path </> ".git" </> "hook-ran")
+-- The hook has started when its process id is recorded to the end of the line, so that whoever waited can rely on it.
+hookStarted path = eventually "the start of the hook" $ do
+  there <- doesFileExist (path </> ".git" </> "hook-pid")
+  record <- if there then B.readFile (path </> ".git" </> "hook-pid") else return ""
+  return (if "\n" `B.isSuffixOf` record then Just () else Nothing)
 hookEnded path = eventually "the end of the hook" $ appeared (path </> ".git" </> "hook-ended")
 
 -- | Waits until the process of a 'holdingHook' does not exist any more.
