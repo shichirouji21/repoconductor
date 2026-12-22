@@ -218,8 +218,8 @@ data Outcome
   | Published (Maybe CommitId) Int  -- ^ the new commit, if any, and the number of existing ones
   | NotCommitted Trouble [Path]     -- ^ why, and which added files Git would not take out of the index again
   | CommitUnclear Bool (Maybe CommitId) Trouble [Path]
-      -- ^ whether the command reported success, HEAD afterwards, what Git said, and the added files that are still in
-      -- the index, or may be when HEAD cannot be read
+      -- ^ whether the command reported success, HEAD afterwards, what Git said, and the added files that are still
+      -- staged, or may be
   | NotPushed (Maybe CommitId) PushFailure (Maybe Int)
       -- ^ the new commit, if any; why; how far the branch is ahead now, if that can be read
   | Broken Trouble                  -- ^ RepoConductor itself failed

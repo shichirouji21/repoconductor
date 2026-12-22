@@ -50,7 +50,7 @@ Which work repos need attention today?
 | Fast refresh | Uses `git status --porcelain=v2 --branch` for compact status collection. |
 | Filters | Filter by dirty state, repository name, branch, or RepoConductor tag. |
 | Actions | Run `fetch`, `pull`, `switch`, commit and push, `lazygit`, or a manual command across filtered repositories. |
-| Deliberate publishing | Commit & Push shows every repository and every file it would publish, and changes nothing before you confirm. |
+| Deliberate publishing | Commit & Push shows every repository it would change and every path of each new commit, counts the local commits that go out with it, and changes nothing before you confirm. |
 | Failure reporting | Captures stderr from failed Git actions and prints it after the run completes. |
 | Tags | Add, remove, and clear local tags for groups of repositories. |
 | Safer built-ins | Built-in Git actions use argument-list process execution instead of shell string interpolation. |
@@ -331,6 +331,7 @@ RepoConductor never sets an upstream or picks a remote for you.
 - If a push fails, the commit is kept and the report says how far the branch is ahead. With several push addresses that number can be 0 although one address was not updated.
 - If a commit fails, for example because a hook rejects it, your staged and unstaged changes are as before. Whatever your own hooks changed is not undone. If Git refuses to take added files out of the index again, the report names them.
 - Hooks and signing programs started by Commit & Push cannot read from the terminal through standard input. Programs that open the terminal themselves still can.
+- If something else moves `HEAD` while a commit fails, nothing is taken back. The report names untracked files that RepoConductor had added and that may still be staged.
 - If you interrupt RepoConductor during the run, there is no report, and whatever Git had finished stays. Untracked files you had included may remain staged; the next preview lists them as added.
 - On Linux in a locale without UTF-8, a repository whose branch or remote name is not plain ASCII is refused.
 

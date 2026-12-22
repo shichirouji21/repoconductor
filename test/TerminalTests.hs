@@ -625,6 +625,20 @@ typeAheadTests = testGroup "h5-type-ahead"
       removeFile hold
   , testCase "the same keys in one burst before the program reads" $ typedAhead $ \_ terminal ->
       send terminal "acmessage\ry"
+  , testCase "a key left over in the program's buffer does not reach the main menu after a cancel" $ withSandbox $ \sandbox -> do
+      repo <- mixed sandbox "repo"
+      withProduct sandbox [] $ \terminal -> do
+        menu terminal
+        before <- snapshot sandbox (repoPath repo)
+        -- One burst: the first read takes all of it into the buffer. The q would end the program.
+        send terminal "acmessage\rq"
+        _ <- question terminal
+        send terminal "n"
+        waitFor terminal "Commit & Push cancelled. Nothing was changed."
+        menu terminal
+        quietFor terminal 300
+        takesKeys terminal
+        snapshot sandbox (repoPath repo) >>= assertUnchanged "the repository" before
   , testCase "y while the repositories are read" $ typedAhead (whileReading "y")
   , testCase "y and Enter while the repositories are read" $ typedAhead (whileReading "y\r")
   , testCase "the switch and y in one write: the second question is asked anew" $ typedAhead $ \sandbox terminal -> do
@@ -978,9 +992,11 @@ runTests = testGroup "run"
       leftNamed sandbox (repoPath repo) before
   , testCase "Ctrl-C while a hook holds a commit with untracked files" $ stopped interruptIt $ \sandbox repo before -> do
       leftNamed sandbox (repoPath repo) before
+      -- A hook that had survived would go on now and leave its mark; so wait until its process is gone.
       letGo sandbox
+      hookGone (repoPath repo)
       ended <- doesFileExist (repoPath repo </> ".git" </> "hook-ended")
-      ended @?= False
+      assertBool "the hook survived the interrupt" (not ended)
   ]
   where
     -- The hook goes on after RepoConductor is gone, because the shell that started it keeps the terminal.
@@ -993,6 +1009,7 @@ runTests = testGroup "run"
     interruptIt _ terminal = interrupt terminal >> waitFor terminal "[back in the shell]"
 
     -- What is left in the index must be named by the next preview, in a new RepoConductor.
+    stopped :: (Sandbox -> Terminal -> IO ()) -> (Sandbox -> Repo -> CommitId -> IO ()) -> Assertion
     stopped stop check = withSandbox $ \sandbox -> do
       repo <- mixed sandbox "repo"
       holdingHook sandbox (repoPath repo) "exit 1"
@@ -1005,8 +1022,8 @@ runTests = testGroup "run"
         send terminal "y"
         hookStarted (repoPath repo)
         () <- stop sandbox terminal
-        return ()
-      () <- check sandbox repo before
+        -- While the shell still has the terminal: closing it would end a surviving hook, too.
+        check sandbox repo before
       heads sandbox [repo] >>= (@?= [(before, Just before)])
       withProduct sandbox [] $ \terminal -> do
         menu terminal

@@ -386,7 +386,11 @@ reportTests = testGroup "report"
             , ["commit not created: no", "  Git refused to take the added files out of the index again; still there: x, y"]
             , ["unclear: the commit command failed, HEAD was c1 and is c2; nothing was pushed", "  killed"]
             , [ "unclear: the commit command reported success, HEAD was c1 and is unreadable; nothing was pushed", "  odd"
-              , "  these files may still be staged: x" ]
+              , "  RepoConductor added these files to the index; they may still be staged: x" ]
+            , [ "unclear: the commit command failed, HEAD was c1 and is c2; nothing was pushed", "  no"
+              , "  RepoConductor added these files to the index; they may still be staged: secret.env" ]
+            , [ "unclear: the commit command reported success, HEAD was c1 and is c1; nothing was pushed", "  odd"
+              , "  Git refused to take the added files out of the index again; still there: x" ]
             , [ "committed c2, but NOT pushed; the commit is kept", "  the push was not completed", "  rejected"
               , "  the branch is 3 commits ahead of origin/main" ]
             , [ "existing commits NOT pushed", "  the push was not completed", "  rejected"
@@ -413,7 +417,8 @@ reportTests = testGroup "report"
       , ChangedSince [HeadNowAt "c9", PathsNow [Change "b" Deleted InIndex] []]
       , Published (Just "0123456789abcdef") 2, Published Nothing 1
       , NotCommitted "no\nwhy" [], NotCommitted "no" ["x", "y"], CommitUnclear False (Just "c2") "killed" []
-      , CommitUnclear True Nothing "odd" ["x"]
+      , CommitUnclear True Nothing "odd" ["x"], CommitUnclear False (Just "c2") "no" ["secret.env"]
+      , CommitUnclear True (Just "c1") "odd" ["x"]
       , NotPushed (Just "c2") (PushFailed "rejected") (Just 3), NotPushed Nothing (PushFailed "rejected") Nothing
       , NotPushed (Just "c2") (HeldBack [UnconfirmedPaths [Change "extra" Added InIndex]]) (Just 1)
       , Broken "oops" ]

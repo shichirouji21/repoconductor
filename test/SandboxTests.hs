@@ -783,6 +783,19 @@ commitTests = testGroup "the commit" $
         other                            -> assertFailure (show other)
       fixtureGit sandbox path ["status", "--porcelain"] >>= (@?= "")
       remoteReferences sandbox (repoRemote repo) >>= (@?= before)
+  , testCase "a rejected commit while HEAD moved is not undone, and the files left staged are named" $ withSandbox $ \sandbox -> do
+      repo <- mixed sandbox "repo"
+      let path = repoPath repo
+          git = fixtureGit sandbox path
+      writeHook (path </> ".git") "pre-commit" ["echo no >&2", "exit 1"]
+      plan <- planFor sandbox WithUntracked path
+      outcome <- whileCommitting sandbox WithUntracked path plan $ do
+        tree <- git ["rev-parse", "HEAD^{tree}"]
+        between <- git ["commit-tree", "-p", "HEAD", "-m", "between", C.unpack tree]
+        () <$ git ["update-ref", "refs/heads/main", C.unpack between]
+      now <- git ["rev-parse", "HEAD"]
+      outcome @?= CommitUnclear False (Just now) "no" ["new"]
+      git ["diff", "--cached", "--name-status", "--", "new"] >>= (@?= "A\tnew")
   , testCase "a commit command that succeeds and leaves HEAD where it was is undone and claims no commit" $ withSandbox $ \sandbox -> do
       repo <- mixed sandbox "repo"
       let path = repoPath repo
@@ -1095,6 +1108,26 @@ pushTests = testGroup "the push moves one branch to one commit"
           [ ("one pushurl", \_ one _ -> [["remote.origin.pushurl", one]], \one _ -> [one])
           , ("two of them", \_ one two -> [["--add", "remote.origin.pushurl", one], ["--add", "remote.origin.pushurl", two]], \one two -> [one, two])
           , ("pushInsteadOf", \home' _ two -> [["url." ++ two ++ ".pushInsteadOf", home']], \_ two -> [two]) ] ]
+  , testCase "GIT_CONFIG, which only git config obeys, hides neither a mirror nor a configured check" $ withSandbox $ \sandbox -> do
+      repo <- newRepo sandbox "repo"
+      let path = repoPath repo
+          empty = [("GIT_CONFIG", sandboxRoot sandbox </> "empty")]
+      writeFile (sandboxRoot sandbox </> "empty") ""
+      _ <- fixtureGit sandbox path ["config", "remote.origin.mirror", "true"]
+      write path "a" "two\n"
+      decideWith sandbox empty TrackedOnly path >>= (@?= Skipped (RemoteIsMirror "origin"))
+      _ <- fixtureGit sandbox path ["config", "--unset", "remote.origin.mirror"]
+      _ <- fixtureGit sandbox path ["config", "push.recurseSubmodules", "check"]
+      plan <- planOf =<< decideWith sandbox empty TrackedOnly path
+      forgetCalls sandbox
+      publishWith empty sandbox TrackedOnly path plan >>= isPublished
+      pushes <- filter ((== ["push"]) . take 1) . map callArguments <$> recordedCalls sandbox
+      map (take 3) pushes @?= [["push", "--no-follow-tags", "--recurse-submodules=check"]]
+      -- What Git is told about submodules is asked the same way.
+      _ <- fixtureGit sandbox path ["config", "diff.ignoreSubmodules", "all"]
+      withSubmodule sandbox path >> moveSubmodule sandbox path
+      hidden <- planOf =<< decideWith sandbox empty TrackedOnly path
+      planLeftOut hidden @?= [LeftOut "sub" IgnoredSubmodule]
   , testGroup "no submodule"
       [ testCase (key ++ "=" ++ value) $ withSandbox $ \sandbox -> do
           repo <- newRepo sandbox "repo"

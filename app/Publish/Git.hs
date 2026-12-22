@@ -2,7 +2,7 @@
 
 -- | The Git calls of Commit & Push.
 module Publish.Git
-  ( Git, openGit, openGitIn, Result(..), succeeded, complaint, git, gitWith, asking, askingIfAny, line, asBytes
+  ( Git, openGit, openGitIn, Result(..), succeeded, complaint, git, gitWith, asking, askingIfAny, askingConfig, line, asBytes
   , observe, readAddresses
   ) where
 
@@ -251,12 +251,8 @@ readUpstream how directory branch commit = do
                   ExitSuccess   -> Right (RemoteUpstream tracking (line (output theirs)) remote target)
                   ExitFailure 1 -> Right (GoneUpstream tracking)
                   _             -> Left (complaint theirs)
-            mirror <- git how directory ["config", "--type=bool", "--get", "remote." <> remote <> ".mirror"]
-            let route = case exitCode mirror of
-                  ExitSuccess   -> Right (Route push pushRemote (line (output mirror) == "true"))
-                  ExitFailure 1 -> Right (Route push pushRemote False)
-                  _             -> Left (complaint mirror)
-            return (upstream, route)
+            mirror <- askingConfig how directory ["--type=bool", "--get", "remote." <> remote <> ".mirror"]
+            return (upstream, Route push pushRemote . (== "true") . line <$> mirror)
       _ -> both "git for-each-ref: unexpected answer for the branch"
   where both trouble = return (Left trouble, Left trouble)
 
@@ -299,10 +295,10 @@ ignoredSubmodules :: Git -> FilePath -> Status -> IO (Either Trouble (Set.Set Pa
 ignoredSubmodules how directory status
   | null moved = return (Right Set.empty)
   | otherwise = do
-      everywhere <- askingIfAny how directory ["config", "--get", "diff.ignoreSubmodules"]
+      everywhere <- askingConfig how directory ["--get", "diff.ignoreSubmodules"]
       described <- doesFileExist (directory </> ".gitmodules")
       perModule <- if described
-        then askingIfAny how directory ["config", "-z", "--file", ".gitmodules", "--get-regexp", "^submodule\\..*\\.(path|ignore)$"]
+        then askingConfig how directory ["-z", "--file", ".gitmodules", "--get-regexp", "^submodule\\..*\\.(path|ignore)$"]
         else return (Right "")
       return $ do
         setting <- everywhere
@@ -329,6 +325,12 @@ askingIfAny how directory arguments = do
     ExitSuccess   -> Right (output result)
     ExitFailure 1 -> Right ""
     _             -> Left (complaint result)
+
+-- | What the configuration says, as the commit and the push will see it. @git config@ alone obeys @GIT_CONFIG@ and
+-- would answer from the file it names, so that variable is kept from it.
+askingConfig :: Git -> FilePath -> [ByteString] -> IO (Either Trouble ByteString)
+askingConfig (Git program variables) directory =
+  askingIfAny (Git program [variable | variable@(name, _) <- variables, name /= "GIT_CONFIG"]) directory . ("config" :)
 
 -- | The first line of an answer that is one line.
 line :: ByteString -> ByteString

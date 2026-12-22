@@ -1,5 +1,5 @@
 ## Unreleased
-* Commit & Push shows a preview with every repository and every path it would publish, and changes nothing until `y` is pressed at that question; keys typed earlier do not count
+* Commit & Push shows a preview with every repository it would change and every path of each new commit, counts the existing local commits that go out with it, and changes nothing until `y` is pressed at that question; keys typed earlier do not count
 * Commit & Push includes tracked files only; `u` at the question includes untracked files for that run
 * Commit & Push refuses repositories with conflicts or an unfinished merge, rebase, cherry-pick, revert, `git am` or bisect, and skips branches without a usable upstream, behind it, or with another push destination
 * Commit & Push pushes existing local commits of a clean branch, and reports a branch in sync as nothing to do

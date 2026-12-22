@@ -34,11 +34,10 @@ commit how message directory plan = do
       after <- commitAt how directory "HEAD"
       let headNow = either (const Nothing) Just after
       -- Only while HEAD is where it was: otherwise the files may be in a commit, and taking them out of the index
-      -- would stage their deletion.
+      -- would stage their deletion. Then the outcome names those that are staged.
       left <- case headNow of
         Just now | now == planHead plan -> takeBack
-                 | otherwise            -> return []
-        Nothing                         -> return added
+        _                               -> stillStaged
       case commitResult (succeeded result) (planHead plan) headNow of
         CommitCreated new   -> push how directory plan (Just new)
         CommitNotCreated    -> return (NotCommitted (complaint result) left)
@@ -50,6 +49,14 @@ commit how message directory plan = do
       | otherwise = do
           result <- gitWith how directory ["update-index", "--force-remove", "-z", "--stdin"] (nulTerminated added)
           return (if succeeded result then [] else added)
+    stillStaged
+      | null added = return []
+      | otherwise = do
+          listing <- asking how directory
+            ["diff-index", "--cached", "--raw", "-z", "--no-abbrev", "--no-renames", "--ignore-submodules=none", "HEAD", "--"]
+          return $ case parseRawChanges =<< listing of
+            Right changes -> filter (`elem` map treePath changes) added
+            Left _        -> added                                     -- unknown, so none is left unmentioned
 
 -- | Pushes the new commit, or else the confirmed HEAD, as the one thing that moves: one commit to one branch.
 push :: Git -> FilePath -> Plan -> Maybe CommitId -> IO Outcome
@@ -98,8 +105,8 @@ inspect how directory before new = do
 -- checks that the submodule commits are published. The last setting counts, as it does for Git.
 submodulePolicy :: Git -> FilePath -> IO (Either Trouble ByteString)
 submodulePolicy how directory = do
-  settings <- askingIfAny how directory
-    ["config", "-z", "--get-regexp", "^(push\\.recursesubmodules|submodule\\.recurse)$"]
+  settings <- askingConfig how directory
+    ["-z", "--get-regexp", "^(push\\.recursesubmodules|submodule\\.recurse)$"]
   return ((\text -> if all (off . snd) (take 1 (reverse (parseConfig text))) then "no" else "check") <$> settings)
   where
     off value = fmap (C.map toLower) value `elem` map Just ["no", "false", "off", "0", ""]

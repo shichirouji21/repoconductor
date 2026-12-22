@@ -3,10 +3,11 @@
 -- | Repositories in the states the tests are about, and questions about them.
 module Fixtures
   ( touch, diverged, committed, withSubmodule, moveSubmodule, mixed
-  , holdingHook, letGo, hookStarted, hookEnded, appeared
+  , holdingHook, letGo, hookStarted, hookEnded, hookGone, appeared
   , remoteReferences
   ) where
 
+import Control.Exception (IOException, try)
 import Data.ByteString (ByteString)
 import qualified Data.ByteString as B
 import qualified Data.ByteString.Char8 as C
@@ -15,6 +16,7 @@ import qualified Data.Map.Strict as Map
 import System.Directory
 import System.FilePath ((</>))
 import System.Posix.Files (setFileTimes)
+import System.Posix.Signals (nullSignal, signalProcess)
 import Publish.Model
 import Publish.Parse (TreeChange(..), kindBetween, parseRawChanges)
 import Sandbox
@@ -88,7 +90,8 @@ holdingHook :: Sandbox -> FilePath -> String -> IO ()
 holdingHook sandbox path verdict = do
   writeFile (sandboxRoot sandbox </> "hold-hook") ""
   writeHook (path </> ".git") "pre-commit"
-    [ "turns=0", "while [ -e '" ++ sandboxRoot sandbox </> "hold-hook" ++ "' ]; do"
+    [ "echo $$ > '" ++ path </> ".git" </> "hook-pid" ++ "'"
+    , "turns=0", "while [ -e '" ++ sandboxRoot sandbox </> "hold-hook" ++ "' ]; do"
     , "  turns=$((turns + 1)); [ $turns -lt 3000 ] || exit 97", "  sleep 0.02", "done"
     , "echo ended >> '" ++ path </> ".git" </> "hook-ended" ++ "'", verdict ]
 
@@ -98,6 +101,14 @@ letGo sandbox = removePathForcibly (sandboxRoot sandbox </> "hold-hook")
 hookStarted, hookEnded :: FilePath -> IO ()
 hookStarted path = eventually "the start of the hook" $ appeared (path </> ".git" </> "hook-ran")
 hookEnded path = eventually "the end of the hook" $ appeared (path </> ".git" </> "hook-ended")
+
+-- | Waits until the process of a 'holdingHook' does not exist any more.
+hookGone :: FilePath -> IO ()
+hookGone path = do
+  pid <- read . C.unpack <$> B.readFile (path </> ".git" </> "hook-pid")
+  eventually "the end of the hook's process" $ do
+    alive <- try (signalProcess nullSignal (fromInteger pid)) :: IO (Either IOException ())
+    return (either (const (Just ())) (const Nothing) alive)
 
 appeared :: FilePath -> IO (Maybe ())
 appeared path = (\there -> if there then Just () else Nothing) <$> doesFileExist path
