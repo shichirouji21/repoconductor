@@ -1,18 +1,22 @@
 {-# LANGUAGE CPP #-}
 
-module OS (getSingleChar, silenceOutput, getConfigPath) where
+module OS
+  ( getSingleChar, getFreshKey, silenceOutput, getConfigPath
+  , Presence(..), pathPresence, sameDirectory
+  ) where
 
-import Control.Exception (bracket)
+import Control.Exception (IOException, bracket, try)
 import Data.List (isPrefixOf)
 import System.FilePath ((</>))
-import System.IO (BufferMode(NoBuffering), hGetBuffering, hSetBuffering, stdin)
+import System.IO (BufferMode(NoBuffering), hFlush, hGetBuffering, hSetBuffering, stdin, stdout)
 
 #ifdef mingw32_HOST_OS
 import Control.Exception (bracket_)
 import Foreign.C.Types (CInt(..))
+import System.Directory (canonicalizePath, doesPathExist)
 import System.Environment (getEnv)
-import System.IO (hFlush, stdout)
 foreign import ccall unsafe "conio.h getch" c_getch :: IO CInt
+foreign import ccall unsafe "conio.h kbhit" c_kbhit :: IO CInt
 
 getSingleChar :: IO Char
 getSingleChar = withNoBuffering $
@@ -21,10 +25,24 @@ getSingleChar = withNoBuffering $
   where
     hideCursor = putStr "\ESC[?25l" >> hFlush stdout
     showCursor = putStr "\ESC[?25h" >> hFlush stdout
+
+getFreshKey :: IO (Maybe Char)
+getFreshKey = hFlush stdout >> discardWaiting >> Just <$> getSingleChar
+  where
+    discardWaiting = do
+      waiting <- c_kbhit
+      if waiting == 0 then return () else c_getch >> discardWaiting
 #else
+import Control.Concurrent (threadWaitRead)
+import Foreign.C.Error (eNOENT, eNOTDIR, Errno(..))
+import Foreign.Marshal.Alloc (alloca, allocaBytes)
+import Foreign.Storable (peek)
+import GHC.IO.Exception (IOException(ioe_errno))
 import System.Directory (getHomeDirectory)
-import System.Posix.IO (stdInput)
-import System.Posix.Terminal (TerminalMode(EnableEcho, ProcessInput), TerminalState(Immediately), getTerminalAttributes, setTerminalAttributes, withoutMode)
+import System.IO (hGetBufNonBlocking)
+import System.Posix.Files (deviceID, fileID, getFileStatus, getSymbolicLinkStatus)
+import System.Posix.IO (fdReadBuf, stdInput)
+import System.Posix.Terminal (TerminalAttributes, TerminalMode(EnableEcho, ProcessInput), TerminalState(Immediately, WhenFlushed), getTerminalAttributes, setTerminalAttributes, withoutMode)
 
 getSingleChar :: IO Char
 getSingleChar = withNoBuffering $
@@ -32,8 +50,41 @@ getSingleChar = withNoBuffering $
     (getTerminalAttributes stdInput)
     (\attrs -> setTerminalAttributes stdInput attrs Immediately)
     (\attrs -> do
-      setTerminalAttributes stdInput (withoutMode (withoutMode attrs ProcessInput) EnableEcho) Immediately
+      setTerminalAttributes stdInput (oneKeyUnseen attrs) Immediately
       getChar)
+
+oneKeyUnseen :: TerminalAttributes -> TerminalAttributes
+oneKeyUnseen attrs = withoutMode (withoutMode attrs ProcessInput) EnableEcho
+
+-- | Read one key that was pressed after everything written so far had reached the terminal; Nothing at the end of
+-- input. For questions that earlier typing must not answer.
+--
+-- Input can wait in two places: in the program's own buffer, where an earlier read may have taken more than it
+-- needed, and in the terminal's queue. The buffer is emptied first. Then one call waits until the output is written,
+-- empties the queue and turns echo off. So once echo is off nothing is discarded any more, and a key counts. That
+-- the terminal stops waiting for whole lines is no such sign: it happens earlier. The key is read past the buffer.
+getFreshKey :: IO (Maybe Char)
+getFreshKey = do
+  hFlush stdout
+  withNoBuffering $
+    bracket
+      (getTerminalAttributes stdInput)
+      (\attrs -> setTerminalAttributes stdInput attrs Immediately)
+      (\attrs -> do
+        emptyInputBuffer
+        setTerminalAttributes stdInput (oneKeyUnseen attrs) WhenFlushed
+        readKey)
+  where
+    emptyInputBuffer = do
+      count <- allocaBytes 4096 (\buffer -> hGetBufNonBlocking stdin buffer 4096)
+      if count > 0 then emptyInputBuffer else return ()
+
+    readKey = do
+      result <- try $ alloca $ \byte -> do
+        threadWaitRead stdInput
+        count <- fdReadBuf stdInput byte 1
+        if count == 0 then return Nothing else Just . toEnum . fromEnum <$> peek byte
+      return (either (const Nothing :: IOException -> Maybe Char) id result)
 #endif
 
 withNoBuffering :: IO a -> IO a
@@ -63,4 +114,36 @@ getConfigPath path = do
 getConfigPath path = do
   homeDir <- getHomeDirectory
   return $ homeDir </> ".config" </> path 
+#endif
+
+-- | Whether something exists at a path. An error is not absence.
+data Presence = Present | Absent | Unknown String
+  deriving (Eq, Show)
+
+-- | Looks at the path itself, not at what a symbolic link there points to.
+pathPresence :: FilePath -> IO Presence
+#ifdef mingw32_HOST_OS
+pathPresence path = do
+  exists <- doesPathExist path
+  return (if exists then Present else Absent)
+#else
+pathPresence path = do
+  result <- try (getSymbolicLinkStatus path)
+  return $ case result of
+    Right _ -> Present
+    Left problem
+      | (Errno <$> ioe_errno problem) `elem` [Just eNOENT, Just eNOTDIR] -> Absent
+      | otherwise -> Unknown (show problem)
+#endif
+
+-- | Whether two paths name the same directory, through whatever links or spelling.
+sameDirectory :: FilePath -> FilePath -> IO (Either String Bool)
+#ifdef mingw32_HOST_OS
+sameDirectory one other = Right <$> ((==) <$> canonicalizePath one <*> canonicalizePath other)
+#else
+sameDirectory one other = do
+  result <- try ((,) <$> getFileStatus one <*> getFileStatus other)
+  return $ case result of
+    Left problem -> Left (show (problem :: IOException))
+    Right (a, b) -> Right (deviceID a == deviceID b && fileID a == fileID b)
 #endif

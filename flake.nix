@@ -15,8 +15,11 @@
           repoconductorRaw =
             haskellPackages.callCabal2nix "repoconductor" (pkgs.lib.cleanSource ./.) { };
 
+          # The test suite needs Git and a pseudo-terminal and has not been tried inside Nix build sandboxes on Linux,
+          # so building the package does not run it; `cabal test` does. Only the installed package skips its checks:
+          # the development shell is made from repoconductorRaw and would lose the test dependencies.
           repoconductor = pkgs.haskell.lib.compose.justStaticExecutables (
-            repoconductorRaw.overrideAttrs (old: {
+            (pkgs.haskell.lib.compose.dontCheck repoconductorRaw).overrideAttrs (old: {
               postInstall = (old.postInstall or "") + ''
                 install -Dm644 ${./completions/repoconductor.bash} \
                   $out/share/bash-completion/completions/repoconductor
