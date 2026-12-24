@@ -1220,7 +1220,7 @@ dashboardIntegrationTests = testGroup "settled dashboard"
           _ <- fixtureGit sandbox (repoPath bad) ["remote", "set-url", "origin", repoRemote bad]
           filterBy terminal "n" "bad-fetch"
           act terminal "f"
-          settled terminal ["bad-fetch | Fetch"]
+          checkActionSucceeded terminal "bad-fetch" "Fetch"
           frame <- screen terminal
           assertBool (C.unpack frame) (not ("missing-remote-witness" `B.isInfixOf` frame))
   , testCase "a real divergent pull leaves the conflicted index and the stdout cause" $
@@ -1473,6 +1473,62 @@ dashboardIntegrationTests = testGroup "settled dashboard"
             checkRow terminal "zeta-fresh" "err"
             frame <- screen terminal
             assertBool (C.unpack frame) (screenLineCount 68 frame <= 23)
+  , testCase "a compact row budgets both streams alongside a separate status failure" $
+      forM_ ["alpha", replicate 70 'p' ++ "/alpha"] $ \repoName ->
+        withSandbox $ \sandbox -> do
+          _ <- newRepo sandbox repoName
+          let failure = sandboxRoot sandbox </> "status-failure"
+              missing = "absent-settings-file-" <> B.replicate 72 120
+          installGitWrapper sandbox
+            [ "if [ \"$3\" = status ] && [ -f \"$root/status-failure\" ]; then"
+            , "printf '%s\\0' \"$PWD\" \"$@\" > \"$root/calls/$$\""
+            , "echo 'fatal: held status witness' >&2; exit 64; fi" ]
+          forM_ [False, True] $ \debug ->
+            withProductWindow 13 80 sandbox ["--debug" | debug] $ \terminal -> do
+              menu terminal
+              writeFile failure ""
+              forM_ [("echo ok; cat " <> missing, "stderr"), ("echo ok >&2; cat " <> missing <> " 2>&1", "stdout")] $
+                \(command, source) -> do
+                  manualByMenu terminal command
+                  settled terminal ["Manual | err", "No such file or directory", "Status | err", "held status witness"]
+                  frame <- screen terminal
+                  let identity = if repoName == "alpha" then "alpha" else "[#1]"
+                      hasEvidence row = all (`B.isInfixOf` row)
+                        [identity, "Manual | err", "ok", source, "No such file or directory"]
+                  assertBool (C.unpack frame) (any hasEvidence (C.lines frame))
+                  assertBool (C.unpack frame) (screenLineCount 80 frame <= 13)
+              removeFile failure
+  , testCase "compact references distinguish similar paths and survive filtering" $
+      withSandbox $ \sandbox -> do
+        let directories = [replicate 54 'a' ++ [unique] ++ replicate 20 'b' ++ "/project" | unique <- "AB"]
+        [first, second] <- mapM (newRepo sandbox) directories
+        forM_ [False, True] $ \debug -> do
+          _ <- fixtureGit sandbox (repoPath second) ["switch", "--", "main"]
+          withProductWindow 16 80 sandbox ["--debug" | debug] $ \terminal -> do
+            menu terminal
+            manualByMenu terminal "echo 'cannot open settings' >&2; exit 23"
+            settled terminal ["[#1] project | Manual | err | cannot open settings",
+              "[#2] project | Manual | err | cannot open settings"]
+            let table = takeWhile (not . B.null) . drop 4 . C.lines
+                linked frame = and $
+                  [("[#" <> C.pack (show n) <> "] " <> C.pack path) `B.isInfixOf` frame
+                  | (n, path) <- zip [1 :: Int ..] directories]
+            frame <- screen terminal
+            assertBool (C.unpack frame) (all (\identity -> any (B.isPrefixOf identity) (table frame))
+              ["[#1] project", "[#2] project"] && screenLineCount 80 frame <= 16)
+            pages <- B.concat <$> linesOfDetails terminal
+            assertBool (C.unpack pages) (linked pages)
+            send terminal "d" >> menu terminal
+            _ <- fixtureGit sandbox (repoPath second) ["switch", "-C", "hidden"]
+            send terminal "u" >> menu terminal
+            filterBy terminal "b" "main"
+            settled terminal ["[#1] project | Manual | err", "[#2] project | Manual | err"]
+            narrowed <- screen terminal
+            assertBool (C.unpack narrowed) (any (B.isPrefixOf "[#1] project") (table narrowed)
+              && not (any (B.isPrefixOf "[#2] project") (table narrowed)))
+            filteredPages <- B.concat <$> linesOfDetails terminal
+            assertBool (C.unpack filteredPages) (linked filteredPages)
+            fixtureGit sandbox (repoPath first) ["branch", "--show-current"] >>= (@?= "main")
   , testCase "a real error after progress stays visible when the report fits and when it overflows" $
       withSandbox $ \sandbox -> do
         _ <- newRepo sandbox "alpha"
@@ -1650,6 +1706,18 @@ checkRow terminal name expected = do
   assertBool (C.unpack frame)
     (any (\row -> name `B.isPrefixOf` row && expected `elem` C.words row) entries)
 
+checkActionSucceeded :: Terminal -> ByteString -> ByteString -> Assertion
+checkActionSucceeded terminal name operation = do
+  frame <- screen terminal
+  let lines' = C.lines frame
+      heading = name <> " | " <> operation
+      tableRows = takeWhile (not . B.null) (drop 4 lines')
+      matching = [C.words row | row <- tableRows, take 1 (C.words row) == [name]]
+  assertBool (C.unpack frame) (heading `elem` lines' && (heading <> " | err") `notElem` lines')
+  case matching of
+    [row] -> assertBool (C.unpack frame) ("err" `notElem` row)
+    _ -> assertFailure (C.unpack frame)
+
 refreshes :: Sandbox -> IO [FilePath]
 refreshes sandbox = do
   calls <- recordedCalls sandbox
@@ -1738,9 +1806,9 @@ manualCollisions = testGroup "Manual shell collisions" (map comparison cases)
         addDashboardTag terminal "seeded"
         refreshes sandbox >>= (@?= [])
         manualByMenu terminal (C.pack command)
-        settled terminal $ ["actual | Manual"] ++ case code of
-          ExitSuccess -> []
-          ExitFailure n -> ["Exited with status " <> C.pack (show n)]
+        case code of
+          ExitSuccess -> checkActionSucceeded terminal "actual" "Manual"
+          ExitFailure n -> settled terminal ["actual | Manual | err", "Exited with status " <> C.pack (show n)]
         let wanted = filter (not . null) (lines out ++ lines err)
         frame <- screen terminal
         case wanted of

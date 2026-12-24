@@ -14,7 +14,7 @@ import qualified Data.ByteString.Char8 as C
 import Data.Char (isHexDigit, isSpace)
 import Data.Function (on)
 import Data.IORef (modifyIORef', newIORef, readIORef)
-import Data.List (isPrefixOf, nubBy, partition, sortOn)
+import Data.List (find, isPrefixOf, nubBy, partition, sortOn)
 import Data.Maybe (listToMaybe)
 import qualified Data.Map.Strict as Map
 import System.Directory (doesDirectoryExist, doesPathExist, getCurrentDirectory, listDirectory, makeAbsolute, pathIsSymbolicLink)
@@ -35,8 +35,8 @@ import Publish.Git (Git, asBytes, openGit)
 import Publish.Model (Decision(..), Outcome(..), PushFailure(..))
 import Publish.Run (publishReporting)
 import Publish.Screen (identities, outcomeLines, reportLines)
-import Publish.Text (Charset, pathBytes, pathString, showText)
-import Purity (filterMap, getPrint, getMaxLength, safeInit)
+import Publish.Text (Charset, pathBytes, pathString, showName, showText)
+import Purity (filterMap, getRepoName, getPrint, getMaxLength, safeInit)
 import Static
 import Types (RepoFilters(..), RepoMap, RepoStatus(..), JobState(..), ConductorOptions(..), Notice(..))
 
@@ -172,18 +172,39 @@ renderLoop label live = terminalCharset >>= \charset -> loop charset Nothing
       snapshot <- readTVarIO live
       when (Just snapshot /= previous) $ do
         putStr clearScreen
-        mapM_ putStrLn ([header, "", label ++ " ...", "", columns charset snapshot, ""] ++ rows charset snapshot snapshot)
+        let names = tableNames charset snapshot
+            nameWidth = getMaxLength (Map.elems names)
+        mapM_ putStrLn ([header, "", label ++ " ...", "", columns nameWidth, ""] ++ rows charset nameWidth names snapshot)
         hFlush stdout
       threadDelay 100000
       loop charset (Just snapshot)
 
-columns :: Charset -> RepoMap -> String
-columns charset repos = printf "%s%-*s %-15s %-4s %-4s %-4s %-5s %-12s%s"
-  cursive (getMaxLength charset repos) ("Name" :: String) ("Branch" :: String)
+columns :: Int -> String
+columns nameWidth = printf "%s%-*s %-15s %-4s %-4s %-4s %-5s %-12s%s"
+  cursive nameWidth ("Name" :: String) ("Branch" :: String)
   ("<-" :: String) ("->" :: String) ("M" :: String) ("Job" :: String) ("Tag" :: String) reset
 
-rows :: Charset -> RepoMap -> RepoMap -> [String]
-rows charset allRepos visible = [getPrint charset (getMaxLength charset allRepos) key value | (key, value) <- Map.toAscList visible]
+rows :: Charset -> Int -> Map.Map FilePath String -> RepoMap -> [String]
+rows charset width names visible =
+  [getPrint charset width (names Map.! path) value | (path, value) <- Map.toAscList visible]
+
+-- The scan fixes the path set before any action. Tags, status and filters
+-- change the view, so a reference continues to identify the same path.
+pathReferences :: RepoMap -> Map.Map FilePath String
+pathReferences repos = Map.fromList (zip (Map.keys repos) ["[#" ++ show n ++ "]" | n <- [1 :: Int ..]])
+
+duplicateNames :: RepoMap -> Map.Map String Int
+duplicateNames repos = Map.fromListWith (+) [(getRepoName path, 1) | path <- Map.keys repos]
+
+tableNames :: Charset -> RepoMap -> Map.Map FilePath String
+tableNames charset repos = Map.mapWithKey display repos
+  where
+    counts = duplicateNames repos
+    references = pathReferences repos
+    display path _ =
+      let name = getRepoName path
+          caption = showName charset (pathBytes name)
+      in if Map.findWithDefault 0 name counts > 1 then references Map.! path ++ " " ++ caption else caption
 
 -- | Required data always comes from a successfully read machine stream.
 readRepoStatus :: Charset -> FilePath -> IO (Either Report (RepoStatus -> RepoStatus))
@@ -239,10 +260,10 @@ readRepoStatus charset directory = do
            _ -> Left (invalid "Status" "Git returned incomplete or invalid branch status")
 
 invalid :: String -> String -> Report
-invalid label message = Report label True [message] [] [Cause OperationCause message] [] []
+invalid label message = Report label True [message] [] [operationCause message] [] []
 
 internalFailure :: Charset -> String -> String -> Report
-internalFailure charset label reason = Report label True text [] (map (Cause OperationCause) text) [] []
+internalFailure charset label reason = Report label True text [] (map operationCause text) [] []
   where text = showText charset (pathBytes reason)
 
 -- ---------------------------------------------------------------------------
@@ -326,14 +347,14 @@ publicationCauses outcome body diagnostics = case outcome of
     withReason (maybe "Incomplete input, no commit attempted" (const "Incomplete index cleanup") prior) (reasonAfter 1) []
   CommitUnclear _ _ _ _ -> withReason "Commit unclear, no push" (reasonAfter 1) []
   NotCommitted _ _ -> withDiagnostics "Commit not created" "Commit" 0
-  _ -> map (Cause OperationCause) (take 1 body)
+  _ -> map operationCause (take 1 body)
   where
     reasonAfter n = listToMaybe (map (dropWhile isSpace) (drop n body))
     withDiagnostics heading label fallback =
       case concatMap explanations (filter ((== label) . operation) diagnostics) of
         cause : other -> withReason heading (Just (causeText cause)) other
         [] -> withReason heading (reasonAfter fallback) []
-    withReason heading why other = Cause OperationCause (heading ++ maybe "" (" | " ++) why) : other
+    withReason heading why other = operationCause (heading ++ maybe "" (" | " ++) why) : other
 
 -- ---------------------------------------------------------------------------
 -- Main loop
@@ -393,20 +414,36 @@ redraw charset fresh page = do
       marked = Map.mapWithKey (\key old ->
         old { statusJob = if failedAt key (outcomes state) then JobErr "" else JobIdle }) visible
       entries = reports (outcomes state)
-      names = Map.fromList (identities charset (scanRoot state) (map fst entries))
-      rowLines = rows charset allRepos marked
+      names = Map.fromList (identities charset (scanRoot state) (Map.keys allRepos))
+      references = pathReferences allRepos
+      captions = tableNames charset allRepos
+      nameWidth = getMaxLength (Map.elems captions)
+      duplicate = duplicateNames allRepos
+      needsTableReference path = Map.findWithDefault 0 (getRepoName path) duplicate > 1
+      rowLines = rows charset nameWidth captions marked
       detailNotice = maybe [] noticeLines (notice state)
-      entryTitle path entry = Map.findWithDefault path path names ++ " | " ++ operation (latestReport entry)
+      phaseTitle entry = operation (latestReport entry)
         ++ (if earlier entry then " (earlier)" else "") ++ if failed (latestReport entry) then " | err" else ""
+      entryTitle path entry = names Map.! path ++ " | " ++ phaseTitle entry
+      referencedTitle path entry = references Map.! path ++ " " ++ entryTitle path entry
+      compactTitle path entry
+        | lineWidth (entryTitle path entry) <= width `div` 2 && not (needsTableReference path) =
+            entryTitle path entry
+        | otherwise =
+            let ref = references Map.! path
+                phase = phaseTitle entry
+                nameRoom = max 0 (width `div` 2 - lineWidth ref - lineWidth phase - 4)
+                basename = showName charset (pathBytes (getRepoName path))
+            in ref ++ (if nameRoom == 0 then "" else " " ++ clipLine nameRoom basename) ++ " | " ++ phase
       brief (path, entry) = entryTitle path entry : map ("  " ++) (visibleSummary (latestReport entry))
-      expanded (path, entry) = entryTitle path entry : map ("  " ++) full
+      expanded title (path, entry) = title path entry : map ("  " ++) full
         where
           report = latestReport entry
           full = if null (detail report) then visibleSummary report else detail report
       (bad, good) = partition (failed . latestReport . snd) (sortOn (earlier . snd) entries)
-      body = concatMap expanded bad ++ detailNotice ++ concatMap expanded good
+      body = concatMap (expanded entryTitle) bad ++ detailNotice ++ concatMap (expanded entryTitle) good
       menu = lines mainOptions
-      tableHeader = [header, "", columns charset allRepos, ""]
+      tableHeader = [header, "", columns nameWidth, ""]
       selectionLine = "Showing " ++ show (length rowLines) ++ " of " ++ show (length rowLines) ++ " selected repositories"
       reserved = tableHeader ++ [selectionLine, "", "(D)etails"] ++ menu ++ [""]
       mainRoom = max 1 (height - screenRows width reserved)
@@ -414,17 +451,14 @@ redraw charset fresh page = do
         | fits width mainRoom (rowLines ++ body) = (rowLines, body, False)
         | otherwise =
             let compact (path, entry) =
-                  let heading = clipLine (max 1 (width `div` 2)) (entryTitle path entry)
-                      room = max 1 (width - lineWidth heading - 3)
+                  let heading = compactTitle path entry
                       distinct = nubBy ((==) `on` causeText) (explanations (latestReport entry))
-                  in case distinct of
-                       [] -> (heading, [])
-                       cause : rest ->
-                         let first = heading ++ " | " ++ clipLine room (causeText cause)
-                             (row, remaining) = fitCauses width first rest
-                         in (row, map (associated path . labelCause) remaining)
-                associated path fact =
-                  clipLine width (Map.findWithDefault path path names ++ " | " ++ fact)
+                      (row, remaining) = compactCauses width heading distinct
+                  in (row, map (associated path entry . labelCause) remaining)
+                associated path entry fact =
+                  let heading = compactTitle path entry
+                      room = width - lineWidth heading - 3
+                  in heading ++ " | " ++ clipLine (max 1 room) fact
                 (current, older) = partition (not . earlier . snd) bad
                 (currentRows, otherCauses) = unzip (map compact current)
                 (noticeHead, publicationNotice) = case detailNotice of
@@ -439,24 +473,28 @@ redraw charset fresh page = do
                   | fits width (reportCapacity - screenRows width currentFacts) detailNotice = detailNotice
                   | otherwise = ["Commit & Push:"]
                 facts (path, entry) = let report = latestReport entry
-                                      in map (associated path) (captureWarnings report ++ outcomeFacts report)
+                                      in map (associated path entry) (captureWarnings report ++ outcomeFacts report)
                 extra (path, entry) =
                   let report = latestReport entry
                       shown = map labelCause (explanations report) ++ captureWarnings report ++ outcomeFacts report
-                  in map (associated path) (filter (`notElem` shown) (detail report))
+                  in map (associated path entry) (filter (`notElem` shown) (detail report))
                 previews = if optionDebug (options state) then concatMap extra (current ++ good) else []
                 reportRows = currentFacts ++ reportNotice ++ map (fst . compact) older
                   ++ concatMap facts current ++ previews ++ map (clipLine width) (concatMap brief good)
                 reportRoom = min (screenRows width reportRows) reportCapacity
                 prioritized =
-                  [getPrint charset (getMaxLength charset allRepos) path row | (path, row) <-
+                  [getPrint charset nameWidth (captions Map.! path) row | (path, row) <-
                     sortOn (\(path, _) -> not (failedAt path (outcomes state))) (Map.toAscList marked)]
             in (fitLines width (mainRoom - reportRoom) prioritized, fitLines width reportRoom reportRows, True)
       scope = ["Showing " ++ show (length table) ++ " of " ++ show (length rowLines)
         ++ " selected repositories" | length table < length rowLines]
-      more = overflow || any (not . null . detail . latestReport . snd) entries
-      detailBody = concatMap (wrap width) (detailNotice ++ concatMap expanded bad ++ concatMap expanded good
-        ++ (if overflow then "Repositories" : map stripColors rowLines else []))
+      referredRows = filter needsTableReference (Map.keys visible)
+      more = overflow || not (null referredRows) || any (not . null . detail . latestReport . snd) entries
+      referencedPaths = [references Map.! path ++ " " ++ names Map.! path | path <- referredRows]
+      detailBody = concatMap (wrap width) (detailNotice ++ concatMap (expanded referencedTitle) bad
+        ++ concatMap (expanded referencedTitle) good
+        ++ (if overflow then "Repositories" : map stripColors rowLines else [])
+        ++ (if null referencedPaths then [] else "Repository paths" : referencedPaths))
       pageRoom = max 1 (height - length menu - 7)
       lastPage = max 1 ((length detailBody + pageRoom - 1) `div` pageRoom)
       pageNumber = min lastPage page
@@ -603,15 +641,56 @@ redraw charset fresh page = do
 -- | Fit brief causes to one row so a long line cannot bury the other stream.
 -- Detail pages keep every retained byte's rendered form.
 clipLine :: Int -> String -> String
-clipLine width line = case wrap width line of
+clipLine width = clipWithPrefix width (width * 2 `div` 3 - 1)
+
+clipWithPrefix :: Int -> Int -> String -> String
+clipWithPrefix width prefix line = case wrap width line of
   [_] -> line
   first : _ | width < 9 -> first
-  _ -> let prefix = width * 2 `div` 3 - 1
-       in takeCells prefix line ++ "..." ++ reverse (takeCells (width - prefix - 3) (reverse line))
+  _ -> takeCells prefix line ++ "..." ++ reverse (takeCells (width - prefix - 3) (reverse line))
+
+takeCells :: Int -> String -> String
+takeCells budget text = case wrap budget text of
+  first : _ -> first
+  [] -> ""
+
+-- | Give two different streams room in the same failure unit before
+-- clipping either. A short contribution leaves its unused cells to the other.
+compactCauses :: Int -> String -> [Cause] -> (String, [Cause])
+compactCauses _ heading [] = (heading, [])
+compactCauses width heading (first : rest) =
+  case find otherStream rest of
+    Just second | room second >= 2 ->
+      let shared = room second
+          preferred = if importance first <= Salient && importance second > Salient
+            then shared * 2 `div` 3 else shared `div` 2
+          firstNeed = lineWidth (causeText first)
+          secondNeed = lineWidth (causeText second)
+          fragment = length ("..." :: String) + 1
+          firstWidth
+            | firstNeed + min fragment secondNeed <= shared = firstNeed
+            | secondNeed + min fragment firstNeed <= shared = shared - secondNeed
+            | otherwise = max 1 (min (shared - 1) preferred)
+          secondWidth = shared - firstWidth
+          row = heading ++ separator ++ clipPrimary firstWidth first
+            ++ separator ++ origin second ++ clipSecondary secondWidth second
+      in fitCauses width row (filter (/= second) rest)
+    _ ->
+      let firstWidth = width - lineWidth heading - length separator
+      in fitCauses width (heading ++ separator ++ clipPrimary firstWidth first) rest
   where
-    takeCells budget text = case wrap budget text of
-      first : _ -> first
-      [] -> ""
+    separator = " | "
+    origin cause = labelCause (cause { causeText = "" })
+    room second = width - lineWidth heading - 2 * length separator - lineWidth (origin second)
+    otherStream cause = causeSource first /= OperationCause && causeSource cause /= OperationCause
+      && causeSource first /= causeSource cause
+    clipPrimary cells cause
+      | importance cause == FinalLine =
+          clipWithPrefix (max 1 cells) ((cells - 3) `div` 2) (causeText cause)
+      | otherwise = clipLine (max 1 cells) (causeText cause)
+    clipSecondary cells cause
+      | importance cause == FinalLine = clipEnd cells (causeText cause)
+      | otherwise = clipLine (max 1 cells) (causeText cause)
 
 fitCauses :: Int -> String -> [Cause] -> (String, [Cause])
 fitCauses _ row [] = (row, [])
@@ -619,6 +698,14 @@ fitCauses width row remaining@(cause : rest)
   | lineWidth extended <= width = fitCauses width extended rest
   | otherwise = (row, remaining)
   where extended = row ++ " | " ++ labelCause cause
+
+clipEnd :: Int -> String -> String
+clipEnd width text
+  | lineWidth text <= width = text
+  | width < 9 = reverse (clipLine (max 1 width) (reverse text))
+  | otherwise =
+      let prefix = width `div` 4 - 1
+      in takeCells prefix text ++ "..." ++ reverse (takeCells (width - prefix - 3) (reverse text))
 
 lineWidth :: String -> Int
 lineWidth = sum . map cellWidth

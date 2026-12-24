@@ -2,7 +2,8 @@
 module Dashboard
   ( Choice(..), RepoAction(..), TagEdit(..), ActionSelection(..)
   , actionSelection, manualChoice, startupChoice, refreshTargets, actionName, switchArguments
-  , Report(..), Cause(..), CauseSource(..), labelCause, Recent(..), Results, emptyResults, recordActions, recordStatus
+  , Report(..), Cause(..), CauseSource(..), Importance(..), operationCause, labelCause
+  , Recent(..), Results, emptyResults, recordActions, recordStatus
   , reports, failedAt, publicationResult, commandReport
   ) where
 
@@ -71,16 +72,20 @@ switchArguments branch = ["switch", "--", branch]
 data CauseSource = StdoutCause | StderrCause | OperationCause
   deriving (Eq, Show)
 
-data Importance = Salient | FinalLine | InitialLine
-  deriving (Eq, Ord)
+data Importance = OperationFact | Salient | FinalLine | InitialLine
+  deriving (Eq, Ord, Show)
 
 data Cause = Cause
   { causeSource :: CauseSource
+  , importance :: Importance
   , causeText :: String
   } deriving (Eq, Show)
 
+operationCause :: String -> Cause
+operationCause = Cause OperationCause OperationFact
+
 labelCause :: Cause -> String
-labelCause (Cause source message) = case source of
+labelCause (Cause source _ message) = case source of
   StdoutCause -> "stdout | " ++ message
   StderrCause -> "stderr | " ++ message
   OperationCause -> message
@@ -149,7 +154,7 @@ commandReport :: Charset -> String -> CommandResult -> Report
 commandReport charset label resultOfCommand = case resultOfCommand of
   LaunchFailed message ->
     let cause = "Could not start: " ++ unwords (showText charset (pathBytes message))
-    in Report label True [cause] [] [Cause OperationCause cause] [] []
+    in Report label True [cause] [] [operationCause cause] [] []
   Exited code output -> Report label problem
     (exit ++ outBrief ++ errBrief) (exit ++ outFull ++ errFull) explanationsForCommand facts (outNotes ++ errNotes)
     where
@@ -158,29 +163,30 @@ commandReport charset label resultOfCommand = case resultOfCommand of
       format source stream =
         let (causes, retained) = renderStream charset problem source stream
             issue = streamIssue charset (streamEnd stream)
-            notes = map (labelCause . Cause source) (["output truncated" | streamTruncated stream] ++ catMaybes [issue])
-            brief = map (labelCause . snd) causes ++ notes
-        in (causes, Cause source <$> issue, brief, retained ++ notes, notes)
+            notes = map (labelCause . Cause source OperationFact)
+              (["output truncated" | streamTruncated stream] ++ catMaybes [issue])
+            brief = map labelCause causes ++ notes
+        in (causes, Cause source OperationFact <$> issue, brief, retained ++ notes, notes)
       (outCauses, outIssue, outBrief, outFull, outNotes) = format StdoutCause (capturedOut output)
       (errCauses, errIssue, errBrief, errFull, errNotes) = format StderrCause (capturedErr output)
-      byMeaning (importance, cause) =
-        (not ("conflict" `isPrefixOf` map toLower (causeText cause)), importance, length (causeText cause))
-      candidates = map snd (sortOn byMeaning (outCauses ++ errCauses))
+      byMeaning cause =
+        (not ("conflict" `isPrefixOf` map toLower (causeText cause)), importance cause, length (causeText cause))
+      candidates = sortOn byMeaning (outCauses ++ errCauses)
       issues = catMaybes [outIssue, errIssue]
       explanationsForCommand
         | code == ExitSuccess && not (null issues) = issues ++ candidates
-        | null candidates = issues ++ map (Cause OperationCause) exit
+        | null candidates = issues ++ map operationCause exit
         | otherwise = candidates
-      facts = filter (\text -> Cause OperationCause text `notElem` explanationsForCommand) exit
+      facts = filter (\text -> operationCause text `notElem` explanationsForCommand) exit
   where
     statusText ExitSuccess = []
     statusText (ExitFailure code)
       | code < 0 = ["Terminated by signal " ++ show (negate code)]
       | otherwise = ["Exited with status " ++ show code]
 
-renderStream :: Charset -> Bool -> CauseSource -> Stream -> ([(Importance, Cause)], [String])
+renderStream :: Charset -> Bool -> CauseSource -> Stream -> ([Cause], [String])
 renderStream charset problem source output =
-  (map (\(importance, text) -> (importance, Cause source text)) chosen, retained)
+  (map (uncurry (Cause source)) chosen, retained)
   where
     pieces = streamPieces output
     rendered = concatMap (showText charset) pieces
@@ -197,7 +203,7 @@ renderStream charset problem source output =
       first : rest -> [(FinalLine, List.foldl' (\_ text -> text) first rest), (InitialLine, first)]
     marked = [(Salient, text) | text <- reverse selected, specific text, not (all isSpace text)]
     chosen = nubBy ((==) `on` snd) (if problem then marked ++ boundary else reverse boundary)
-    line = labelCause . Cause source
+    line = labelCause . Cause source OperationFact
     render = map line . showText charset
     retained = case pieces of
       [front, back] | streamTruncated output ->

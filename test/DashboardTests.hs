@@ -70,7 +70,7 @@ dashboardTests = testGroup "dashboard decisions"
         [(alpha, Recent True failedAction), ("third/alpha", Recent False cleanAction)]
   , testCase "publication attempts replace actions while preview-only candidates and status coexist" $ do
       let known = recordStatus (onAlpha (Just failedRefresh)) (recordActions (onAlpha (Just failedAction)) emptyResults)
-          refused = Report "Commit & Push" True ["changed since the preview"] [] [Cause OperationCause "changed since the preview"] [] []
+          refused = Report "Commit & Push" True ["changed since the preview"] [] [operationCause "changed since the preview"] [] []
       publicationResult (AsPreviewed (NothingToDo 0 [])) @?= Nothing
       publicationResult (ChangedSince []) @?= Just False
       publicationResult (Published Nothing 1) @?= Just True
@@ -85,7 +85,7 @@ dashboardTests = testGroup "dashboard decisions"
       summary report @?=
         [ "Exited with status 9", "stdout | CONFLICT (content): in file", "stdout | fetch noise", "stdout | output truncated"
         , "stdout | capture incomplete: pipe still open after exit", "stderr | stderr witness" ]
-      explanations report @?= [Cause StdoutCause "CONFLICT (content): in file", Cause StdoutCause "fetch noise", Cause StderrCause "stderr witness"]
+      explanations report @?= [Cause StdoutCause Salient "CONFLICT (content): in file", Cause StdoutCause FinalLine "fetch noise", Cause StderrCause FinalLine "stderr witness"]
       captureWarnings report @?= ["stdout | output truncated", "stdout | capture incomplete: pipe still open after exit"]
       assertBool "the program cannot clear the screen with a diagnostic" $
         "stdout | \\x1b[2J\\xff" `elem` detail report && not (any (isInfixOf "\ESC") (detail report))
@@ -97,7 +97,7 @@ dashboardTests = testGroup "dashboard decisions"
   where
     alpha = "left/alpha"
     onAlpha = Map.singleton alpha
-    failedAction = Report "Pull" True ["conflict"] [] [Cause OperationCause "conflict"] [] []
+    failedAction = Report "Pull" True ["conflict"] [] [operationCause "conflict"] [] []
     cleanAction = Report "Pull" False [] [] [] [] []
-    failedRefresh = Report "Status" True ["Git did not start"] [] [Cause OperationCause "Git did not start"] [] []
+    failedRefresh = Report "Status" True ["Git did not start"] [] [operationCause "Git did not start"] [] []
     emptyCapture = let silent = Stream [] [] False Complete in Captured silent silent Nothing NoFeed

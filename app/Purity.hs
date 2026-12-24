@@ -33,10 +33,9 @@ matchesFilterText filterText target = all matchesToken (words filterText)
     matchesToken ('!':token) = null token || not (toLowerCase token `isInfixOf` loweredTarget)
     matchesToken token       = toLowerCase token `isInfixOf` loweredTarget
 
-getPrint :: Charset -> Int -> FilePath -> RepoStatus -> String
-getPrint charset maxLength dir status =
+getPrint :: Charset -> Int -> String -> RepoStatus -> String
+getPrint charset maxLength repoName status =
   let repoColor = getRepoColor (statusPulls status) (statusModified status)
-      repoName = showName charset (pathBytes (getRepoName dir))
       pullColor = if statusPulls status /= 0 then green else reset
       modifiedColor = if statusModified status > 0 then red else reset
       (jobColor, jobText) = renderJob (statusJob status)
@@ -85,10 +84,8 @@ parseTagLine line =
     (key, _:rest) -> (key, dropWhile (== '\"') $ takeWhile (/= '\"') rest)
     _ -> (line, "core")
 
-getMaxLength :: Charset -> RepoMap -> Int
-getMaxLength charset repos = case Map.keys repos of
-  []   -> 0
-  keys -> maximum (4 : map (length . showName charset . pathBytes . getRepoName) keys)
+getMaxLength :: [String] -> Int
+getMaxLength = maximum . (4 :) . map length
 
 safeInit :: String -> String
 safeInit [] = []
