@@ -1473,6 +1473,27 @@ dashboardIntegrationTests = testGroup "settled dashboard"
             checkRow terminal "zeta-fresh" "err"
             frame <- screen terminal
             assertBool (C.unpack frame) (screenLineCount 68 frame <= 23)
+  , testCase "a real error after progress stays visible when the report fits and when it overflows" $
+      withSandbox $ \sandbox -> do
+        _ <- newRepo sandbox "alpha"
+        let inputs =
+              [ ("echo loading >&2; echo checking >&2; cat ./absent-settings-file", "stderr")
+              , ("echo loading; echo checking; cat ./absent-settings-file 2>&1", "stdout") ]
+            reason = "cat: ./absent-settings-file: No such file or directory"
+        forM_ [False, True] $ \debug ->
+          forM_ [(50, 160), (13, 80)] $ \(height, width) ->
+            withProductWindow height width sandbox ["--debug" | debug] $ \terminal -> do
+              menu terminal
+              forM_ inputs $ \(command, source) -> do
+                manualByMenu terminal command
+                settled terminal ["alpha | Manual | err", reason, "(D)etails"]
+                let linesInOrder = B.intercalate "\n"
+                      ["  " <> source <> " | " <> text | text <- ["loading", "checking", reason]]
+                when (height == 50) (settled terminal [linesInOrder])
+                frame <- screen terminal
+                assertBool (C.unpack frame) (screenLineCount width frame <= height)
+                readDetails terminal [linesInOrder, "Exited with status 1"]
+                send terminal "d" >> menu terminal
   , testCase "compact failure keeps available stream reasons together and before metadata" $
       withSandbox $ \sandbox -> do
         _ <- newRepo sandbox "alpha"
@@ -1645,7 +1666,11 @@ linesOfDetails terminal = do
     waitFor terminal ("Details " <> C.pack (show index) <> "/")
     waitKeyRead terminal
     screen terminal
-  return (concatMap (takeWhile (not . ("(N)ext" `B.isPrefixOf`)) . drop 4 . C.lines) (first : following))
+  let pageBody = takeWhile (not . ("(N)ext" `B.isPrefixOf`)) . drop 4 . C.lines
+      withoutFooterGap frame = case reverse (pageBody frame) of
+        "" : body -> reverse body
+        _ -> pageBody frame
+  return (concatMap withoutFooterGap (first : following))
 
 
 manualCollisions :: TestTree

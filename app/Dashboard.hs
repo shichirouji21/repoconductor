@@ -9,7 +9,9 @@ module Dashboard
 import Capture (Captured(..), CommandResult(..), Stream(..), StreamEnd(..))
 import qualified Data.ByteString as B
 import Data.Char (isSpace, toLower)
-import Data.List (find, isPrefixOf, nub, partition, sortOn)
+import Data.List (isPrefixOf, nubBy, partition, sortOn)
+import qualified Data.List as List
+import Data.Function (on)
 import qualified Data.Map.Strict as Map
 import Data.Map.Strict (Map)
 import Data.Maybe (catMaybes)
@@ -68,6 +70,9 @@ switchArguments branch = ["switch", "--", branch]
 
 data CauseSource = StdoutCause | StderrCause | OperationCause
   deriving (Eq, Show)
+
+data Importance = Salient | FinalLine | InitialLine
+  deriving (Eq, Ord)
 
 data Cause = Cause
   { causeSource :: CauseSource
@@ -158,8 +163,8 @@ commandReport charset label resultOfCommand = case resultOfCommand of
         in (causes, Cause source <$> issue, brief, retained ++ notes, notes)
       (outCauses, outIssue, outBrief, outFull, outNotes) = format StdoutCause (capturedOut output)
       (errCauses, errIssue, errBrief, errFull, errNotes) = format StderrCause (capturedErr output)
-      byMeaning (salient, cause) =
-        (not ("conflict" `isPrefixOf` map toLower (causeText cause)), not salient, length (causeText cause))
+      byMeaning (importance, cause) =
+        (not ("conflict" `isPrefixOf` map toLower (causeText cause)), importance, length (causeText cause))
       candidates = map snd (sortOn byMeaning (outCauses ++ errCauses))
       issues = catMaybes [outIssue, errIssue]
       explanationsForCommand
@@ -173,9 +178,9 @@ commandReport charset label resultOfCommand = case resultOfCommand of
       | code < 0 = ["Terminated by signal " ++ show (negate code)]
       | otherwise = ["Exited with status " ++ show code]
 
-renderStream :: Charset -> Bool -> CauseSource -> Stream -> ([(Bool, Cause)], [String])
+renderStream :: Charset -> Bool -> CauseSource -> Stream -> ([(Importance, Cause)], [String])
 renderStream charset problem source output =
-  (map (\text -> (text `elem` selected, Cause source text)) chosen, retained)
+  (map (\(importance, text) -> (importance, Cause source text)) chosen, retained)
   where
     pieces = streamPieces output
     rendered = concatMap (showText charset) pieces
@@ -184,10 +189,14 @@ renderStream charset problem source output =
     specific text = text /= "fatal: Could not read from remote repository."
     readable text = not (any (`isPrefixOf` dropWhile isSpace text) ["\\x", "\\u{"])
 
-    chosen = if problem
-      then take 2 $ nub $ nonempty (reverse (filter specific selected)
-        ++ filter readable rendered ++ reverse selected ++ rendered)
-      else maybe [] (: []) (find (not . all isSpace) rendered)
+    candidates = case nonempty (filter readable rendered) of
+      [] -> nonempty rendered
+      text -> text
+    boundary = case candidates of
+      [] -> []
+      first : rest -> [(FinalLine, List.foldl' (\_ text -> text) first rest), (InitialLine, first)]
+    marked = [(Salient, text) | text <- reverse selected, specific text, not (all isSpace text)]
+    chosen = nubBy ((==) `on` snd) (if problem then marked ++ boundary else reverse boundary)
     line = labelCause . Cause source
     render = map line . showText charset
     retained = case pieces of

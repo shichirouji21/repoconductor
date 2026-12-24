@@ -404,9 +404,7 @@ redraw charset fresh page = do
           report = latestReport entry
           full = if null (detail report) then visibleSummary report else detail report
       (bad, good) = partition (failed . latestReport . snd) (sortOn (earlier . snd) entries)
-      concise = concatMap brief bad ++ detailNotice ++ concatMap brief good
-      body = if optionDebug (options state) then concatMap expanded bad ++ detailNotice ++ concatMap expanded good
-                                           else concise
+      body = concatMap expanded bad ++ detailNotice ++ concatMap expanded good
       menu = lines mainOptions
       mainRoom = max 1 (height - screenRows width menu - 8)
       (table, shownBody, overflow)
@@ -426,17 +424,27 @@ redraw charset fresh page = do
                   clipLine width (Map.findWithDefault path path names ++ " | " ++ fact)
                 (current, older) = partition (not . earlier . snd) bad
                 (currentRows, otherCauses) = unzip (map compact current)
-                (noticeHead, reportHeading) = case detailNotice of
-                  "Commit & Push:" : _ -> ([], ["Commit & Push:"])
-                  first : _ -> ([clipLine width first], [])
-                  [] -> ([], [])
-                primaryRows = currentRows ++ noticeHead ++ concat otherCauses ++ reportHeading
-                  ++ map (fst . compact) older
+                (noticeHead, publicationNotice) = case detailNotice of
+                  "Commit & Push:" : _ -> ([], True)
+                  first : _ -> ([clipLine width first], False)
+                  [] -> ([], False)
+                currentFacts = currentRows ++ noticeHead ++ concat otherCauses
+                tableReserve = if null rowLines then 0 else min (length rowLines) (max 1 (mainRoom `div` 3))
+                reportCapacity = mainRoom - tableReserve
+                reportNotice
+                  | not publicationNotice = []
+                  | fits width (reportCapacity - length currentFacts) detailNotice = concatMap (wrap width) detailNotice
+                  | otherwise = ["Commit & Push:"]
                 facts (path, entry) = let report = latestReport entry
                                       in map (associated path) (captureWarnings report ++ outcomeFacts report)
-                reportRows = primaryRows ++ concatMap facts current ++ map (clipLine width) (concatMap brief good)
-                tableReserve = if null rowLines then 0 else min (length rowLines) (max 1 (mainRoom `div` 3))
-                reportRoom = min (length reportRows) (mainRoom - tableReserve)
+                extra (path, entry) =
+                  let report = latestReport entry
+                      shown = map labelCause (explanations report) ++ captureWarnings report ++ outcomeFacts report
+                  in map (associated path) (filter (`notElem` shown) (detail report))
+                previews = if optionDebug (options state) then concatMap extra (current ++ good) else []
+                reportRows = currentFacts ++ reportNotice ++ map (fst . compact) older
+                  ++ concatMap facts current ++ previews ++ map (clipLine width) (concatMap brief good)
+                reportRoom = min (length reportRows) reportCapacity
                 prioritized =
                   [getPrint charset (getMaxLength charset allRepos) path row | (path, row) <-
                     sortOn (\(path, _) -> not (failedAt path (outcomes state))) (Map.toAscList marked)]
