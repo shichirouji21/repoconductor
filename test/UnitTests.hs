@@ -174,14 +174,17 @@ parserTests = testGroup "Git's output"
         @?= Right (Status "c1" (Just (Distance 12 3))
               (Map.fromList [("with space  and more", StatusEntry '.' 'M' False "100644")]) ["con flict"] ["new\nline", "nest/"])
   , testCase "a status record of an unknown kind is an error" $
-      assertBool "accepted" (isLeft (parseStatus (records ["# branch.oid c1", "2 R. N... rest"])))
+      parseStatus (records ["# branch.oid c1", malformed]) @?= Left "git status: unexpected record"
   , testCase "changes with counts, a path that looks like a record included" $
       parseChanges (records
         [ ":100644 100644 h1 0000 M", ":odd\tname", ":000000 120000 0000 0000 A", "link", "3\t0\t:odd\tname", "-\t-\tlink" ])
         @?= Right ( [TreeChange "100644" "100644" "h1" ":odd\tname", TreeChange "000000" "120000" "0000" "link"]
                   , Map.fromList [(":odd\tname", Lines), ("link", BinaryContent)] )
-  , testCase "a change record that is cut off is an error" $
-      assertBool "accepted" (isLeft (parseChanges ":100644 100644 h1 0000 M\0"))
+  , testCase "malformed change records identify the protocol without echoing machine bytes" $ do
+      parseChanges ":100644 100644 h1 0000 M\0" @?= Left "git diff: unexpected record"
+      parseChanges (records [malformed]) @?= Left "git diff: unexpected record"
+      parseRawChanges (records [malformed]) @?= Left "git diff-tree: unexpected record"
+      parseRawChanges (records [":" <> malformed, "a"]) @?= Left "git diff: unexpected record"
   , testCase "configuration" $
       parseConfig (records ["push.recursesubmodules\ncheck", "submodule.recurse", "x.y\na\nb"])
         @?= [("push.recursesubmodules", Just "check"), ("submodule.recurse", Nothing), ("x.y", Just "a\nb")]
@@ -190,7 +193,7 @@ parserTests = testGroup "Git's output"
   ]
   where
     records = B.concat . map (<> "\0")
-    isLeft = either (const True) (const False)
+    malformed = "2 " <> B.replicate 44 120 <> "SYNTHETIC-RAW-RECORD"
 
 nameTests :: TestTree
 nameTests = testGroup "names on the screen"

@@ -23,7 +23,7 @@ publish = publishReporting (\_ _ -> return ())
 type Mutation = String -> [ByteString] -> ByteString -> IO CommandResult
 
 publishReporting :: (String -> CommandResult -> IO ()) -> Git -> Inclusion -> ByteString -> FilePath -> Plan -> IO Outcome
-publishReporting report how inclusion message directory plan = do
+publishReporting report acquired inclusion message directory plan = do
   fresh <- decide inclusion <$> observe how directory
   case changedSince plan fresh of
     []
@@ -31,9 +31,9 @@ publishReporting report how inclusion message directory plan = do
       | otherwise               -> commit mutate how message directory plan
     differences -> return (ChangedSince differences)
   where
-    addresses = planFetchAddress plan : planPushAddresses plan
+    how = forPlan acquired plan
     mutate label arguments input = do
-      command <- gitAction how addresses directory arguments input
+      command <- gitAction how directory arguments input
       report label command
       return command
 

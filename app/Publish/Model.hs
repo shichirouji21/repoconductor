@@ -9,7 +9,7 @@ module Publish.Model
   , Place(..), Head(..), Upstream(..), Route(..), Addresses(..), Distance(..)
   , LeftOutReason(..), LeftOut(..), Untracked(..)
   , Facts(..)
-  , Reason(..), Decision(..), Plan(..)
+  , Reason(..), Decision(..), Plan(..), planAddresses
   , Difference(..), CommitResult(..), Obstacle(..), NewCommit(..), BeforePush(..)
   , PushFailure(..), Outcome(..), StagedPaths(..)
   ) where
@@ -161,6 +161,9 @@ data Plan = Plan
   , planUntracked      :: Int       -- ^ untracked files that exist and are not included
   , planLeftOut        :: [LeftOut]
   } deriving (Eq, Show)
+
+planAddresses :: Plan -> [Address]
+planAddresses plan = planFetchAddress plan : planPushAddresses plan
 
 -- | How a repository differs from what was confirmed for it.
 data Difference

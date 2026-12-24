@@ -2,7 +2,7 @@
 
 -- | The Git calls of Commit & Push.
 module Publish.Git
-  ( Git, openGit, openGitIn, succeeded, complaint, git, gitAction, machineResponse
+  ( Git, openGit, openGitIn, forPlan, succeeded, complaint, git, gitAction, machineResponse
   , asking, askingIfAny, askingConfig, line, asBytes
   , observe, readAddresses
   ) where
@@ -28,8 +28,12 @@ import Publish.Model
 import Publish.Parse
 import Publish.Text (pathBytes)
 
--- | How Git is started for one Commit & Push: always the same program with the same environment.
-data Git = Git FilePath [(String, String)]
+-- | The same executable and environment throughout Commit & Push. The
+-- diagnostic context belongs only to the repository whose plan was confirmed.
+data Git = Git FilePath [(String, String)] [Address]
+
+forPlan :: Git -> Plan -> Git
+forPlan (Git program variables _) plan = Git program variables (planAddresses plan)
 
 succeeded :: CommandResult -> Bool
 succeeded (Exited ExitSuccess _) = True
@@ -82,7 +86,7 @@ openGit = getEnvironment >>= openGitIn "git"
 
 openGitIn :: FilePath -> [(String, String)] -> IO (Either Trouble Git)
 openGitIn program inherited = do
-  result <- asking (Git program inherited) "." ["rev-parse", "--local-env-vars"]
+  result <- asking (Git program inherited []) "." ["rev-parse", "--local-env-vars"]
   case result of
     Left trouble -> return (Left trouble)
     Right text -> do
@@ -91,22 +95,22 @@ openGitIn program inherited = do
       inventory <- evaluate text
       let variables = [variable | variable@(name, _) <- inherited, name `notElem` selecting inventory]
       _ <- evaluate (foldr forceVariable () variables)
-      return (Right (Git program variables))
+      return (Right (Git program variables []))
   where
     forceVariable (name, value) rest = foldr seq (foldr seq rest value) name
     selecting names = filter (`notElem` carryConfiguration) (map C.unpack (C.lines names))
     carryConfiguration = ["GIT_CONFIG", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT"]
 
 git :: Git -> FilePath -> [ByteString] -> IO CommandResult
-git how directory arguments = runGit how [] directory arguments "" MachineStdout
+git how directory arguments = runGit how directory arguments "" MachineStdout
 
 -- | Mutations need independent exit, input settlement and diagnostics, without
 -- retaining an unbounded copy of what a hook or remote wrote.
-gitAction :: Git -> [Address] -> FilePath -> [ByteString] -> ByteString -> IO CommandResult
-gitAction how addresses directory arguments input = runGit how addresses directory arguments input Diagnostics
+gitAction :: Git -> FilePath -> [ByteString] -> ByteString -> IO CommandResult
+gitAction how directory arguments input = runGit how directory arguments input Diagnostics
 
-runGit :: Git -> [Address] -> FilePath -> [ByteString] -> ByteString -> StdoutMode -> IO CommandResult
-runGit (Git program variables) addresses directory arguments input mode = do
+runGit :: Git -> FilePath -> [ByteString] -> ByteString -> StdoutMode -> IO CommandResult
+runGit (Git program variables addresses) directory arguments input mode = do
   words' <- mapM argument arguments
   case sequence words' of
     Nothing -> return (LaunchFailed "a name cannot be passed to Git exactly in this locale")
@@ -309,7 +313,7 @@ readChanges how directory status = do
   where
     sameContent [] = return (Right Set.empty)
     sameContent open = do
-      result <- runGit how [] directory ["hash-object", "--stdin-paths"]
+      result <- runGit how directory ["hash-object", "--stdin-paths"]
         (C.unlines (map (quotedPath . fst) open)) MachineStdout
       return $ do
         (code, text) <- machineResponse result
@@ -363,8 +367,8 @@ askingIfAny how directory arguments = do
 -- | What the configuration says, as the commit and the push will see it. @git config@ alone obeys @GIT_CONFIG@ and
 -- would answer from the file it names, so that variable is kept from it.
 askingConfig :: Git -> FilePath -> [ByteString] -> IO (Either Trouble ByteString)
-askingConfig (Git program variables) directory =
-  askingIfAny (Git program [variable | variable@(name, _) <- variables, name /= "GIT_CONFIG"]) directory . ("config" :)
+askingConfig (Git program variables addresses) directory =
+  askingIfAny (Git program [variable | variable@(name, _) <- variables, name /= "GIT_CONFIG"] addresses) directory . ("config" :)
 
 -- | The first line of an answer that is one line.
 line :: ByteString -> ByteString

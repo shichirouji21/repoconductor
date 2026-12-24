@@ -46,9 +46,9 @@ parseStatus output = finish <$> foldl step (Right (Status "" Nothing Map.empty [
       Just ('u', _)    -> case C.split ' ' record of
         fields | length fields >= 11 ->
           Right status { statusUnmerged = afterFields 10 record : statusUnmerged status }
-        _ -> unexpected record
+        _ -> unexpected
       Just ('?', _)    -> Right status { statusUntracked = B.drop 2 record : statusUntracked status }
-      _                -> unexpected record
+      _                -> unexpected
 
     header status ["branch.oid", commit] = Right status { statusCommit = commit }
     header status ["branch.ab", ahead, behind] =
@@ -62,13 +62,13 @@ parseStatus output = finish <$> foldl step (Right (Status "" Nothing Map.empty [
         | [x, y] <- C.unpack xy ->
             let value = StatusEntry { inIndex = x, inWorktree = y, isSubmodule = "S" `B.isPrefixOf` sub, indexMode = modeIndex }
             in Right status { statusEntries = Map.insert (afterFields 8 record) value (statusEntries status) }
-      _ -> unexpected record
+      _ -> unexpected
 
     signed sign text = case C.uncons text of
       Just (char, digits) | char == sign, Just (number, "") <- C.readInt digits -> Just number
       _ -> Nothing
 
-    unexpected record = Left ("git status: unexpected record " <> B.take 60 record)
+    unexpected = Left "git status: unexpected record"
 
 -- | One path that differs between two trees, or between a tree and the working tree.
 data TreeChange = TreeChange
@@ -92,7 +92,7 @@ parseChanges output = do
     count record = case C.split '\t' record of
       ("-" : "-" : _ : _) -> Right (afterTabs record, BinaryContent)
       (_ : _ : _ : _)     -> Right (afterTabs record, Lines)
-      _                   -> Left ("git diff: unexpected record " <> B.take 60 record)
+      _                   -> Left "git diff: unexpected record"
     afterTabs = B.drop 1 . C.dropWhile (/= '\t') . B.drop 1 . C.dropWhile (/= '\t')
 
 -- | @git diff-tree -r --raw -z --no-renames@
@@ -101,7 +101,7 @@ parseRawChanges output = do
   (raw, rest) <- rawRecords (nulTerminated output)
   case rest of
     []         -> Right raw
-    record : _ -> Left ("git diff-tree: unexpected record " <> B.take 60 record)
+    _ : _      -> Left "git diff-tree: unexpected record"
 
 rawRecords :: [ByteString] -> Either Trouble ([TreeChange], [ByteString])
 rawRecords (record : path : rest)
@@ -109,7 +109,7 @@ rawRecords (record : path : rest)
       [old, new, oldId, _, _] -> do
         (more, others) <- rawRecords rest
         return (TreeChange old new oldId path : more, others)
-      _ -> Left ("git diff: unexpected record " <> B.take 60 record)
+      _ -> Left "git diff: unexpected record"
 rawRecords records = Right ([], records)
 
 -- | @git config -z --get-regexp@: each key with its value, in the order Git reads them.

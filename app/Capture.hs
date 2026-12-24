@@ -75,7 +75,10 @@ capture :: Input -> StdoutMode -> CreateProcess -> IO CommandResult
 capture = captureWith Nothing
 
 captureMasked :: [ByteString] -> Input -> StdoutMode -> CreateProcess -> IO CommandResult
-captureMasked = captureWith . Just . redactor
+captureMasked addresses =
+  -- The strict overlap in Redactor settles its secret list before either reader starts.
+  let !projection = redactor addresses
+  in captureWith (Just projection)
 
 captureWith :: Maybe Redactor -> Input -> StdoutMode -> CreateProcess -> IO CommandResult
 captureWith projection input mode spec = mask $ \restore -> do

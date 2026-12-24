@@ -182,7 +182,7 @@ outcomeLines charset plan outcome = case outcome of
            PossiblyStaged paths -> ["  could not read the index; affected paths may be staged: " ++ names paths]
   Broken trouble                 -> labelled "RepoConductor failed here; check this repository yourself: " (said trouble)
   where
-    addresses = planAddresses plan
+    addresses = maybe [] planAddresses plan
     several = maybe False ((> 1) . length . planPushAddresses) plan
     upstream = maybe "its upstream" (shortRef charset . planUpstream) plan
     existing count = counted count "existing commit"
@@ -232,10 +232,7 @@ compactOutcome charset plan outcome = case outcome of
           PossiblyStaged paths -> show (length paths) ++ " may be staged"
     in (phase ++ " | " ++ effect, gitLines charset addresses trouble)
   Broken trouble -> ("RepoConductor failed here", gitLines charset addresses trouble)
-  where addresses = planAddresses plan
-
-planAddresses :: Maybe Plan -> [Address]
-planAddresses = maybe [] (\p -> planFetchAddress p : planPushAddresses p)
+  where addresses = maybe [] planAddresses plan
 
 shortCommit :: CommitId -> String
 shortCommit = C.unpack . B.take 10

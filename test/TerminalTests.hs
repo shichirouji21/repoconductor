@@ -22,6 +22,7 @@ import Fixtures
 import OS (getFreshKey, getSingleChar)
 import Publish.Decide (decide)
 import Publish.Git (observe, openGitIn)
+import qualified Publish.Git as Git
 import Publish.Model
 import qualified Publish.Run as PublishRun
 import Sandbox
@@ -2236,6 +2237,135 @@ publishTransportTests = testGroup "publication transport"
           calls <- recordedCalls sandbox
           assertBool (show calls) (any (\(Call _ args) -> args == ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"]) calls)
           assertBool (show calls) (not (any (\(Call _ args) -> any (`elem` args) ["push", "--force-remove"]) calls))
+  , testCase "confirmed HEAD queries mask raw and encoded secrets before both stream cuts" $
+      forM_ [False, True] $ \debug -> forM_ ["stdout", "stderr" :: String] $ \source -> withSandbox $ \sandbox -> do
+        repo <- newRepo sandbox "queried"
+        let path = repoPath repo
+            root = sandboxRoot sandbox
+            encoded = "BEGIN-QUERY-%43REDENTIAL-END"
+            decoded = "BEGIN-QUERY-CREDENTIAL-END"
+            destination = "file://owner:" <> encoded <> "@localhost" <> C.pack (repoRemote repo)
+        _ <- fixtureGit sandbox path ["config", "remote.origin.pushurl", C.unpack destination]
+        write path "a" "modified\n"
+        headBefore <- fixtureGit sandbox path ["rev-parse", "HEAD"]
+        remoteBefore <- fixtureGit sandbox (repoRemote repo) ["show-ref"]
+        let machinePrefix = if source == "stdout" then B.length headBefore + 1 else 0
+            message = queryCutMessage machinePrefix encoded decoded
+        assertBool "the encoded and decoded canaries cross the original two cuts"
+          (tokenCrosses 4096 encoded (B.replicate machinePrefix 32 <> message)
+            && tokenCrosses (B.length message - 8192) decoded message)
+        B.writeFile (root </> "query-diagnostic") message
+        installGitWrapper sandbox
+          [ "if [ \"$1\" = commit ]; then"
+          , "  \"$root/bin/git-recorder\" \"$@\" || exit \"$?\"; : > \"$root/committed\"; exit 0; fi"
+          , "if [ \"$1 $2 $3 $4\" = 'rev-parse --verify --quiet HEAD^{commit}' ] && [ -f \"$root/committed\" ]; then"
+          , "  \"$root/bin/git-recorder\" \"$@\" || exit \"$?\""
+          , "  cat \"$root/query-diagnostic\"" ++ if source == "stderr" then " >&2" else ""
+          , "  (" ++ holder ++ ") " ++ (if source == "stderr" then ">/dev/null" else "2>/dev/null")
+            ++ " & echo $! > \"$root/holder.pid\"; exit 0; fi" ]
+        withProductWindow 28 120 sandbox ["--debug" | debug] $ \terminal -> do
+          menu terminal
+          _ <- ask terminal "checked before read loss"
+          forgetCalls sandbox
+          withHolderCleanup sandbox $ do
+            _ <- confirmed terminal
+            settled terminal ["queried | Commit & Push | err | Commit unclear, no push"]
+            holderLive sandbox
+            fixtureGit sandbox path ["rev-parse", "HEAD~1"] >>= (@?= headBefore)
+            committed sandbox path >>= (@?= [("a", Modified)])
+            fixtureGit sandbox path ["diff", "--cached", "--name-only"] >>= (@?= "")
+            fixtureGit sandbox (repoRemote repo) ["show-ref"] >>= (@?= remoteBefore)
+            calls <- recordedCalls sandbox
+            length [() | Call from ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"] <- calls, from == path] @?= 1
+            publishWrites calls @?= [["commit", "-a", "-m", "checked before read loss"]]
+            readDetails terminal ["nothing was pushed", "query opening witness", "fatal: query middle witness *** ***",
+              "query ending witness", "output truncated", "capture incomplete: pipe still open after exit"]
+            assertQueryCanariesHidden terminal
+            send terminal "d" >> menu terminal
+          removeFile (root </> "committed")
+          forgetCalls sandbox
+          _ <- ask terminal "publish the existing commit"
+          _ <- confirmed terminal
+          fixtureGit sandbox path ["rev-parse", "HEAD~1"] >>= (@?= headBefore)
+          assertPublished sandbox repo [("a", Modified)]
+          calls <- recordedCalls sandbox
+          length (publishWrites calls) @?= 1
+          assertQueryCanariesHidden terminal
+  , testCase "confirmed revalidation refuses without printing cut machine diagnostics" $
+      forM_ [("status", False), ("status", True), ("diff", True)] $ \(query, malformed) -> withSandbox $ \sandbox -> do
+        repo <- newRepo sandbox "queried"
+        let path = repoPath repo
+            root = sandboxRoot sandbox
+            encoded = "BEGIN-QUERY-%43REDENTIAL-END"
+            decoded = "BEGIN-QUERY-CREDENTIAL-END"
+            address = "file://owner:" <> encoded <> "@localhost" <> C.pack (repoRemote repo)
+            malformedRecord = "bad " <> B.replicate 44 120 <> decoded <> "\0"
+            expectedPrefix = if query == "status" then ["--no-optional-locks", "status"]
+              else ["-c", "diff.autoRefreshIndex=false", "diff"]
+        _ <- fixtureGit sandbox path ["config", "remote.origin.pushurl", C.unpack address]
+        write path "a" "modified\n"
+        B.writeFile (root </> "invalid-record") malformedRecord
+        B.writeFile (root </> "query-diagnostic") (queryCutMessage 0 encoded decoded)
+        installGitWrapper sandbox
+          [ (if query == "status" then "if [ \"$1 $2\" = '--no-optional-locks status' ]"
+                else "if [ \"$1 $2 $3\" = '-c diff.autoRefreshIndex=false diff' ]") ++ " && [ -f \"$root/revalidate\" ]; then"
+          , "  printf '%s\\0' \"$PWD\" \"$@\" > \"$root/calls/$$\""
+          , if malformed then "  cat \"$root/invalid-record\"; exit 0; fi"
+              else "  cat \"$root/query-diagnostic\" >&2; exit 67; fi" ]
+        before <- snapshot sandbox path
+        withProductWindow 28 120 sandbox [] $ \terminal -> do
+          menu terminal
+          _ <- ask terminal "checked before revalidation"
+          forgetCalls sandbox
+          writeFile (root </> "revalidate") ""
+          _ <- confirmed terminal
+          settled terminal (["queried | Commit & Push | err"] ++ ["Refused after the preview" | not malformed])
+          if malformed
+            then readDetails terminal ["changed since the preview", "git " <> query <> ": unexpected record"]
+            else readDetails terminal ["changed since the preview", "query opening witness", "fatal: query middle witness *** ***",
+              "query ending witness", "output truncated"]
+          assertQueryCanariesHidden terminal
+          snapshot sandbox path >>= assertUnchanged "index, worktree and refs" before
+          calls <- recordedCalls sandbox
+          assertBool (show calls) (any (\(Call from args) -> from == path && expectedPrefix `isPrefixOf` args) calls)
+          publishWrites calls @?= []
+  , testCase "confirmed query masking is repository local and leaves complete machine addresses exact" $
+      withSandbox $ \sandbox -> do
+        let first = "ALPHA-ADDRESS-%53YNTHETIC"
+            second = "BETA-ADDRESS-%53YNTHETIC"
+            plainFirst = "ALPHA-ADDRESS-SYNTHETIC"
+            plainSecond = "BETA-ADDRESS-SYNTHETIC"
+        repos <- forM [("alpha", first), ("beta", second)] $ \(name, token) -> do
+          repo <- newRepo sandbox name
+          let path = repoPath repo
+              address = "file://owner:" <> token <> "@localhost" <> C.pack (repoRemote repo)
+          _ <- fixtureGit sandbox path ["config", "remote.origin.pushurl", C.unpack address]
+          write path "a" "modified\n"
+          return (path, address)
+        B.writeFile (sandboxRoot sandbox </> "two-canaries") (C.unlines
+          ["synthetic query: " <> first <> " " <> plainFirst, "synthetic query: " <> second <> " " <> plainSecond])
+        installGitWrapper sandbox
+          [ "if [ \"$1 $2 $3\" = 'config --get diagnostic.fixture' ]; then"
+          , "  cat \"$root/two-canaries\" >&2; exit 9; fi" ]
+        acquired <- openGitIn (sandboxRoot sandbox </> "bin/git") (productEnvironment sandbox)
+          >>= either (assertFailure . C.unpack) return
+        forM_ (zip repos [(plainFirst, first, plainSecond), (plainSecond, second, plainFirst)]) $
+          \((path, address), (own, ownEncoded, other)) -> do
+            plan <- observe acquired path >>= \facts -> case decide TrackedOnly facts of
+              Publish offer -> return offer
+              decision -> assertFailure (show decision)
+            let scoped = Git.forPlan acquired plan
+            result <- Git.git scoped path ["remote", "get-url", "--push", "--all", "--", "origin"]
+            Git.machineResponse result @?= Right (ExitSuccess, address <> "\n")
+            let projection = Git.complaint result
+            assertBool "the exact machine answer has a separately masked diagnostic projection"
+              ("file://owner:***@localhost" `B.isInfixOf` projection && not (ownEncoded `B.isInfixOf` projection))
+            fault <- Git.askingConfig scoped path ["--get", "diagnostic.fixture"]
+            case fault of
+              Right _ -> assertFailure "the synthetic config query unexpectedly succeeded"
+              Left trouble -> assertBool "only the candidate's known canaries were masked"
+                ("synthetic query: *** ***" `B.isInfixOf` trouble && other `B.isInfixOf` trouble
+                  && not (own `B.isInfixOf` trouble || ownEncoded `B.isInfixOf` trouble))
   , testCase "diagnostic loss after successful push leaves a truthful published outcome" $
       withSandbox $ \sandbox -> do
         repo <- newRepo sandbox "pushed"
@@ -2334,6 +2464,11 @@ publishTransportTests = testGroup "publication transport"
               files = sort ["many/" ++ show n ++ replicate 225 'a' | n <- [1 .. 1100 :: Int]]
               option = if cleanup then "--force-remove" else "--add"
               statusMarker = sandboxRoot sandbox </> "forced-status-failure"
+          when unreadable $ do
+            _ <- fixtureGit sandbox path ["config", "remote.origin.pushurl",
+              "file://owner:BEGIN-QUERY-%43REDENTIAL-END@localhost" ++ repoRemote repo]
+            B.writeFile (sandboxRoot sandbox </> "readback-diagnostic")
+              (queryCutMessage 0 "BEGIN-QUERY-%43REDENTIAL-END" "BEGIN-QUERY-CREDENTIAL-END")
           write path "a" "change\n"
           forM_ ("alpha" : files) $ \name -> write path name ""
           writeHook (path </> ".git") "pre-commit"
@@ -2347,7 +2482,7 @@ publishTransportTests = testGroup "publication transport"
             , "  printf '%s\\0' \"$PWD\" \"$@\" > \"$root/calls/$$\"; echo 'fatal: status competition' >&2; exit 64; fi"
             ] ++
             [ "if [ \"$1 $2 $3\" = 'ls-files -z --cached' ] && [ -f \"$root/prefix-applied\" ]; then"
-              ++ " printf '%s\\0' \"$PWD\" \"$@\" > \"$root/calls/$$\"; echo index-readback-witness >&2; exit 67; fi" | unreadable ]
+              ++ " printf '%s\\0' \"$PWD\" \"$@\" > \"$root/calls/$$\"; cat \"$root/readback-diagnostic\" >&2; exit 67; fi" | unreadable ]
           headBefore <- fixtureGit sandbox path ["rev-parse", "HEAD"]
           remoteBefore <- fixtureGit sandbox (repoRemote repo) ["show-ref"]
           withProductWindow 13 80 sandbox [] $ \terminal -> do
@@ -2372,6 +2507,8 @@ publishTransportTests = testGroup "publication transport"
             calls <- recordedCalls sandbox
             sort (publishWrites calls) @?= sort (["update-index", "--add", "-z", "--stdin"] :
               (if cleanup then [["commit", "-a", "-m", "title preserved"], ["update-index", "--force-remove", "-z", "--stdin"]] else []))
+            when unreadable $
+              length [() | Call from ["ls-files", "-z", "--cached"] <- calls, from == path] @?= 1
             send terminal "d" >> waitFor terminal "Details 1/" >> waitKeyRead terminal
             pages <- forM [2 .. 3 :: Int] $ \page -> do
               current <- screen terminal
@@ -2381,6 +2518,7 @@ publishTransportTests = testGroup "publication transport"
             let evidence = B.intercalate "\n" (pages ++ [lastPage])
             assertBool (C.unpack evidence) ("Commit & Push:" `B.isInfixOf` evidence && "index-feed-witness" `B.isInfixOf` evidence)
             when cleanup $ assertBool (C.unpack evidence) (all (`B.isInfixOf` evidence) ["precommit-refusal", "review-the-title"])
+            when unreadable (assertQueryCanariesHidden terminal)
   , testCase "partial index cleanup is reported and never retried" $
       withSandbox $ \sandbox -> do
         repo <- newRepo sandbox "cleanup-prefix"
@@ -2464,6 +2602,20 @@ publishTransportTests = testGroup "publication transport"
           assertBool (show calls) (any (\(Call _ args) -> args == ["commit", "-a", "-m", "never pushed"]) calls)
   ]
   where
+    queryCutMessage prefixLength encoded decoded =
+      let headMarker = "query opening witness\n"
+          tailMarker = "query ending witness\n"
+          safeBytes size = B.take size (B.concat (replicate (size `div` 12 + 1) " safe bytes\n"))
+      in headMarker <> safeBytes (4083 - prefixLength - B.length headMarker) <> " " <> encoded
+          <> "\n" <> safeBytes 18000 <> "\nfatal: query middle witness " <> encoded <> " " <> decoded
+          <> "\n " <> decoded <> "\n" <> tailMarker <> safeBytes (8184 - 1 - B.length tailMarker)
+    tokenCrosses cut token bytes = any
+      (\offset -> offset < cut && cut < offset + B.length token && token `B.isPrefixOf` B.drop offset bytes)
+      [max 0 (cut - B.length token) .. cut]
+    assertQueryCanariesHidden terminal = do
+      raw <- transcript terminal
+      assertBool "confirmed query canary fragments reached the raw terminal" $
+        not (any (`B.isInfixOf` raw) ["BEGIN-QUERY-", "%43REDENTIAL", "TIAL-END"])
     holder = ": > \"$root/holder-started\"; n=0;"
       ++ " while [ ! -f \"$root/release-holder\" ] && [ \"$n\" -lt 600 ]; do n=$((n+1)); sleep 0.02; done;"
       ++ " : > \"$root/holder-finished\""
