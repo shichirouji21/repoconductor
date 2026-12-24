@@ -664,6 +664,44 @@ typeAheadTests = testGroup "h5-type-ahead"
           snapshot sandbox (repoPath repo) >>= assertUnchanged "the repository before fresh consent" before
           _ <- confirmed terminal
           assertPublished sandbox repo [("a", Modified), ("b", Modified)]
+  , testCase "failed Manual and its held refresh discard busy keys and keep the marked report" $
+      withSandbox $ \sandbox -> do
+        repo <- mixed sandbox "repo"
+        let hold = sandboxRoot sandbox </> "hold-failed-manual"
+            ran = sandboxRoot sandbox </> "ran-failed-manual"
+            burst = "qacbusy publish message\ry\r"
+        withProduct sandbox [] $ \terminal -> do
+          menu terminal
+          before <- snapshot sandbox (repoPath repo)
+          forgetCalls sandbox
+          writeFile hold ""
+          holdCommand sandbox "status"
+          promptBy terminal [("a", "(M)anual"), ("m", "Command:")]
+          send terminal ("touch " <> C.pack ran <> "; n=0; while [ -e " <> C.pack hold
+            <> " ] && [ \"$n\" -lt 400 ]; do n=$((n+1)); sleep 0.02; done; printf 'fatal: held Manual failed on purpose\\n' >&2; exit 37\r")
+          _ <- eventually "the failing Manual fixture to start" (appeared ran)
+          send terminal burst
+          removeFile hold
+          [target] <- waitHeld sandbox "status" 1
+          target @?= sandboxRoot sandbox
+          send terminal burst
+          releaseCommand sandbox "status"
+          waitFor terminal "(Q)uit"
+          waitKeySign terminal
+          settled terminal ["repo | Manual | err", "stderr | fatal: held Manual failed on purpose", "Exited with status 37"]
+          checkRow terminal "repo" "err"
+          frame <- screen terminal
+          assertBool (C.unpack frame) (not (any (`B.isInfixOf` frame)
+            ["(M)anual", "Message:", "Reading the repositories", "Commit & Push:", "Thank you"]))
+          send terminal "a"
+          waitFor terminal "(C)ommit & Push"
+          waitKeyRead terminal
+          send terminal "x" >> menu terminal
+          settled terminal ["repo | Manual | err", "held Manual failed on purpose"]
+          refreshes sandbox >>= (@?= [repoPath repo])
+          calls <- recordedCalls sandbox
+          publishWrites calls @?= []
+          snapshot sandbox (repoPath repo) >>= assertUnchanged "the repository after busy input and fresh navigation" before
   , testCase "the same keys in one burst before the program reads" $ typedAhead $ \_ terminal ->
       send terminal "acmessage\ry"
   , testCase "a key left over in the program's buffer does not reach the main menu after a cancel" $ withSandbox $ \sandbox -> do
@@ -1435,6 +1473,56 @@ dashboardIntegrationTests = testGroup "settled dashboard"
             checkRow terminal "zeta-fresh" "err"
             frame <- screen terminal
             assertBool (C.unpack frame) (screenLineCount 68 frame <= 23)
+  , testCase "a compact menu keeps a long cause and its notice above metadata" $
+      withSandbox $ \sandbox -> do
+        _ <- newRepo sandbox "alpha"
+        forM_ [False, True] $ \debug ->
+          forM_ [" >&2", ""] $ \output ->
+            withProductWindow 13 80 sandbox ["--debug" | debug] $ \terminal -> do
+              menu terminal
+              manualByMenu terminal ("head -c 20000 /dev/zero | tr '\\000' '.'" <> output
+                <> "; printf '\\nfatal: blocked-on-index %0100d\\n' 0" <> output <> "; exit 29")
+              settled terminal ["alpha | Manual | err | fatal: blocked-on-index", "(D)etails"]
+              frame <- screen terminal
+              assertBool (C.unpack frame) (screenLineCount 80 frame <= 13)
+              readDetails terminal ["fatal: blocked-on-index", "output truncated", "Exited with status 29"]
+              send terminal "d" >> menu terminal
+              promptBy terminal [("a", "(C)ommit & Push"), ("c", "Message:")]
+              send terminal "\r" >> menu terminal
+              settled terminal ["alpha | Manual | err | fatal: blocked-on-index", "Commit & Push cancelled: no message"]
+  , testCase "two compact causes fit together before exit metadata" $
+      withSandbox $ \sandbox -> do
+        _ <- newRepo sandbox "alpha"
+        _ <- newRepo sandbox "bravo"
+        forM_ [False, True] $ \debug ->
+          withProductWindow 16 80 sandbox ["--debug" | debug] $ \terminal -> do
+            menu terminal
+            manualByMenu terminal "echo \"cause-$(basename \"$PWD\")\" >&2; exit 33"
+            settled terminal ["alpha | Manual | err | cause-alpha", "bravo | Manual | err | cause-bravo", "(D)etails"]
+            frame <- screen terminal
+            assertBool (C.unpack frame) (screenLineCount 80 frame <= 16)
+            readDetails terminal ["stderr | cause-alpha", "stderr | cause-bravo", "Exited with status 33"]
+  , testCase "a compact partial publish and independent failed status keep both explanations" $
+      withSandbox $ \sandbox -> do
+        repo <- newRepo sandbox "alpha"
+        let path = repoPath repo
+        write path "a" "change\n"
+        writeHook (repoRemote repo) "pre-receive" ["echo remote-rejected-witness >&2; exit 1"]
+        installGitWrapper sandbox
+          [ "if [ \"$3\" = status ] && [ -f \"$root/compact-status-fail\" ]; then"
+          , "printf '%s\\0' \"$PWD\" \"$@\" > \"$root/calls/$$\""
+          , "echo 'fatal: compact status failure' >&2; exit 64; fi" ]
+        before <- fixtureGit sandbox (repoRemote repo) ["show-ref"]
+        withProductWindow 13 80 sandbox [] $ \terminal -> do
+          menu terminal
+          _ <- ask terminal "local commit must remain"
+          writeFile (sandboxRoot sandbox </> "compact-status-fail") ""
+          send terminal "y" >> menu terminal
+          settled terminal ["alpha | Commit & Push | err | Committed but NOT pushed"
+            , "alpha | Status | err | fatal: compact status failure", "(D)etails"]
+          readDetails terminal ["Commit & Push:", "but NOT pushed", "remote-rejected-witness", "compact status failure"]
+          committed sandbox path >>= (@?= [("a", Modified)])
+          fixtureGit sandbox (repoRemote repo) ["show-ref"] >>= (@?= before)
   , testCase "small dashboard prioritizes failure and can page to retained Manual output" $
       withSandbox $ \sandbox -> do
         _ <- newRepo sandbox "alpha-good"
@@ -1491,12 +1579,16 @@ refreshes sandbox = do
   return (sort [C.unpack path | Call _ ("-C" : path : "status" : _) <- calls])
 
 withSizedProduct :: Sandbox -> [String] -> (Terminal -> IO a) -> IO a
-withSizedProduct sandbox arguments action = do
+withSizedProduct = withProductWindow 23 68
+
+withProductWindow :: Int -> Int -> Sandbox -> [String] -> (Terminal -> IO a) -> IO a
+withProductWindow height width sandbox arguments action = do
   productPath <- productExecutable
   let environment = productEnvironment sandbox
+      size = "stty rows " ++ show height ++ " cols " ++ show width
   requireSafeRepositories sandbox environment (scanRoot sandbox)
   onTerminal environment (sandboxRoot sandbox) "/bin/sh"
-    (["-c", "stty rows 23 cols 68 && exec \"$@\"", "sh", productPath, "--path", scanRoot sandbox] ++ arguments) action
+    (["-c", size ++ " && exec \"$@\"", "sh", productPath, "--path", scanRoot sandbox] ++ arguments) action
 
 readDetails :: Terminal -> [ByteString] -> Assertion
 readDetails terminal expected = do

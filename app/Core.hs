@@ -11,9 +11,11 @@ import Control.Monad.State (StateT, get, liftIO, put)
 import Data.ByteString (ByteString)
 import qualified Data.ByteString as B
 import qualified Data.ByteString.Char8 as C
-import Data.Char (isHexDigit)
+import Control.Applicative ((<|>))
+import Data.Char (isHexDigit, isSpace)
 import Data.IORef (modifyIORef', newIORef, readIORef)
-import Data.List (isInfixOf, isPrefixOf, partition, sortOn)
+import Data.List (find, isPrefixOf, partition, sortOn)
+import Data.Maybe (listToMaybe)
 import qualified Data.Map.Strict as Map
 import System.Directory (doesDirectoryExist, doesPathExist, getCurrentDirectory, listDirectory, makeAbsolute, pathIsSymbolicLink)
 import System.Exit (ExitCode(..))
@@ -30,7 +32,7 @@ import OS (getFreshKey, getSingleChar, terminalSize, withTerminalModes)
 import Publish.Confirm (Confirmed(..), confirm, terminalCharset)
 import Publish.Decide (usableMessage)
 import Publish.Git (Git, asBytes, openGit)
-import Publish.Model (Decision(..), Outcome(..))
+import Publish.Model (Decision(..), Outcome(..), PushFailure(..))
 import Publish.Run (publishReporting)
 import Publish.Screen (identities, outcomeLines, reportLines)
 import Publish.Text (Charset, pathBytes, pathString, showText)
@@ -237,10 +239,11 @@ readRepoStatus charset directory = do
            _ -> Left (invalid "Status" "Git returned incomplete or invalid branch status")
 
 invalid :: String -> String -> Report
-invalid label message = Report label True [message] []
+invalid label message = Report label True [message] [] (Just message) []
 
 internalFailure :: Charset -> String -> String -> Report
-internalFailure charset label reason = Report label True (showText charset (pathBytes reason)) []
+internalFailure charset label reason = Report label True text [] (listToMaybe text) []
+  where text = showText charset (pathBytes reason)
 
 -- ---------------------------------------------------------------------------
 -- Commit & Push
@@ -298,17 +301,35 @@ carryOut charset how message names (Confirmed inclusion decisions) = do
         [ (directory, fmap (\success -> let body = outcomeLines charset plan outcome
                                             warnings = concatMap diagnosticWarnings diagnostics
                                             retained = concatMap diagnosticDetails diagnostics
-                                        in Report "Commit & Push" (not success) (take 3 body ++ warnings) (body ++ retained))
+                                        in Report "Commit & Push" (not success) (take 3 body ++ warnings) (body ++ retained)
+                                             (publicationCause outcome body diagnostics) warnings)
                            (publicationResult outcome))
         | (directory, _, plan, outcome, diagnostics) <- entries ]
   put state { outcomes = recordActions recorded (outcomes state), notice = Just (Notice report True) }
   where
     plans = Map.fromList [(directory, plan) | (directory, Publish plan) <- decisions]
     stateOf outcome = if publicationResult outcome == Just True then JobOk else JobErr "publish"
-    diagnosticWarnings report =
-      [operation report ++ " | " ++ line | line <- summary report, any (`isInfixOf` line) ["truncated", "capture incomplete"]]
+    diagnosticWarnings report = map ((operation report ++ " | ") ++) (captureWarnings report)
     diagnosticDetails report =
       [operation report ++ " | " ++ line | line <- summary report ++ detail report]
+
+-- | Keep the outcome distinction even when a publish result has one visible row.
+publicationCause :: Outcome -> [String] -> [Report] -> Maybe String
+publicationCause outcome body diagnostics = case outcome of
+  NotPushed new failure _ ->
+    let heading = maybe "Existing commits NOT pushed" (const "Committed but NOT pushed") new
+        why = case failure of
+          PushFailed _ -> (primary =<< find ((== "Push") . operation) diagnostics) <|> reasonAfter 2
+          HeldBack _ -> reasonAfter 2
+    in withReason heading why
+  ChangedSince _ -> withReason "Refused after the preview" (reasonAfter 1)
+  IncompleteIndexInput prior _ _ ->
+    withReason (maybe "Incomplete input, no commit attempted" (const "Incomplete index cleanup") prior) (reasonAfter 1)
+  CommitUnclear _ _ _ _ -> withReason "Commit unclear, no push" (reasonAfter 1)
+  _ -> listToMaybe body
+  where
+    reasonAfter n = listToMaybe (map (dropWhile isSpace) (drop n body))
+    withReason heading why = Just (heading ++ maybe "" (" | " ++) why)
 
 -- ---------------------------------------------------------------------------
 -- Main loop
@@ -387,18 +408,23 @@ redraw charset fresh page = do
       (table, shownBody, overflow)
         | fits width mainRoom (rowLines ++ body) = (rowLines, body, False)
         | otherwise =
-            let compact (path, entry) = entryTitle path entry
-                  : map ("  " ++) (sortOn (summaryRank width) (visibleSummary (latestReport entry)))
-                firstReports = case detailNotice of
-                  "Commit & Push:" : _ -> "Commit & Push:" : concatMap compact bad ++ concatMap compact good
-                  _ -> concatMap compact bad ++ detailNotice ++ concatMap compact good
-                conciseRows = map (clipLine width) firstReports
+            let compact (path, entry) =
+                  let heading = clipLine (max 1 (width `div` 2)) (entryTitle path entry)
+                      room = max 1 (width - lineWidth heading - 3)
+                  in heading ++ maybe "" ((" | " ++) . clipLine room) (primary (latestReport entry))
+                (current, older) = partition (not . earlier . snd) bad
+                primaryRows = map compact current ++ map (clipLine width) (take 1 detailNotice) ++ map compact older
+                warnings = concatMap (captureWarnings . latestReport . snd) (current ++ older)
+                secondary entry = filter (\line -> Just line /= primary (latestReport entry)
+                    && line `notElem` captureWarnings (latestReport entry)) (visibleSummary (latestReport entry))
+                reportRows = primaryRows ++ map (clipLine width)
+                  (warnings ++ concatMap (secondary . snd) current ++ concatMap brief good)
                 tableReserve = if null rowLines then 0 else min (length rowLines) (max 1 (mainRoom `div` 3))
-                reportRoom = min (length conciseRows) (mainRoom - tableReserve)
+                reportRoom = min (length reportRows) (mainRoom - tableReserve)
                 prioritized =
                   [getPrint charset (getMaxLength charset allRepos) path row | (path, row) <-
                     sortOn (\(path, _) -> not (failedAt path (outcomes state))) (Map.toAscList marked)]
-            in (fitLines width (mainRoom - reportRoom) prioritized, take reportRoom conciseRows, True)
+            in (fitLines width (mainRoom - reportRoom) prioritized, take reportRoom reportRows, True)
       scope = ["Showing " ++ show (length table) ++ " of " ++ show (length rowLines)
         ++ " selected repositories" | length table < length rowLines]
       more = overflow || any (not . null . detail . latestReport . snd) entries
@@ -553,15 +579,18 @@ clipLine :: Int -> String -> String
 clipLine width line = case wrap width line of
   [_] -> line
   first : _ | width < 9 -> first
-  _ -> takeCells (width `div` 2 - 2) line ++ "..." ++ reverse (takeCells (width `div` 2 - 1) (reverse line))
+  _ -> let prefix = width * 2 `div` 3 - 1
+       in takeCells prefix line ++ "..." ++ reverse (takeCells (width - prefix - 3) (reverse line))
   where
     takeCells budget text = case wrap budget text of
       first : _ -> first
       [] -> ""
 
-summaryRank :: Int -> String -> (Bool, Bool)
-summaryRank width line =
-  (length (wrap width line) > 1, "Exited with status " `isPrefixOf` line)
+lineWidth :: String -> Int
+lineWidth = sum . map cellWidth
+
+cellWidth :: Char -> Int
+cellWidth char = if char <= '\x7f' then 1 else 2
 
 -- | Conservative cell widths for viewport budgeting. ANSI colors in table rows
 -- are accounted for separately, while command output has already been escaped.
@@ -574,7 +603,7 @@ wrap width = split
     go used text@(char : rest)
       | used > 0 && used + cells > width = ([], text)
       | otherwise = let (before, after) = go (used + cells) rest in (char : before, after)
-      where cells = if char <= '\x7f' then 1 else 2
+      where cells = cellWidth char
 
 stripColors :: String -> String
 stripColors ('\ESC' : '[' : rest) = stripColors (drop 1 (dropWhile (/= 'm') rest))

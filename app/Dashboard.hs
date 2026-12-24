@@ -8,8 +8,8 @@ module Dashboard
 
 import Capture (Captured(..), CommandResult(..), Stream(..), StreamEnd(..))
 import qualified Data.ByteString as B
-import Data.Char (isSpace)
-import Data.List (find, isPrefixOf, partition)
+import Data.Char (isSpace, toLower)
+import Data.List (find, isPrefixOf, partition, sortOn)
 import qualified Data.Map.Strict as Map
 import Data.Map.Strict (Map)
 import Data.Maybe (catMaybes)
@@ -71,6 +71,8 @@ data Report = Report
   , failed :: Bool
   , summary :: [String]
   , detail :: [String]
+  , primary :: Maybe String
+  , captureWarnings :: [String]
   } deriving (Eq, Show)
 
 data Recent = Recent
@@ -125,24 +127,38 @@ publicationResult outcome = case outcome of
 
 commandReport :: Charset -> String -> CommandResult -> Report
 commandReport charset label resultOfCommand = case resultOfCommand of
-  LaunchFailed message -> Report label True
-    ["Could not start: " ++ unwords (showText charset (pathBytes message))] []
+  LaunchFailed message ->
+    let cause = "Could not start: " ++ unwords (showText charset (pathBytes message))
+    in Report label True [cause] [] (Just cause) []
   Exited code output -> Report label problem
-    (exit ++ outBrief ++ errBrief) (exit ++ outDetail ++ errDetail)
+    (exit ++ outBrief ++ errBrief) (exit ++ outFull ++ errFull) explanation (outNotes ++ errNotes)
     where
       problem = code /= ExitSuccess || any ((/= Complete) . streamEnd) [capturedOut output, capturedErr output]
       exit = ["Exited successfully" | code == ExitSuccess && problem] ++ statusText code
-      (outBrief, outDetail) = renderStream charset problem "stdout" (capturedOut output)
-      (errBrief, errDetail) = renderStream charset problem "stderr" (capturedErr output)
+      format streamName stream =
+        let (cause, retained) = renderStream charset problem streamName stream
+            issue = streamIssue charset (streamEnd stream)
+            notes = map ((streamName ++ " | ") ++) (["output truncated" | streamTruncated stream] ++ catMaybes [issue])
+            brief = map ((streamName ++ " | ") ++) (catMaybes [snd <$> cause]) ++ notes
+        in (cause, issue, brief, retained ++ notes, notes)
+      (outCause, outIssue, outBrief, outFull, outNotes) = format "stdout" (capturedOut output)
+      (errCause, errIssue, errBrief, errFull, errNotes) = format "stderr" (capturedErr output)
+      byMeaning (salient, text) =
+        (not ("conflict" `isPrefixOf` map toLower text), not salient, length text)
+      explanation = case sortOn byMeaning (catMaybes [outCause, errCause]) of
+        (_, text) : _ -> Just text
+        [] -> case catMaybes [outIssue, errIssue] ++ exit of
+          why : _ -> Just why
+          [] -> Nothing
   where
     statusText ExitSuccess = []
     statusText (ExitFailure code)
       | code < 0 = ["Terminated by signal " ++ show (negate code)]
       | otherwise = ["Exited with status " ++ show code]
 
-renderStream :: Charset -> Bool -> String -> Stream -> ([String], [String])
+renderStream :: Charset -> Bool -> String -> Stream -> (Maybe (Bool, String), [String])
 renderStream charset problem label output =
-  (map line (catMaybes [chosen] ++ notices), retained ++ map line notices)
+  (fmap (\text -> (text `elem` selected, text)) chosen, retained)
   where
     pieces = streamPieces output
     rendered = concatMap (showText charset) pieces
@@ -163,7 +179,9 @@ renderStream charset problem label output =
       _ -> concatMap render pieces
     extra = concatMap render
       [candidate | candidate <- streamImportant output, not (any (B.isInfixOf candidate) pieces)]
-    notices = ["output truncated" | streamTruncated output] ++ case streamEnd output of
-      Complete -> []
-      PipeStillOpen -> ["capture incomplete: pipe still open after exit"]
-      ReadFailed why -> ["capture incomplete: " ++ unwords (showText charset (pathBytes why))]
+
+streamIssue :: Charset -> StreamEnd -> Maybe String
+streamIssue charset ending = case ending of
+  Complete -> Nothing
+  PipeStillOpen -> Just "capture incomplete: pipe still open after exit"
+  ReadFailed why -> Just ("capture incomplete: " ++ unwords (showText charset (pathBytes why)))

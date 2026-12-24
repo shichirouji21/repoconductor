@@ -70,7 +70,7 @@ dashboardTests = testGroup "dashboard decisions"
         [(alpha, Recent True failedAction), ("third/alpha", Recent False cleanAction)]
   , testCase "publication attempts replace actions while preview-only candidates and status coexist" $ do
       let known = recordStatus (onAlpha (Just failedRefresh)) (recordActions (onAlpha (Just failedAction)) emptyResults)
-          refused = Report "Commit & Push" True ["changed since the preview"] []
+          refused = Report "Commit & Push" True ["changed since the preview"] [] (Just "changed since the preview") []
       publicationResult (AsPreviewed (NothingToDo 0 [])) @?= Nothing
       publicationResult (ChangedSince []) @?= Just False
       publicationResult (Published Nothing 1) @?= Just True
@@ -85,6 +85,8 @@ dashboardTests = testGroup "dashboard decisions"
       summary report @?=
         [ "Exited with status 9", "stdout | CONFLICT (content): in file", "stdout | output truncated"
         , "stdout | capture incomplete: pipe still open after exit", "stderr | stderr witness" ]
+      primary report @?= Just "CONFLICT (content): in file"
+      captureWarnings report @?= ["stdout | output truncated", "stdout | capture incomplete: pipe still open after exit"]
       assertBool "the program cannot clear the screen with a diagnostic" $
         "stdout | \\x1b[2J\\xff" `elem` detail report && not (any (isInfixOf "\ESC") (detail report))
       map (failed . commandReport Utf8 "Manual")
@@ -95,7 +97,7 @@ dashboardTests = testGroup "dashboard decisions"
   where
     alpha = "left/alpha"
     onAlpha = Map.singleton alpha
-    failedAction = Report "Pull" True ["conflict"] []
-    cleanAction = Report "Pull" False [] []
-    failedRefresh = Report "Status" True ["Git did not start"] []
+    failedAction = Report "Pull" True ["conflict"] [] (Just "conflict") []
+    cleanAction = Report "Pull" False [] [] Nothing []
+    failedRefresh = Report "Status" True ["Git did not start"] [] (Just "Git did not start") []
     emptyCapture = let silent = Stream [] [] False Complete in Captured silent silent Nothing NoFeed
