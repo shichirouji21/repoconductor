@@ -32,7 +32,7 @@ import Publish.Confirm (Confirmed(..), confirm, terminalCharset)
 import Publish.Decide (usableMessage)
 import Publish.Git (Git, asBytes, openGit)
 import Publish.Model (Decision(..), Outcome(..), Plan, PushFailure(..))
-import Publish.Parse (parseStatusSummary)
+import Publish.Parse (parseExactTag, parseStatusSummary)
 import Publish.Run (publishReporting)
 import Publish.Screen (compactOutcome, identities, outcomeLines, reportLines)
 import Publish.Text (Charset, pathBytes, pathString, showRepository, showText)
@@ -228,7 +228,8 @@ tableLayout charset width allRepos visible = (widths, captions, map fst (filter 
 -- | Required data always comes from a successfully read machine stream.
 readRepoStatus :: Charset -> FilePath -> IO (Either Report (RepoStatus -> RepoStatus))
 readRepoStatus charset directory = do
-  porcelain <- query PorcelainLines "Status" ["status", "--porcelain=v2", "--branch", "--ahead-behind"] parseStatusSummary
+  porcelain <- query PorcelainLines "Status" ["status", "--porcelain=v2", "--branch", "--ahead-behind"]
+    (const parseStatusSummary)
   case porcelain of
     Left report -> return (Left report)
     Right (branch, oid, behind, ahead, modified) -> do
@@ -252,7 +253,7 @@ readRepoStatus charset directory = do
         Exited ExitSuccess output
           | resultState report == SucceededWithWarning ->
               unavailable report "Status data unavailable (capture incomplete)" "Unavailable (capture incomplete)"
-          | Just bytes <- completeStdout output -> case validate bytes of
+          | Just bytes <- completeStdout output -> case validate output bytes of
               Right value -> Right value
               Left reason ->
                 let text = C.unpack reason
@@ -262,14 +263,15 @@ readRepoStatus charset directory = do
     readExactTag oid = do
       let label = "Status exact tag"
           object = C.unpack oid
-      tags <- query RefLines label ["tag", "--points-at", object] Right
+      tags <- query RefLines label ["tag", "--points-at", object] tagPresent
       case tags of
         Left problem -> return (Left problem)
-        Right names | B.null names -> return (Right "HEAD")
-        Right _ -> query RefLines label ["describe", "--tags", "--exact-match", object] exactTag
-    exactTag text = case C.lines text of
-      [name] | not (B.null name) -> Right name
-      _ -> Left "Git did not name the exact tag"
+        Right False -> return (Right "HEAD")
+        Right True -> query RefLines label ["describe", "--tags", "--exact-match", object] (const parseExactTag)
+    tagPresent output bytes
+      | not (B.null bytes) = Right True
+      | streamHadBytes (capturedErr output) = Left "Git returned an empty exact-tag list with stderr output"
+      | otherwise = Right False
 
 internalFailure :: Charset -> String -> String -> Report
 internalFailure charset label reason = Report label Failed text [] (map operationCause text) [] []

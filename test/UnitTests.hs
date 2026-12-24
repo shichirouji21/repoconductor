@@ -226,6 +226,14 @@ parserTests = testGroup "Git's output"
   , testCase "configuration" $
       parseConfig (records ["push.recursesubmodules\ncheck", "submodule.recurse", "x.y\na\nb"])
         @?= [("push.recursesubmodules", Just "check"), ("submodule.recurse", Nothing), ("x.y", Just "a\nb")]
+  , testCase "exact descriptions require one complete usable tag name" $ do
+      let names = ["release-0-g1234", "nested/outer", "middle./end", "rel\xc3\xa9\&ase", "@", "-raw", "odd\xff"]
+          invalid = ["", "tag", "tag\r\n", "tag\nother\n", "fatal: unable to inspect tag\n", "a b\n", "..\n",
+            "one/.hidden\n", "one/name.lock/two\n", "one//two\n", "trailing.\n", "one@{two\n", "tag\0rest\n"]
+      map parseExactTag (map (<> "\n") names) @?= map Right names
+      map parseExactTag invalid @?= map (const (Left "Git did not name the exact tag")) invalid
+      validFullRef "refs/heads/MERGE_HEAD" @?= True
+      validFullRef "MERGE_HEAD" @?= False
   , testCase "a quoted path is one line and reversible" $
       quotedPath "a \"b\"\\\n\xff" @?= "\"a \\042b\\042\\134\\012\\377\""
   ]

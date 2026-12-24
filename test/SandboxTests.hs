@@ -253,6 +253,7 @@ operationTests = testGroup "unfinished operations are refused before and after t
       path <- diverged sandbox [] "repo"
       _ <- fixtureGit sandbox path ["update-ref", "refs/heads/MERGE_HEAD", "HEAD"]
       _ <- fixtureGit sandbox path ["update-ref", "refs/heads/CHERRY_PICK_HEAD", "HEAD"]
+      _ <- fixtureGit sandbox path ["update-ref", "refs/heads/REVERT_HEAD", "HEAD"]
       expectBoth sandbox path (NothingToDo 0 [])
       thenPublishes sandbox path ["status"]
   , testCase "a stash pop is refused while unmerged and is an ordinary change once resolved" $ withSandbox $ \sandbox -> do

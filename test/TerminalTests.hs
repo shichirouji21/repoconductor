@@ -1669,6 +1669,90 @@ dashboardIntegrationTests = testGroup "settled dashboard"
         withProduct sandbox [] $ \terminal -> do
           menu terminal
           checkRow terminal "detached" "outer"
+          _ <- fixtureGit sandbox path ["config", "core.abbrev", "4"]
+          _ <- fixtureGit sandbox path ["config", "column.tag", "always"]
+          _ <- fixtureGit sandbox path ["update-ref", "refs/tags/nested-alias", "refs/tags/outer"]
+          _ <- fixtureGit sandbox path ["tag", "-d", "outer"]
+          _ <- fixtureGit sandbox path ["tag", "first"]
+          alias <- fixtureGit sandbox path ["describe", "--tags", "--exact-match", "HEAD"]
+          assertBool (show alias) ("outer-0-g" `B.isPrefixOf` alias)
+          listing <- fixtureGit sandbox path ["tag", "--points-at", "HEAD"]
+          assertBool (show listing) ("first " `B.isPrefixOf` listing && "nested-alias" `B.isInfixOf` listing)
+          send terminal "u" >> menu terminal
+          checkRow terminal "detached" alias
+  , testCase "detached tag status accepts only usable exact replies across refresh paths" $
+      withSandbox $ \sandbox -> do
+        repo <- newRepo sandbox "queried"
+        let path = repoPath repo
+            flag = sandboxRoot sandbox </> "tag-fault"
+            heading = "queried | Status exact tag | err"
+            badName = "Git did not name the exact tag"
+            witness = "error: exact tag inspection failed"
+            absentReason = "Git returned an empty exact-tag list with stderr output"
+            row terminal expected = do
+              frame <- screen terminal
+              let entries = takeWhile (not . B.null) (drop 4 (C.lines frame))
+              [C.words line | line <- entries, "queried " `B.isPrefixOf` line] @?= [expected]
+            checkedCalls operations = do
+              refreshes sandbox >>= (@?= [path])
+              calls <- recordedCalls sandbox
+              sort [op | Call _ ("-C" : dir : op : _) <- calls, dir == C.pack path, op `elem` ["tag", "describe"]] @?= operations
+        _ <- fixtureGit sandbox path ["tag", "-am", "real tag fixture", "release-test"]
+        _ <- fixtureGit sandbox path ["switch", "--detach"]
+        write path "a" "modified\n"
+        write path "new" "untracked\n"
+        installGitWrapper sandbox
+          [ "if [ \"$1\" = -C ] && [ -f \"$root/tag-fault\" ]; then"
+          , "  case \"$3:$(cat \"$root/tag-fault\")\" in"
+          , "    describe:prior|describe:invalid|tag:empty)"
+          , "      printf '%s\\0' \"$PWD\" \"$@\" > \"$root/calls/$$\";;"
+          , "    *) exec \"$root/bin/git-recorder\" \"$@\";; esac"
+          , "  case $(cat \"$root/tag-fault\") in"
+          , "    prior) echo 'fatal: prior describe failure' >&2; exit 78;;"
+          , "    invalid) echo 'fatal: raw invalid tag payload'; echo 'error: exact tag inspection failed' >&2; exit 0;;"
+          , "    empty) echo 'error: exact tag inventory failed' >&2; exit 0;; esac; fi" ]
+        forgetCalls sandbox
+        writeFile flag "invalid"
+        withProductWindow 40 120 sandbox [] $ \terminal -> do
+          menu terminal
+          settled terminal [heading, badName, witness]
+          row terminal ["queried", "ok", "err"]
+          checkedCalls ["describe", "tag"]
+          removeFile flag
+          send terminal "u" >> menu terminal
+          row terminal ["queried", "release-test", "2"]
+          write path "newer" "more untracked\n"
+          writeFile flag "prior"
+          send terminal "u" >> menu terminal
+          settled terminal [heading, "fatal: prior describe failure"]
+          row terminal ["queried", "release-test", "2", "err"]
+          writeFile flag "invalid"
+          forgetCalls sandbox
+          send terminal "u" >> menu terminal
+          settled terminal [heading, badName, "stderr | " <> witness]
+          row terminal ["queried", "release-test", "2", "err"]
+          checkedCalls ["describe", "tag"]
+          forgetCalls sandbox
+          manualByMenu terminal "echo exact-tag action witness"
+          settled terminal [heading, badName, witness, "stdout | exact-tag action witness"]
+          row terminal ["queried", "release-test", "2", "err"]
+          checkedCalls ["describe", "tag"]
+          writeFile flag "empty"
+          forgetCalls sandbox
+          send terminal "u" >> menu terminal
+          settled terminal [heading, absentReason, "error: exact tag inventory failed"]
+          row terminal ["queried", "release-test", "2", "err"]
+          checkedCalls ["tag"]
+          raw <- transcript terminal
+          assertBool "the rejected tag reply must stay hidden" (not ("raw invalid tag payload" `B.isInfixOf` raw))
+          removeFile flag
+          send terminal "u" >> menu terminal
+          row terminal ["queried", "release-test", "3"]
+          _ <- fixtureGit sandbox path ["tag", "-d", "release-test"]
+          forgetCalls sandbox
+          send terminal "u" >> menu terminal
+          row terminal ["queried", "HEAD", "3"]
+          checkedCalls ["tag"]
   , testCase "a non-Git script refreshes frozen targets, and tags and empty selection do not" $
       withSandbox $ \sandbox -> do
         one <- newRepo sandbox "target-one"
@@ -3081,6 +3165,64 @@ publishTransportTests = testGroup "publication transport"
           calls <- recordedCalls sandbox
           assertBool (show calls) (any (\(Call _ args) -> "MERGE_HEAD" `elem` args) calls)
           publishWrites calls @?= []
+  , testCase "operation probes require trustworthy evidence in preview and confirmed revalidation" $
+      forM_ [("MERGE_HEAD", "stderr"), ("CHERRY_PICK_HEAD", "stdout"), ("REVERT_HEAD", "held"), ("MERGE_HEAD", "ambiguous")]
+        $ \(marker, fault) -> withSandbox $ \sandbox -> do
+          repo <- newRepo sandbox "queried"
+          let path = repoPath repo
+              flag = sandboxRoot sandbox </> "operation-fault"
+              query = ["rev-parse", "--verify", "--quiet", "--symbolic-full-name"]
+              failed = "Git could not read operation state for " <> C.pack marker
+              witness = if fault == "ambiguous" then "error: refname 'MERGE_HEAD' is ambiguous"
+                else "fatal: operation state is unreadable"
+              reasons = [failed, witness] ++ ["capture incomplete: pipe still open after exit" | fault == "held"]
+              enable = if fault == "ambiguous"
+                then void (fixtureGit sandbox path ["update-ref", "refs/tags/" ++ marker, "HEAD"])
+                else writeFile flag ""
+              disable = if fault == "ambiguous"
+                then void (fixtureGit sandbox path ["update-ref", "-d", "refs/tags/" ++ marker])
+                else removeFile flag
+              reply = case fault of
+                "stdout" -> "echo 'fatal: operation state is unreadable'; exit 1"
+                "held" -> "echo 'fatal: operation state is unreadable' >&2; (" ++ holder
+                  ++ ") >/dev/null & echo $! > \"$root/holder.pid\"; exit 1"
+                _ -> "echo 'fatal: operation state is unreadable' >&2; exit 1"
+              noWrites action = do
+                clearHolder sandbox
+                enable
+                before <- snapshot sandbox path
+                remoteBefore <- remoteReferences sandbox (repoRemote repo)
+                forgetCalls sandbox
+                withHolderCleanup sandbox $ do
+                  action
+                  when (fault == "held") (holderLive sandbox)
+                  snapshot sandbox path >>= assertUnchanged "operation refusal preserves worktree, index and refs" before
+                  remoteReferences sandbox (repoRemote repo) >>= (@?= remoteBefore)
+                  calls <- recordedCalls sandbox
+                  sort [name | Call from args <- calls, from == path, Just [name] <- [stripOperationQuery args]]
+                    @?= ["CHERRY_PICK_HEAD", "MERGE_HEAD", "REVERT_HEAD"]
+                  publishWrites calls @?= []
+                disable
+              stripOperationQuery args = if map C.pack query `isPrefixOf` args then Just (drop 4 args) else Nothing
+          _ <- fixtureGit sandbox path ["update-ref", "refs/heads/" ++ marker, "HEAD"]
+          write path "a" "modified before operation checks\n"
+          installGitWrapper sandbox
+            [ "if [ \"$1 $2 $3 $4 $5\" = '" ++ unwords (query ++ [marker]) ++ "' ] && [ -f \"$root/operation-fault\" ]; then"
+            , "  printf '%s\\0' \"$PWD\" \"$@\" > \"$root/calls/$$\""
+            , "  " ++ reply ++ "; fi" ]
+          withProductWindow 40 120 sandbox [] $ \terminal -> do
+            menu terminal
+            noWrites $ do
+              refused <- ask terminal "refuse on unreadable operation state"
+              assertBool (show refused) (all (\reason -> any (reason `B.isInfixOf`) refused) ("Nothing to publish." : reasons))
+              send terminal "x" >> menu terminal
+            positive <- ask terminal "confirmed operation recheck must refuse"
+            assertBool (show positive) (any ("Will be changed (1):" `B.isInfixOf`) positive)
+            noWrites $ do
+              _ <- confirmed terminal
+              settled terminal ["queried | Commit & Push | err"]
+              readDetails terminal ("changed since the preview" : reasons)
+              send terminal "d" >> menu terminal
   , testCase "confirmed mixed results survive a failed follow-up status and dismiss independently" $
       withSandbox $ \sandbox -> do
         [good, refused, failing, rejected] <- mapM (newRepo sandbox) ["green", "refused", "failing", "rejected"]

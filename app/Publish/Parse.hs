@@ -5,7 +5,7 @@ module Publish.Parse
   ( Status(..), StatusEntry(..), parseStatus, parseStatusSummary
   , TreeChange(..), LineCount(..), parseChanges, parseRawChanges
   , parseStagedPaths
-  , parseConfig, parseConfigRecords, validObjectId
+  , parseConfig, parseConfigRecords, validObjectId, validFullRef, parseExactTag
   , kindBetween, isSubmoduleMode, isLinkMode
   , quotedPath
   ) where
@@ -205,6 +205,22 @@ validMode mode = mode `elem` ["000000", "040000", "100644", "100755", "120000", 
 
 validObjectId :: ByteString -> Bool
 validObjectId object = B.length object `elem` [40, 64] && C.all isHexDigit object
+
+-- | Byte syntax common to a full ref from rev-parse and a tag name as
+-- refs/tags/<name>. A native description may differ from the listing name.
+validFullRef :: ByteString -> Bool
+validFullRef ref = "refs/" `B.isPrefixOf` ref
+  && not ("." `B.isSuffixOf` ref || ".." `B.isInfixOf` ref || "@{" `B.isInfixOf` ref)
+  && all component (C.split '/' ref)
+  where
+    component name = not (B.null name || "." `B.isPrefixOf` name || ".lock" `B.isSuffixOf` name)
+      && not (B.any forbidden name)
+    forbidden byte = byte <= 32 || byte == 127 || B.elem byte "~^:?*[\\"
+
+parseExactTag :: ByteString -> Either Trouble ByteString
+parseExactTag reply = case B.stripSuffix "\n" reply of
+  Just name | validFullRef ("refs/tags/" <> name) -> Right name
+  _ -> Left "Git did not name the exact tag"
 
 decimal :: ByteString -> Bool
 decimal bytes = not (B.null bytes) && C.all (\char -> char >= '0' && char <= '9') bytes

@@ -54,6 +54,11 @@ machineResponseAs format result = case result of
     , Complete <- streamEnd (capturedErr captured) -> Right (code, bytes)
   _ -> Left (machineComplaint format result)
 
+-- Call only after confirming complete input and output settlement.
+silentReply :: CommandResult -> Bool
+silentReply (Exited _ captured) = not (streamHadBytes (capturedOut captured) || streamHadBytes (capturedErr captured))
+silentReply _ = False
+
 -- | Masked, bounded text for the operator. Keep both streams when both spoke.
 complaint :: CommandResult -> Trouble
 complaint = describeFailure False
@@ -260,12 +265,17 @@ readOperations how directory = do
     -- A branch may be called MERGE_HEAD, too: then Git resolves the name to that branch.
     resolves (marker, operation) = do
       result <- git how directory ["rev-parse", "--verify", "--quiet", "--symbolic-full-name", marker]
-      return $ do
-        (code, text) <- machineResponseAs RefLines result
-        case code of
-          ExitSuccess   -> Right [InProgress operation marker | line text == marker]
-          ExitFailure 1 -> Right []
-          _             -> Left (machineComplaint RefLines result)
+      let failed = "Git could not read operation state for " <> marker
+      return $ case machineResponseAs RefLines result of
+        Right (ExitSuccess, text) -> case B.stripSuffix "\n" text of
+          Just name | name == marker -> Right [InProgress operation marker]
+                    | validFullRef name -> Right []
+          _ -> Left (validationContext result (failed <> ": expected a single reference name"))
+        Right (ExitFailure 1, _)
+          | silentReply result -> Right []
+          | otherwise -> Left (queryContext RefLines result (failed <> ": exit status 1 with output"))
+        Right _ -> Left (failed <> ": " <> machineComplaint RefLines result)
+        Left trouble -> Left (failed <> ": " <> trouble)
 
     present ((marker, operation), path) = do
       there <- exists path
@@ -436,8 +446,7 @@ askingConfigValidated format (Git program variables addresses) directory argumen
   result <- git configured directory command
   return $ case machineResponseAs format result of
     Right (ExitSuccess, raw) -> first (validationContext result) (validate raw)
-    Right (ExitFailure 1, _) | Exited _ captured <- result
-      , not (streamHadBytes (capturedOut captured) || streamHadBytes (capturedErr captured)) -> Right absent
+    Right (ExitFailure 1, _) | silentReply result -> Right absent
     Right (ExitFailure 1, _) -> Left (queryContext format result "Git config exited with status 1 but returned output")
     _ -> Left (queryFailure format command result)
 
