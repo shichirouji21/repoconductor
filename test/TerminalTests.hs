@@ -1466,13 +1466,48 @@ dashboardIntegrationTests = testGroup "settled dashboard"
           manualByMenu terminal "echo older-error >&2; exit 7"
           clearFilters terminal
           filterBy terminal "n" "zeta-fresh"
-          forM_ [("stdout", " >&2", ""), ("stderr", "", " >&2")] $ \(stream, noise, cause) -> do
+          forM_ [(" >&2", ""), ("", " >&2")] $ \(noise, cause) -> do
             manualByMenu terminal ("head -c 100000 /dev/zero | tr '\\000' '.'" <> noise
               <> "; printf 'fresh specific cause\\n'" <> cause <> "; exit 8")
-            settled terminal ["zeta-fresh | Manual | err", stream <> " | fresh specific cause", "(D)etails"]
+            settled terminal ["zeta-fresh | Manual | err | fresh specific cause", "(D)etails"]
             checkRow terminal "zeta-fresh" "err"
             frame <- screen terminal
             assertBool (C.unpack frame) (screenLineCount 68 frame <= 23)
+  , testCase "compact failure keeps available stream reasons together and before metadata" $
+      withSandbox $ \sandbox -> do
+        _ <- newRepo sandbox "alpha"
+        let statusMarker = sandboxRoot sandbox </> "forced-status-failure"
+            witnesses =
+              [ ("echo ok; echo 'cannot open settings' >&2; exit 1", "ok", "cannot open settings",
+                   ["stdout | ok", "stderr | cannot open settings"])
+              , ("echo ok >&2; echo 'cannot open settings'; exit 1", "ok", "cannot open settings",
+                   ["stderr | ok", "stdout | cannot open settings"])
+              , ("echo 'Permission denied' >&2; echo Exiting >&2; exit 1", "Permission denied", "Exiting",
+                   ["stderr | Permission denied", "stderr | Exiting"]) ]
+        installGitWrapper sandbox
+          [ "if [ \"$3\" = status ] && [ -f \"$root/forced-status-failure\" ]; then"
+          , "printf '%s\\0' \"$PWD\" \"$@\" > \"$root/calls/$$\""
+          , "echo 'fatal: status unavailable witness' >&2; exit 64; fi" ]
+        forM_ [False, True] $ \debug ->
+          forM_ [13, 30] $ \height ->
+            withProductWindow height 80 sandbox ["--debug" | debug] $ \terminal -> do
+              menu terminal
+              forM_ witnesses $ \(command, first, second, detailed) -> do
+                manualByMenu terminal command
+                settled terminal ["alpha | Manual | err", first, second, "(D)etails"]
+                frame <- screen terminal
+                when (height == 13) $ assertBool (C.unpack frame) $
+                  any (\row -> all (`B.isInfixOf` row) ["alpha | Manual | err", first, second]) (C.lines frame)
+                assertBool (C.unpack frame) (screenLineCount 80 frame <= height)
+                readDetails terminal ("Exited with status 1" : detailed)
+                send terminal "d" >> menu terminal
+              writeFile statusMarker ""
+              manualByMenu terminal "echo working; echo 'cannot open settings' >&2; exit 1"
+              settled terminal ["alpha | Manual | err", "cannot open settings", "alpha | Status | err", "status unavailable witness"]
+              frame <- screen terminal
+              assertBool (C.unpack frame) (screenLineCount 80 frame <= height)
+              readDetails terminal ["stdout | working", "stderr | cannot open settings", "stderr | fatal: status unavailable witness"]
+              removeFile statusMarker
   , testCase "a compact menu keeps a long cause and its notice above metadata" $
       withSandbox $ \sandbox -> do
         _ <- newRepo sandbox "alpha"

@@ -2,14 +2,14 @@
 module Dashboard
   ( Choice(..), RepoAction(..), TagEdit(..), ActionSelection(..)
   , actionSelection, manualChoice, startupChoice, refreshTargets, actionName, switchArguments
-  , Report(..), Recent(..), Results, emptyResults, recordActions, recordStatus
+  , Report(..), Cause(..), CauseSource(..), labelCause, Recent(..), Results, emptyResults, recordActions, recordStatus
   , reports, failedAt, publicationResult, commandReport
   ) where
 
 import Capture (Captured(..), CommandResult(..), Stream(..), StreamEnd(..))
 import qualified Data.ByteString as B
 import Data.Char (isSpace, toLower)
-import Data.List (find, isPrefixOf, partition, sortOn)
+import Data.List (find, isPrefixOf, nub, partition, sortOn)
 import qualified Data.Map.Strict as Map
 import Data.Map.Strict (Map)
 import Data.Maybe (catMaybes)
@@ -66,12 +66,27 @@ actionName action = case action of
 switchArguments :: String -> [String]
 switchArguments branch = ["switch", "--", branch]
 
+data CauseSource = StdoutCause | StderrCause | OperationCause
+  deriving (Eq, Show)
+
+data Cause = Cause
+  { causeSource :: CauseSource
+  , causeText :: String
+  } deriving (Eq, Show)
+
+labelCause :: Cause -> String
+labelCause (Cause source message) = case source of
+  StdoutCause -> "stdout | " ++ message
+  StderrCause -> "stderr | " ++ message
+  OperationCause -> message
+
 data Report = Report
   { operation :: String
   , failed :: Bool
   , summary :: [String]
   , detail :: [String]
-  , primary :: Maybe String
+  , explanations :: [Cause]
+  , outcomeFacts :: [String]
   , captureWarnings :: [String]
   } deriving (Eq, Show)
 
@@ -129,49 +144,51 @@ commandReport :: Charset -> String -> CommandResult -> Report
 commandReport charset label resultOfCommand = case resultOfCommand of
   LaunchFailed message ->
     let cause = "Could not start: " ++ unwords (showText charset (pathBytes message))
-    in Report label True [cause] [] (Just cause) []
+    in Report label True [cause] [] [Cause OperationCause cause] [] []
   Exited code output -> Report label problem
-    (exit ++ outBrief ++ errBrief) (exit ++ outFull ++ errFull) explanation (outNotes ++ errNotes)
+    (exit ++ outBrief ++ errBrief) (exit ++ outFull ++ errFull) explanationsForCommand facts (outNotes ++ errNotes)
     where
       problem = code /= ExitSuccess || any ((/= Complete) . streamEnd) [capturedOut output, capturedErr output]
       exit = ["Exited successfully" | code == ExitSuccess && problem] ++ statusText code
-      format streamName stream =
-        let (cause, retained) = renderStream charset problem streamName stream
+      format source stream =
+        let (causes, retained) = renderStream charset problem source stream
             issue = streamIssue charset (streamEnd stream)
-            notes = map ((streamName ++ " | ") ++) (["output truncated" | streamTruncated stream] ++ catMaybes [issue])
-            brief = map ((streamName ++ " | ") ++) (catMaybes [snd <$> cause]) ++ notes
-        in (cause, issue, brief, retained ++ notes, notes)
-      (outCause, outIssue, outBrief, outFull, outNotes) = format "stdout" (capturedOut output)
-      (errCause, errIssue, errBrief, errFull, errNotes) = format "stderr" (capturedErr output)
-      byMeaning (salient, text) =
-        (not ("conflict" `isPrefixOf` map toLower text), not salient, length text)
-      explanation = case sortOn byMeaning (catMaybes [outCause, errCause]) of
-        (_, text) : _ -> Just text
-        [] -> case catMaybes [outIssue, errIssue] ++ exit of
-          why : _ -> Just why
-          [] -> Nothing
+            notes = map (labelCause . Cause source) (["output truncated" | streamTruncated stream] ++ catMaybes [issue])
+            brief = map (labelCause . snd) causes ++ notes
+        in (causes, Cause source <$> issue, brief, retained ++ notes, notes)
+      (outCauses, outIssue, outBrief, outFull, outNotes) = format StdoutCause (capturedOut output)
+      (errCauses, errIssue, errBrief, errFull, errNotes) = format StderrCause (capturedErr output)
+      byMeaning (salient, cause) =
+        (not ("conflict" `isPrefixOf` map toLower (causeText cause)), not salient, length (causeText cause))
+      candidates = map snd (sortOn byMeaning (outCauses ++ errCauses))
+      issues = catMaybes [outIssue, errIssue]
+      explanationsForCommand
+        | code == ExitSuccess && not (null issues) = issues ++ candidates
+        | null candidates = issues ++ map (Cause OperationCause) exit
+        | otherwise = candidates
+      facts = filter (\text -> Cause OperationCause text `notElem` explanationsForCommand) exit
   where
     statusText ExitSuccess = []
     statusText (ExitFailure code)
       | code < 0 = ["Terminated by signal " ++ show (negate code)]
       | otherwise = ["Exited with status " ++ show code]
 
-renderStream :: Charset -> Bool -> String -> Stream -> (Maybe (Bool, String), [String])
-renderStream charset problem label output =
-  (fmap (\text -> (text `elem` selected, text)) chosen, retained)
+renderStream :: Charset -> Bool -> CauseSource -> Stream -> ([(Bool, Cause)], [String])
+renderStream charset problem source output =
+  (map (\text -> (text `elem` selected, Cause source text)) chosen, retained)
   where
     pieces = streamPieces output
     rendered = concatMap (showText charset) pieces
     selected = concatMap (showText charset) (streamImportant output)
-    nonempty = find (not . all isSpace)
+    nonempty = filter (not . all isSpace)
     specific text = text /= "fatal: Could not read from remote repository."
     readable text = not (any (`isPrefixOf` dropWhile isSpace text) ["\\x", "\\u{"])
 
     chosen = if problem
-      then nonempty (reverse (filter specific selected) ++ reverse selected
-        ++ filter readable (reverse rendered) ++ reverse rendered)
-      else nonempty rendered
-    line text = label ++ " | " ++ text
+      then take 2 $ nub $ nonempty (reverse (filter specific selected)
+        ++ filter readable rendered ++ reverse selected ++ rendered)
+      else maybe [] (: []) (find (not . all isSpace) rendered)
+    line = labelCause . Cause source
     render = map line . showText charset
     retained = case pieces of
       [front, back] | streamTruncated output ->

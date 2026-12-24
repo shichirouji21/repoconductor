@@ -11,10 +11,10 @@ import Control.Monad.State (StateT, get, liftIO, put)
 import Data.ByteString (ByteString)
 import qualified Data.ByteString as B
 import qualified Data.ByteString.Char8 as C
-import Control.Applicative ((<|>))
 import Data.Char (isHexDigit, isSpace)
+import Data.Function (on)
 import Data.IORef (modifyIORef', newIORef, readIORef)
-import Data.List (find, isPrefixOf, partition, sortOn)
+import Data.List (isPrefixOf, nubBy, partition, sortOn)
 import Data.Maybe (listToMaybe)
 import qualified Data.Map.Strict as Map
 import System.Directory (doesDirectoryExist, doesPathExist, getCurrentDirectory, listDirectory, makeAbsolute, pathIsSymbolicLink)
@@ -239,10 +239,10 @@ readRepoStatus charset directory = do
            _ -> Left (invalid "Status" "Git returned incomplete or invalid branch status")
 
 invalid :: String -> String -> Report
-invalid label message = Report label True [message] [] (Just message) []
+invalid label message = Report label True [message] [] [Cause OperationCause message] [] []
 
 internalFailure :: Charset -> String -> String -> Report
-internalFailure charset label reason = Report label True text [] (listToMaybe text) []
+internalFailure charset label reason = Report label True text [] (map (Cause OperationCause) text) [] []
   where text = showText charset (pathBytes reason)
 
 -- ---------------------------------------------------------------------------
@@ -302,7 +302,7 @@ carryOut charset how message names (Confirmed inclusion decisions) = do
                                             warnings = concatMap diagnosticWarnings diagnostics
                                             retained = concatMap diagnosticDetails diagnostics
                                         in Report "Commit & Push" (not success) (take 3 body ++ warnings) (body ++ retained)
-                                             (publicationCause outcome body diagnostics) warnings)
+                                             (publicationCauses outcome body diagnostics) [] warnings)
                            (publicationResult outcome))
         | (directory, _, plan, outcome, diagnostics) <- entries ]
   put state { outcomes = recordActions recorded (outcomes state), notice = Just (Notice report True) }
@@ -314,22 +314,26 @@ carryOut charset how message names (Confirmed inclusion decisions) = do
       [operation report ++ " | " ++ line | line <- summary report ++ detail report]
 
 -- | Keep the outcome distinction even when a publish result has one visible row.
-publicationCause :: Outcome -> [String] -> [Report] -> Maybe String
-publicationCause outcome body diagnostics = case outcome of
+publicationCauses :: Outcome -> [String] -> [Report] -> [Cause]
+publicationCauses outcome body diagnostics = case outcome of
   NotPushed new failure _ ->
     let heading = maybe "Existing commits NOT pushed" (const "Committed but NOT pushed") new
-        why = case failure of
-          PushFailed _ -> (primary =<< find ((== "Push") . operation) diagnostics) <|> reasonAfter 2
-          HeldBack _ -> reasonAfter 2
-    in withReason heading why
-  ChangedSince _ -> withReason "Refused after the preview" (reasonAfter 1)
+    in case failure of
+         PushFailed _ -> withDiagnostics heading "Push" 2
+         HeldBack _ -> withReason heading (reasonAfter 2) []
+  ChangedSince _ -> withReason "Refused after the preview" (reasonAfter 1) []
   IncompleteIndexInput prior _ _ ->
-    withReason (maybe "Incomplete input, no commit attempted" (const "Incomplete index cleanup") prior) (reasonAfter 1)
-  CommitUnclear _ _ _ _ -> withReason "Commit unclear, no push" (reasonAfter 1)
-  _ -> listToMaybe body
+    withReason (maybe "Incomplete input, no commit attempted" (const "Incomplete index cleanup") prior) (reasonAfter 1) []
+  CommitUnclear _ _ _ _ -> withReason "Commit unclear, no push" (reasonAfter 1) []
+  NotCommitted _ _ -> withDiagnostics "Commit not created" "Commit" 0
+  _ -> map (Cause OperationCause) (take 1 body)
   where
     reasonAfter n = listToMaybe (map (dropWhile isSpace) (drop n body))
-    withReason heading why = Just (heading ++ maybe "" (" | " ++) why)
+    withDiagnostics heading label fallback =
+      case concatMap explanations (filter ((== label) . operation) diagnostics) of
+        cause : other -> withReason heading (Just (causeText cause)) other
+        [] -> withReason heading (reasonAfter fallback) []
+    withReason heading why other = Cause OperationCause (heading ++ maybe "" (" | " ++) why) : other
 
 -- ---------------------------------------------------------------------------
 -- Main loop
@@ -411,14 +415,26 @@ redraw charset fresh page = do
             let compact (path, entry) =
                   let heading = clipLine (max 1 (width `div` 2)) (entryTitle path entry)
                       room = max 1 (width - lineWidth heading - 3)
-                  in heading ++ maybe "" ((" | " ++) . clipLine room) (primary (latestReport entry))
+                      distinct = nubBy ((==) `on` causeText) (explanations (latestReport entry))
+                  in case distinct of
+                       [] -> (heading, [])
+                       cause : rest ->
+                         let first = heading ++ " | " ++ clipLine room (causeText cause)
+                             (row, remaining) = fitCauses width first rest
+                         in (row, map (associated path . labelCause) remaining)
+                associated path fact =
+                  clipLine width (Map.findWithDefault path path names ++ " | " ++ fact)
                 (current, older) = partition (not . earlier . snd) bad
-                primaryRows = map compact current ++ map (clipLine width) (take 1 detailNotice) ++ map compact older
-                warnings = concatMap (captureWarnings . latestReport . snd) (current ++ older)
-                secondary entry = filter (\line -> Just line /= primary (latestReport entry)
-                    && line `notElem` captureWarnings (latestReport entry)) (visibleSummary (latestReport entry))
-                reportRows = primaryRows ++ map (clipLine width)
-                  (warnings ++ concatMap (secondary . snd) current ++ concatMap brief good)
+                (currentRows, otherCauses) = unzip (map compact current)
+                (noticeHead, reportHeading) = case detailNotice of
+                  "Commit & Push:" : _ -> ([], ["Commit & Push:"])
+                  first : _ -> ([clipLine width first], [])
+                  [] -> ([], [])
+                primaryRows = currentRows ++ noticeHead ++ concat otherCauses ++ reportHeading
+                  ++ map (fst . compact) older
+                facts (path, entry) = let report = latestReport entry
+                                      in map (associated path) (captureWarnings report ++ outcomeFacts report)
+                reportRows = primaryRows ++ concatMap facts current ++ map (clipLine width) (concatMap brief good)
                 tableReserve = if null rowLines then 0 else min (length rowLines) (max 1 (mainRoom `div` 3))
                 reportRoom = min (length reportRows) (mainRoom - tableReserve)
                 prioritized =
@@ -585,6 +601,13 @@ clipLine width line = case wrap width line of
     takeCells budget text = case wrap budget text of
       first : _ -> first
       [] -> ""
+
+fitCauses :: Int -> String -> [Cause] -> (String, [Cause])
+fitCauses _ row [] = (row, [])
+fitCauses width row remaining@(cause : rest)
+  | lineWidth extended <= width = fitCauses width extended rest
+  | otherwise = (row, remaining)
+  where extended = row ++ " | " ++ labelCause cause
 
 lineWidth :: String -> Int
 lineWidth = sum . map cellWidth
