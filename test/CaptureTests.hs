@@ -3,7 +3,7 @@
 module CaptureTests (captureTests, captureHost, isolationWorker) where
 
 import Capture
-import Control.Concurrent.Async (wait, withAsync)
+import Control.Concurrent.Async (cancel, wait, withAsync)
 import Control.Exception (IOException, bracket, finally, try)
 import Control.Monad (forM_, unless, void, when)
 import qualified Data.ByteString as B
@@ -208,6 +208,22 @@ captureTests = testGroup "capture"
       withSandbox $ \sandbox -> heldPipe sandbox False
   , testCase "continuing writer does not extend the drain deadline" $
       withSandbox $ \sandbox -> heldPipe sandbox True
+  , testCase "ordinary cancellation gives the owned child bounded time for cleanup" $
+      forM_ [False, True] $ \responsive -> withSandbox $ \sandbox -> do
+        let root = sandboxRoot sandbox
+            cleanup = if responsive then "; sleep .35; rm needs-cleanup; : > cleaned; exit 0" else ""
+            script = "trap ': > received-termination" ++ cleanup ++ "' TERM; "
+              ++ "echo $$ > child.pid; : > needs-cleanup; : > ready; while :; do sleep .02; done"
+            input = if responsive then TerminalInput else Feed ""
+        withAsync (capture input Diagnostics (fixtureCommand sandbox "/bin/sh" ["-c", script])) $ \job -> do
+          waitForFile sandbox "ready"
+          pid <- read . C.unpack <$> B.readFile (root </> "child.pid")
+          _ <- within "bounded ordinary cancellation" (cancel job)
+          doesFileExist (root </> "received-termination") >>= (@?= True)
+          doesFileExist (root </> "cleaned") >>= (@?= responsive)
+          doesFileExist (root </> "needs-cleanup") >>= (@?= not responsive)
+          alive <- try (signalProcess nullSignal pid) :: IO (Either IOException ())
+          assertBool "the direct child was reaped" (isLeft alive)
   , testCase "launch errors are distinct from silent nonzero exits" $
       withSandbox $ \sandbox -> do
         let missing = sandboxRoot sandbox </> "missing-program"

@@ -10,7 +10,7 @@ module Capture
 
 import Control.Concurrent (threadDelay)
 import Control.Concurrent.Async (cancel, link, wait, waitBoth, withAsync)
-import Control.Exception (IOException, finally, mask, try)
+import Control.Exception (IOException, finally, mask, try, uninterruptibleMask_)
 import Control.Monad (unless, void)
 import Data.ByteString (ByteString)
 import qualified Data.ByteString as B
@@ -20,10 +20,11 @@ import Data.IORef (IORef, modifyIORef', newIORef, readIORef, writeIORef)
 import qualified Data.Map.Strict as Map
 import DiagnosticEvidence (SamplePriority(DiagnosticSample), conventionalCue, diagnosticCue, evidenceText, explicitDiagnostic,
                            samplePriority, standaloneConventional, toolDiagnosticContext)
+import GHC.Clock (getMonotonicTimeNSec)
 import System.Exit (ExitCode(..))
 import Publish.Diagnostic (Redactor, redact, redactor)
 import System.IO (BufferMode(NoBuffering), Handle, IOMode(ReadMode), hClose, hSetBuffering, openBinaryFile)
-import System.Posix.Signals (sigKILL, signalProcess, signalProcessGroup)
+import System.Posix.Signals (sigKILL, sigTERM, signalProcess, signalProcessGroup)
 import System.Process
   ( CreateProcess(..), ProcessHandle, StdStream(..), createProcess, getPid
   , getProcessExitCode, waitForProcess
@@ -148,6 +149,11 @@ completeLines final offset bytes = case C.break (== '\n') bytes of
 drainGrace :: Int
 drainGrace = 125000
 
+-- | Give interrupted Git a chance to release its locks before escalation.
+-- This does not apply to a command that is still running normally.
+cancellationGrace :: Int
+cancellationGrace = 2000000
+
 prefixBytes, suffixBytes, lineBytes, importantLines :: Int
 prefixBytes = 4096
 suffixBytes = 8192
@@ -244,12 +250,25 @@ feed handle bytes settlement = do
 -- been reaped. A group number remembered past that point carries no authority.
 retire :: Bool -> ProcessHandle -> IO ()
 retire isolated child = do
-  pid <- getPid child
-  forPid pid
+  if isolated
+    then getPid child >>= mapM_ (\pid -> void (tryIO (signalProcessGroup sigKILL pid)))
+    else uninterruptibleMask_ (getPid child >>= mapM_ letGitFinish)
   void (waitForProcess child)
   where
-    forPid = mapM_ $ \pid -> void $ tryIO $
-      (if isolated then signalProcessGroup else signalProcess) sigKILL pid
+    letGitFinish pid = do
+      void (tryIO (signalProcess sigTERM pid))
+      start <- getMonotonicTimeNSec
+      let deadline = start + fromIntegral cancellationGrace * 1000
+          await = do
+            ended <- getProcessExitCode child
+            case ended of
+              Just _ -> return ()
+              Nothing -> do
+                now <- getMonotonicTimeNSec
+                if now < deadline
+                  then threadDelay 5000 >> await
+                  else getPid child >>= mapM_ (\owned -> void (tryIO (signalProcess sigKILL owned)))
+      await
 
 close :: Handle -> IO ()
 close = void . tryIO . hClose

@@ -340,7 +340,7 @@ RepoConductor never sets an upstream or picks a remote for you.
 - If a commit fails, for example because a hook rejects it, your staged and unstaged changes are as before. Whatever your own hooks changed is not undone. If Git refuses to take added files out of the index again, the report names them.
 - Hooks and signing programs started by Commit & Push cannot read from the terminal through standard input. Programs that open the terminal themselves still can.
 - If something else moves `HEAD` while a commit fails, nothing is taken back. The report names untracked files that RepoConductor had added and that may still be staged.
-- If you interrupt RepoConductor during the run, there is no report, and whatever Git had finished stays. Untracked files you had included may remain staged; the next preview lists them as added.
+- If you interrupt RepoConductor during the run, there is no report, and whatever Git had finished stays. Untracked files you had included may remain staged. The next preview lists them as added. RepoConductor gives Git time to release its locks before escalating. Git may leave a lock if it has to be stopped forcibly.
 - On Linux in a locale without UTF-8, a repository whose branch or remote name is not plain ASCII is refused.
 
 ## Tags
