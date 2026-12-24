@@ -65,7 +65,7 @@ complaint (Exited code captured) =
       (ordered ++ notices)
       where
         pieces = streamPieces stream
-        extra = [line' | line' <- streamImportant stream, not (any (B.isInfixOf line') pieces)]
+        extra = [line' | streamTruncated stream, line' <- streamImportant stream, not (any (B.isInfixOf line') pieces)]
         ordered = case pieces of
           [front, back] | streamTruncated stream -> front : extra ++ [back]
           _ -> pieces ++ extra

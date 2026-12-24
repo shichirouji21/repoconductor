@@ -275,7 +275,6 @@ renderStream charset source output =
   where
     pieces = streamPieces output
     rendered = concatMap (showText charset) pieces
-    selected = Set.fromList (filter specificGitCause (concatMap (showText charset) (streamImportant output)))
     nonempty = filter (not . all isSpace)
     readable = not . null . evidenceText
     candidates = case nonempty (filter readable rendered) of
@@ -284,7 +283,7 @@ renderStream charset source output =
     beginning = case candidates of first : _ -> Just first; [] -> Nothing
     ending = List.foldl' (\_ text -> Just text) Nothing candidates
     importanceOf text
-      | Set.member text selected = Salient
+      | specificGitCause text = Salient
       | isJust (diagnosticFields (evidenceText text)) = DiagnosticForm
       | not (readable text) = OpaqueLine
       | Just text == ending = FinalLine
@@ -296,7 +295,8 @@ renderStream charset source output =
       [front, back] | streamTruncated output ->
         render front ++ [line "output omitted between retained portions"] ++ extra ++ render back
       _ -> concatMap render pieces
-    extraPieces = [candidate | candidate <- streamImportant output, not (any (B.isInfixOf candidate) pieces)]
+    extraPieces = [candidate | streamTruncated output, candidate <- streamImportant output,
+                   not (any (B.isInfixOf candidate) pieces)]
     samples = concatMap (showText charset) extraPieces
     extra = concatMap render extraPieces
 

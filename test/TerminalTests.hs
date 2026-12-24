@@ -1264,6 +1264,32 @@ dashboardIntegrationTests = testGroup "settled dashboard"
           doesFileExist (sandboxRoot sandbox </> "refreshed") >>= (@?= True)
           refreshes sandbox >>= (@?= [path])
           readDetails terminal ["stdout | " <> cause, "output truncated", "stdout | stdout tail witness", "Exited with status 1"]
+  , testCase "a sampled long operand keeps the real command error at the end of the line" $
+      withSandbox $ \sandbox -> do
+        repo <- newRepo sandbox "alpha"
+        let operand = B.intercalate "/" [B.replicate 195 byte | byte <- [97, 98, 99]]
+            cause = "No such file or directory"
+            script = C.unwords
+              [ "root=$GIT_CEILING_DIRECTORIES; flood() { head -c 19000 /dev/zero | tr '\\000' '.'; printf '\\n'; };"
+              , "flood; code=0; cat '" <> operand <> "' 2> \"$root/why\" || code=$?;"
+              , "cat \"$root/why\"; printf '%s' \"$code\" > \"$root/code\"; flood; exit \"$code\"" ]
+        forM_ [False, True] $ \debug -> withProductWindow 50 160 sandbox ["--debug" | debug] $ \terminal -> do
+          menu terminal
+          forM_ ["stdout", "stderr"] $ \source -> do
+            forgetCalls sandbox
+            manualByMenu terminal ("{ " <> script <> "; }" <> if source == "stderr" then " >&2" else "")
+            settled terminal ["alpha | Manual | err", cause]
+            checkRow terminal "alpha" "err"
+            ready <- screen terminal
+            assertBool (C.unpack ready) (screenLineCount 160 ready <= 50 && any
+              (\row -> all (`B.isInfixOf` row) ["alpha | Manual | err", cause]) (C.lines ready))
+            actual <- B.readFile (sandboxRoot sandbox </> "why")
+            let (beforeCause, fromCause) = B.breakSubstring cause actual
+            assertBool (C.unpack actual) (B.length beforeCause > 512 && not (B.null fromCause))
+            B.readFile (sandboxRoot sandbox </> "code") >>= (@?= "1")
+            refreshes sandbox >>= (@?= [repoPath repo])
+            readDetails terminal [source <> " | cat: ", "[line middle omitted]", cause, "output truncated"]
+            send terminal "d" >> menu terminal
   , testCase "successful pull and switch, failed dash operand and shell-looking operand" $
       withSandbox $ \sandbox -> do
         repo <- newRepo sandbox "branches"

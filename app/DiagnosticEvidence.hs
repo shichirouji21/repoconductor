@@ -12,9 +12,7 @@ data SamplePriority = ProgressSample | WarningSample | DiagnosticSample | GitSam
 
 samplePriority :: String -> Maybe SamplePriority
 samplePriority output
-  | startsWords "conflict" = Just ConflictSample
-  | message == "fatal: could not read from remote repository." = Just DiagnosticSample
-  | startsWords "nothing to commit" || any (`isPrefixOf` message) gitPrefixes = Just GitSample
+  | Just priority <- gitPriority message = Just priority
   | diagnosticCue fields = Just DiagnosticSample
   | "warning:" `isPrefixOf` message = Just WarningSample
   | "!" `isPrefixOf` message = Just ProgressSample
@@ -25,13 +23,21 @@ samplePriority output
     fields = case diagnosticFields text of
       Just (_, context, payload) -> (Just context, payload)
       Nothing -> (Nothing, text)
+
+gitPriority :: String -> Maybe SamplePriority
+gitPriority message
+  | startsWords "conflict" = Just ConflictSample
+  | message == "fatal: could not read from remote repository." = Nothing
+  | startsWords "nothing to commit" || any (`isPrefixOf` message) gitPrefixes = Just GitSample
+  | otherwise = Nothing
+  where
     gitPrefixes = ["fatal:", "error:", "! [rejected]", "! [remote rejected]", "! [remote failure]"]
     startsWords prefix = prefix `isPrefixOf` message && case drop (length prefix) message of
       [] -> True
       next : _ -> not (isAlphaNum next || next == '_')
 
 specificGitCause :: String -> Bool
-specificGitCause = maybe False (>= GitSample) . samplePriority
+specificGitCause = maybe False (>= GitSample) . gitPriority . map toLower . evidenceText
 
 -- Conventional diagnostics help select retained evidence and compact previews. These cues say
 -- nothing about the exit result, and the original stream text stays ordered.

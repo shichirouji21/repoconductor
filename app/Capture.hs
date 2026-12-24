@@ -14,8 +14,9 @@ import Control.Monad (unless, void)
 import Data.ByteString (ByteString)
 import qualified Data.ByteString as B
 import qualified Data.ByteString.Char8 as C
+import Data.Char (isAlphaNum)
 import Data.IORef (IORef, modifyIORef', newIORef, readIORef, writeIORef)
-import DiagnosticEvidence (SamplePriority, samplePriority)
+import DiagnosticEvidence (SamplePriority(DiagnosticSample), diagnosticCue, samplePriority)
 import System.Exit (ExitCode)
 import Publish.Diagnostic (Redactor, redact, redactor)
 import System.IO (BufferMode(NoBuffering), Handle, IOMode(ReadMode), hClose, hSetBuffering, openBinaryFile)
@@ -169,14 +170,25 @@ data Buffer = Buffer
   { front :: !ByteString
   , back :: !ByteString
   , clipped :: !Bool
-  , partialLine :: !ByteString
+  , partialLine :: !PendingLine
   , interesting :: ![(SamplePriority, ByteString)]
   , chunks :: ![ByteString]
   , end :: !StreamEnd
   }
 
 emptyBuffer :: Buffer
-emptyBuffer = Buffer B.empty B.empty False B.empty [] [] PipeStillOpen
+emptyBuffer = Buffer B.empty B.empty False emptyLine [] [] PipeStillOpen
+
+data PendingLine = PendingLine !ByteString !ByteString !Bool
+
+emptyLine :: PendingLine
+emptyLine = PendingLine B.empty B.empty False
+
+lineHeadBytes :: Int
+lineHeadBytes = lineBytes `div` 2
+
+lineGap :: ByteString
+lineGap = " [line middle omitted] "
 
 drain :: Maybe Redactor -> Bool -> Handle -> IORef Buffer -> IO ()
 drain projection keepAll handle buffer = do
@@ -211,24 +223,51 @@ append bytes buffer = buffer
     lastBytes = back buffer <> rest
     (pending, found) = collectLines (partialLine buffer) (interesting buffer) bytes
 
-collectLines :: ByteString -> [(SamplePriority, ByteString)] -> ByteString -> (ByteString, [(SamplePriority, ByteString)])
+collectLines :: PendingLine -> [(SamplePriority, ByteString)] -> ByteString -> (PendingLine, [(SamplePriority, ByteString)])
 collectLines partial seen bytes =
   let (part, remaining) = C.break (== '\n') bytes
-      line = partial <> B.take (lineBytes - B.length partial) part
+      line = extendLine part partial
   in case B.uncons remaining of
-       Nothing -> (B.copy line, seen)
-       Just (_, next) -> collectLines B.empty (remember line seen) next
+       Nothing -> (line, seen)
+       Just (_, next) -> collectLines emptyLine (remember line seen) next
+
+extendLine :: ByteString -> PendingLine -> PendingLine
+extendLine fragment (PendingLine beginning ending omitted) =
+  PendingLine (B.copy (beginning <> first)) (B.copy (B.takeEnd capacity lastBytes))
+    (omitted || B.length lastBytes > capacity)
+  where
+    capacity = lineBytes - lineHeadBytes
+    (first, rest) = B.splitAt (lineHeadBytes - B.length beginning) fragment
+    lastBytes = ending <> rest
+
+lineEvidence :: PendingLine -> (ByteString, Maybe SamplePriority)
+lineEvidence (PendingLine beginning ending omitted)
+  | not omitted = (whole, samplePriority (C.unpack whole))
+  | otherwise = (beginning <> lineGap <> lastBytes, max leadingCue endingCue)
+  where
+    whole = beginning <> ending
+    offset = B.length ending - (lineBytes - lineHeadBytes - B.length lineGap)
+    lastBytes = B.drop offset ending
+    wordByte char = isAlphaNum char || char == '_'
+    leadingCue = samplePriority (C.unpack (C.dropWhileEnd wordByte beginning))
+    safeEnd
+      | wordByte (C.index ending (offset - 1)) = C.dropWhile wordByte lastBytes
+      | otherwise = lastBytes
+    endingCue
+      | diagnosticCue (Nothing, C.unpack safeEnd) = Just DiagnosticSample
+      | otherwise = Nothing
 
 -- Protect stronger evidence from later progress. Samples stay newest first
 -- so eviction can prefer the oldest peer without changing saved order.
-remember :: ByteString -> [(SamplePriority, ByteString)] -> [(SamplePriority, ByteString)]
-remember line seen = case samplePriority (C.unpack line) of
+remember :: PendingLine -> [(SamplePriority, ByteString)] -> [(SamplePriority, ByteString)]
+remember pending seen = case rank of
   Just priority
     | any ((== line) . snd) seen -> seen
     | length seen < importantLines -> keep priority seen
     | priority >= weakest -> keep priority (reverse (evict (reverse seen)))
   _ -> seen
   where
+    (line, rank) = lineEvidence pending
     weakest = minimum (map fst seen)
     keep priority samples = let !bytes = B.copy line in (priority, bytes) : samples
     evict [] = []

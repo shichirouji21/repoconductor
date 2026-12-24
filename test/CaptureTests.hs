@@ -8,10 +8,12 @@ import Control.Exception (IOException, bracket, finally, try)
 import Control.Monad (forM_, unless, void, when)
 import qualified Data.ByteString as B
 import qualified Data.ByteString.Char8 as C
+import qualified Dashboard as Dashboard
 import Data.Either (isLeft)
 import Data.List (isInfixOf)
 import GHC.Clock (getMonotonicTime)
 import Publish.Git (complaint)
+import Publish.Text (Charset(Utf8))
 import Sandbox (Sandbox(..), eventually, productEnvironment, withSandbox)
 import System.Directory (doesFileExist)
 import System.Environment (getExecutablePath)
@@ -50,7 +52,7 @@ captureTests = testGroup "capture"
       withSandbox $ \sandbox -> do
         let outCause = "CONFLICT (content): merging alpha"
             errCause = "CONFLICT (modify/delete): merging beta"
-            outSamples = [outCause, "error: refusing to merge " <> B.replicate 650 120,
+            outSamples = [outCause, "error: refusing to merge " <> B.replicate 650 120 <> " ending detail",
               "\ESC[31msync: phase 1: Permission denied while checking caf\xc3\xa9\ESC[0m",
               "warning: local metadata is stale", "warning: check local state", "nothing to commit, working tree clean"]
             errSamples = ["warning: incoming state is old", "warning: outstanding check",
@@ -66,7 +68,7 @@ captureTests = testGroup "capture"
         output <- expectExit (ExitFailure 29) command
         let check name cause expected captured = do
               checkFlood (name <> "-start") (name <> "-tail") cause captured
-              streamImportant captured @?= map (B.take 512) expected
+              streamImportant captured @?= map sampledLine expected
               map B.length (streamPieces captured) @?= [4096, 8192]
         check "stdout" outCause outSamples (capturedOut output)
         check "stderr" errCause errSamples (capturedErr output)
@@ -76,6 +78,39 @@ captureTests = testGroup "capture"
               afterCause = snd (B.breakSubstring cause section)
           assertBool (C.unpack source) (not (B.null section) && endMarker `B.isInfixOf` afterCause)
         assertBool "the report discloses truncation" ("output truncated" `B.isInfixOf` report)
+  , testCase "long diagnostic samples preserve bounded ends and final unterminated reasons" $
+      withSandbox $ \sandbox -> do
+        let label = "worker: phase 6: "
+            heading = label <> B.replicate (255 - B.length label) 120 <> "\xc3"
+            operand = heading <> "\xa9" <> B.replicate 24000 120 <> ": "
+            cause = "No such file or directory"
+            long = operand <> cause
+            impostor = "permission" <> B.replicate 20000 120 <> " denied\n"
+            fit = "worker: phase 6: " <> B.replicate 700 120 <> ": " <> cause
+            prefix = "stdout before\n"
+        B.writeFile (sandboxRoot sandbox </> "long-operand") operand
+        B.writeFile (sandboxRoot sandbox </> "impostor") impostor
+        B.writeFile (sandboxRoot sandbox </> "fits") fit
+        command <- within "unterminated reason spanning writes" (runShell sandbox MachineStdout
+          "printf 'stdout before\\n'; cat long-operand; printf 'No such file'; sleep 0.02; printf ' or directory'; cat impostor >&2; exit 29")
+        outcome <- expectExit (ExitFailure 29) command
+        let output = capturedOut outcome
+            diagnostics = capturedErr outcome
+        completeStdout outcome @?= Just (prefix <> long)
+        streamEnd output @?= Complete
+        streamTruncated output @?= True
+        streamImportant diagnostics @?= []
+        streamImportant output @?= [sampledLine long]
+        map B.length (streamImportant output) @?= [512]
+        assertBool "retained the original leading partial UTF-8 byte" (heading `B.isPrefixOf` sampledLine long)
+        assertBool "retained the complete final reason in the bounded sample" (cause `B.isSuffixOf` sampledLine long)
+        let rendered = Dashboard.commandReport Utf8 "Manual" command
+        assertBool "the sampled byte is escaped on the screen" $ any ("\\xc3 [line middle omitted]" `isInfixOf`) (Dashboard.detail rendered)
+        fitResult <- within "a complete long line" (runShell sandbox Diagnostics "cat fits; exit 29")
+        let full = Dashboard.commandReport Utf8 "Manual" fitResult
+        Dashboard.detail full @?= ["Exited with status 29", "stdout | " ++ C.unpack fit]
+        length (Dashboard.explanations full) @?= 1
+        assertBool "no artificial row in a complete publication complaint" (not ("line middle omitted" `B.isInfixOf` complaint fitResult))
   , testCase "complete machine stdout exceeds the diagnostic budget" $
       withSandbox $ \sandbox -> do
         let bytes = 40000
@@ -157,6 +192,12 @@ expectExit :: ExitCode -> CommandResult -> IO Captured
 expectExit expected command = case command of
   LaunchFailed reason -> assertFailure reason
   Exited code output -> (code @?= expected) >> return output
+
+sampledLine :: B.ByteString -> B.ByteString
+sampledLine bytes
+  | B.length bytes <= 512 = bytes
+  | otherwise = B.take 256 bytes <> gap <> B.takeEnd (256 - B.length gap) bytes
+  where gap = " [line middle omitted] "
 
 checkFlood :: B.ByteString -> B.ByteString -> B.ByteString -> Stream -> Assertion
 checkFlood start tailMarker cause output = do
