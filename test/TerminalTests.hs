@@ -1443,6 +1443,100 @@ dashboardIntegrationTests = testGroup "settled dashboard"
           settled terminal ["statusy | Manual | err", "Exited with status 17"]
           manualByMenu terminal "git commit -m empty"
           settled terminal ["statusy | Manual | err", "stdout | nothing to commit"]
+  , testCase "failed status queries display genuine diagnostics without their raw machine records" $
+      forM_ [False, True] $ \debug -> withSandbox $ \sandbox -> do
+        repo <- newRepo sandbox "queried"
+        let path = repoPath repo
+            root = sandboxRoot sandbox
+            flag = root </> "fault-command"
+            channelFlag = root </> "diagnostic-source"
+            tag = "raw-tag-proof"
+            releaseHeld = do
+              writeFile (root </> "release-status") ""
+              started <- doesFileExist (root </> "status-holder-started")
+              when started (void (eventually "status holder to retire" (appeared (root </> "status-holder-done"))))
+        installGitWrapper sandbox
+          [ "if [ \"$1\" = -C ] && [ -f \"$root/fault-command\" ] && [ \"$3\" = \"$(cat \"$root/fault-command\")\" ]; then"
+          , "  \"$root/bin/git-recorder\" \"$@\" || exit \"$?\""
+          , "  case $(cat \"$root/diagnostic-source\") in"
+          , "    stdout) echo 'fatal: status stdout witness' ;;"
+          , "    stderr) echo 'fatal: status stderr witness' >&2 ;;"
+          , "    both) echo 'fatal: status stdout witness'; echo 'warning: status stderr witness' >&2 ;;"
+          , "    eof) printf 'fatal: status stdout witness' ;;"
+          , "    hold) echo 'fatal: status stdout witness'; ("
+            ++ " : > \"$root/status-holder-started\"; n=0; while [ ! -f \"$root/release-status\" ]"
+            ++ " && [ \"$n\" -lt 240 ]; do n=$((n+1)); sleep 0.02; done; : > \"$root/status-holder-done\""
+            ++ " ) 2>/dev/null & ;; esac"
+          , "  exit 89; fi" ]
+        withProductWindow 40 120 sandbox ["--debug" | debug] $ \terminal -> do
+          menu terminal
+          checkRow terminal "queried" "main"
+          _ <- fixtureGit sandbox path ["tag", "-am", "exact tag witness", tag]
+          _ <- fixtureGit sandbox path ["switch", "--detach"]
+          write path "a" "modified while status is unavailable\n"
+          forM_ ["status", "tag", "describe" :: String] $ \query ->
+            forM_ ["stdout", "stderr", "both", "eof", "hold" :: String] $ \source -> do
+              let heading = if query == "status" then "queried | Status | err" else "queried | Status exact tag | err"
+                  reasons = ["stdout | fatal: status stdout witness" | source /= "stderr"]
+                         ++ ["status stderr witness" | source == "stderr" || source == "both"]
+                         ++ ["stdout | capture incomplete: pipe still open after exit" | source == "hold"]
+              when (source == "hold") $ forM_ ["release-status", "status-holder-started", "status-holder-done"] $ \name -> do
+                let marker = root </> name
+                exists <- doesFileExist marker
+                when exists (removeFile marker)
+              writeFile flag query
+              writeFile channelFlag source
+              forgetCalls sandbox
+              let verify = do
+                    send terminal "u" >> menu terminal
+                    settled terminal (heading : reasons)
+                    when (source == "hold") $ do
+                      doesFileExist (root </> "status-holder-started") >>= (@?= True)
+                      doesFileExist (root </> "status-holder-done") >>= (@?= False)
+                    checkRow terminal "queried" "main"
+                    checkRow terminal "queried" "ok"
+                    readDetails terminal (heading : "Exited with status 89" : reasons)
+                    raw <- transcript terminal
+                    assertBool "machine output reached the terminal" $ not (any (`B.isInfixOf` raw) ["# branch.oid", "# branch.head", C.pack tag])
+                    calls <- recordedCalls sandbox
+                    length [() | Call _ ("-C" : dir : op : _) <- calls, dir == C.pack path, op == C.pack query] @?= 1
+                    send terminal "d" >> menu terminal
+              if source == "hold"
+                then (verify `onException` void (try releaseHeld :: IO (Either SomeException ()))) >> releaseHeld
+                else verify
+          removeFile flag
+          send terminal "u" >> menu terminal
+          checkRow terminal "queried" (C.pack tag)
+          checkRow terminal "queried" "1"
+          recovered <- screen terminal
+          assertBool (C.unpack recovered) (not ("queried | Status" `B.isInfixOf` recovered))
+  , testCase "failed machine environment inventory shows its diagnostic without raw variable names" $
+      withSandbox $ \sandbox -> do
+        repo <- newRepo sandbox "queried"
+        let path = repoPath repo
+            flag = sandboxRoot sandbox </> "failure-inventory"
+        write path "a" "modified\n"
+        installGitWrapper sandbox
+          [ "if [ \"$1 $2\" = 'rev-parse --local-env-vars' ] && [ -f \"$root/failure-inventory\" ]; then"
+          , "  \"$root/bin/git-recorder\" \"$@\" || exit \"$?\""
+          , "  printf 'fatal: synthetic environment inventory failure'; exit 89; fi" ]
+        before <- snapshot sandbox path
+        withProductWindow 40 120 sandbox [] $ \terminal -> do
+          menu terminal
+          writeFile flag ""
+          forgetCalls sandbox
+          promptBy terminal [("a", "(C)ommit"), ("c", "Message:")]
+          send terminal "inventory failed\r" >> menu terminal
+          settled terminal ["Git cannot be used. Nothing was changed.", "fatal: synthetic environment inventory failure"]
+          raw <- transcript terminal
+          assertBool "raw Git environment names reached the terminal" (not ("GIT_INDEX_FILE" `B.isInfixOf` raw))
+          snapshot sandbox path >>= assertUnchanged "index, worktree and refs" before
+          calls <- recordedCalls sandbox
+          length [() | Call _ ["rev-parse", "--local-env-vars"] <- calls] @?= 1
+          publishWrites calls @?= []
+          removeFile flag
+          _ <- ask terminal "clean preview"
+          send terminal "x" >> menu terminal
   , testCase "complete large porcelain and exact detached tag selection with query failure and recovery" $
       withSandbox $ \sandbox -> do
         repo <- newRepo sandbox "detached"
@@ -2405,8 +2499,51 @@ publishTransportTests = testGroup "publication transport"
           readDetails terminal ["Index inspection (git diff-index): stdout | cat: ./missing-for-index: No such file or directory",
             "stderr | index-inspection-witness ***", "they may still be staged: new"]
           assertQueryCanariesHidden terminal
+  , testCase "uncertain commit recovery distinguishes valid and malformed raw index evidence" $
+      forM_ [False, True] $ \malformed -> withSandbox $ \sandbox -> do
+        repo <- newRepo sandbox "queried"
+        let path = repoPath repo
+            root = sandboxRoot sandbox
+            address = "file://owner:BEGIN-QUERY-%43REDENTIAL-END@localhost" ++ repoRemote repo
+        _ <- fixtureGit sandbox path ["config", "remote.origin.pushurl", address]
+        original <- fixtureGit sandbox path ["rev-parse", "HEAD"]
+        write path "a" "committed before preview\n"
+        commitAll sandbox path "checkpoint before confirmed action"
+        write path "a" "changed again\n"
+        write path "added" "staged by confirmed input\n"
+        writeHook (path </> ".git") "pre-commit"
+          ["git update-ref refs/heads/main " ++ C.unpack original, "echo precommit-moved-head >&2; exit 1"]
+        installGitWrapper sandbox
+          [ "if [ \"$1 $2\" = 'diff-index --cached' ]; then"
+          , "  \"$root/bin/git-recorder\" \"$@\" > \"$root/real-inspection\" || exit \"$?\""
+          , if malformed then "  printf ':no no bad bad M\\0BEGIN-QUERY-CREDENTIAL-END\\0'; exit 0; fi"
+              else "  cat \"$root/real-inspection\"; exit 0; fi" ]
+        remoteBefore <- fixtureGit sandbox (repoRemote repo) ["show-ref"]
+        withProductWindow 40 120 sandbox [] $ \terminal -> do
+          menu terminal
+          _ <- ask terminal "checked before uncertain commit"
+          _ <- send terminal "u" >> question terminal
+          forgetCalls sandbox
+          _ <- confirmed terminal
+          settled terminal ["queried | Commit & Push | err", "nothing was pushed", "they may still be staged: added"]
+          actual <- B.readFile (root </> "real-inspection")
+          assertBool "the real query found the added path" ("added" `elem` B.split 0 actual)
+          fixtureGit sandbox path ["rev-parse", "HEAD"] >>= (@?= original)
+          fixtureGit sandbox path ["diff", "--cached", "--name-only"] >>= (@?= "a\nadded")
+          fixtureGit sandbox (repoRemote repo) ["show-ref"] >>= (@?= remoteBefore)
+          calls <- recordedCalls sandbox
+          length [() | Call from ("diff-index" : "--cached" : _) <- calls, from == path] @?= 1
+          sort (publishWrites calls) @?= sort [["update-index", "--add", "-z", "--stdin"], ["commit", "-a", "-m", "checked before uncertain commit"]]
+          records <- B.intercalate "\n" <$> linesOfDetails terminal
+          let protocolReason = "Index inspection (git diff-index): Git diff-index returned invalid index data"
+          assertBool (C.unpack records) ("precommit-moved-head" `B.isInfixOf` records
+            && "they may still be staged: added" `B.isInfixOf` records
+            && (protocolReason `B.isInfixOf` records) == malformed)
+          assertQueryCanariesHidden terminal
+          raw <- transcript terminal
+          assertBool "the malformed record header reached the terminal" (not (":no no bad bad M" `B.isInfixOf` raw))
   , testCase "failed push retains safe distance diagnostics from either stream without retrying" $
-      forM_ ["stdout", "stderr", "both", "long", "tool", "system", "raw", "mixed", "incomplete", "malformed" :: String] $ \source -> withSandbox $ \sandbox -> do
+      forM_ ["stdout", "stderr", "both", "long", "tool", "system", "raw", "mixed", "incomplete", "overflow", "malformed" :: String] $ \source -> withSandbox $ \sandbox -> do
         repo <- newRepo sandbox "distanced"
         let path = repoPath repo
             diagnosis = "echo 'fatal: DISTANCE-WITNESS BEGIN-QUERY-CREDENTIAL-END'"
@@ -2429,6 +2566,7 @@ publishTransportTests = testGroup "publication transport"
               "incomplete" -> ("echo 'fatal: incomplete-stdout-witness followed by enough text to reach the output projection'; ("
                 ++ holder ++ ") 2>/dev/null & echo $! > \"$root/holder.pid\"; exit 42",
                 ["stdout | Unclassified stdout was withheld", "capture incomplete: pipe still open after exit"])
+              "overflow" -> ("echo '99999999999999999999999999'; exit 0", ["Git rev-list returned an invalid ahead count"])
               _ -> ("echo 'invalid-count BEGIN-QUERY-CREDENTIAL-END'; exit 0", ["Git rev-list returned an invalid ahead count"])
         _ <- fixtureGit sandbox path ["config", "remote.origin.pushurl",
           "file://owner:BEGIN-QUERY-%43REDENTIAL-END@localhost" ++ repoRemote repo]
@@ -2459,7 +2597,7 @@ publishTransportTests = testGroup "publication transport"
           raw <- transcript terminal
           assertBool "machine-only readback contents reached the terminal" $
             not (any (`B.isInfixOf` raw) ["unclassified-machine-value", "invalid-count", "machine-path",
-              "false-record-witness", "incomplete-stdout-witness", "said nothing"])
+              "false-record-witness", "incomplete-stdout-witness", "99999999999999999999999999", "said nothing"])
   , testCase "confirmed HEAD queries mask raw and encoded secrets before both stream cuts" $
       forM_ [False, True] $ \debug -> forM_ ["stdout", "stderr" :: String] $ \source -> withSandbox $ \sandbox -> do
         repo <- newRepo sandbox "queried"
@@ -2875,8 +3013,8 @@ publishTransportTests = testGroup "publication transport"
   ]
   where
     queryCutMessage prefixLength encoded decoded =
-      let headMarker = "query opening witness\n"
-          tailMarker = "query ending witness\n"
+      let headMarker = "warning: query opening witness\n"
+          tailMarker = "warning: query ending witness\n"
           safeBytes size = B.take size (B.concat (replicate (size `div` 12 + 1) " safe bytes\n"))
       in headMarker <> safeBytes (4083 - prefixLength - B.length headMarker) <> " " <> encoded
           <> "\n" <> safeBytes 18000 <> "\nfatal: query middle witness " <> encoded <> " " <> decoded

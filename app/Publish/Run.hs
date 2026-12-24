@@ -8,7 +8,7 @@ import qualified Data.ByteString as B
 import qualified Data.ByteString.Char8 as C
 import Data.Char (toLower)
 import qualified Data.Set as Set
-import Capture (CommandResult(..), Captured(..), InputStatus(..), ReadbackFormat(..))
+import Capture (CommandResult(..), Captured(..), InputStatus(..), MachineFormat(..))
 import System.Exit (ExitCode(..))
 import Publish.Decide
 import Publish.Git
@@ -98,7 +98,7 @@ push mutate how directory plan new = do
   made <- traverse (inspect how directory (planHead plan)) new
   addresses <- readAddresses how directory (planRemote plan)
   submodules <- submodulePolicy how directory
-  headTarget <- askingIfAny how directory ["symbolic-ref", "--quiet", "HEAD"]
+  headTarget <- askingIfAnyAs RefLines how directory ["symbolic-ref", "--quiet", "HEAD"]
   points <- commitAt how directory (planBranch plan)
   let now = BeforePush
         { checkedOut = (\ref -> if B.null ref then Nothing else Just (line ref)) <$> headTarget
@@ -116,11 +116,19 @@ push mutate how directory plan new = do
   where
     ahead = do
       response <- readback CountReadback how directory ["rev-list", "--count", planUpstream plan <> ".." <> planBranch plan]
-      return $ response >>= \text -> case C.readInt (C.strip text) of
-        Just (count, rest) | B.null rest, count >= 0 -> Right count
+      return $ response >>= \text -> case parseCount (C.strip text) of
+        Just count -> Right count
         _ -> Left "Git rev-list returned an invalid ahead count"
 
-readback :: ReadbackFormat -> Git -> FilePath -> [ByteString] -> IO (Either Trouble ByteString)
+parseCount :: ByteString -> Maybe Int
+parseCount digits
+  | B.length digits <= length (show (maxBound :: Int))
+  , C.all (\char -> char >= '0' && char <= '9') digits
+  , Just (number, rest) <- C.readInteger digits
+  , B.null rest, number <= toInteger (maxBound :: Int) = Just (fromInteger number)
+  | otherwise = Nothing
+
+readback :: MachineFormat -> Git -> FilePath -> [ByteString] -> IO (Either Trouble ByteString)
 readback format how directory arguments = do
   result <- git how directory arguments
   return $ case machineResponse result of
@@ -130,9 +138,9 @@ readback format how directory arguments = do
 -- | The commit as it really is, compared with the HEAD it was meant to follow.
 inspect :: Git -> FilePath -> CommitId -> CommitId -> IO NewCommit
 inspect how directory before new = do
-  parents <- asking how directory ["rev-list", "--parents", "--max-count=1", new]
+  parents <- askingAs ObjectLines how directory ["rev-list", "--parents", "--max-count=1", new]
   -- A submodule's own settings can hide its changes here, so none may be ignored.
-  paths <- asking how directory
+  paths <- askingAs PathReadback how directory
     ["diff-tree", "-r", "--raw", "-z", "--no-abbrev", "--no-renames", "--ignore-submodules=none", before, new]
   return NewCommit
     { commitParents = drop 1 . C.words <$> parents
@@ -154,7 +162,7 @@ submodulePolicy how directory = do
 
 commitAt :: Git -> FilePath -> Ref -> IO (Either Trouble CommitId)
 commitAt how directory name =
-  fmap line <$> asking how directory ["rev-parse", "--verify", "--quiet", name <> "^{commit}"]
+  fmap line <$> askingAs ObjectLines how directory ["rev-parse", "--verify", "--quiet", name <> "^{commit}"]
 
 nulTerminated :: [ByteString] -> ByteString
 nulTerminated = B.concat . map (<> "\0")

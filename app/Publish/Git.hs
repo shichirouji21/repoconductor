@@ -3,7 +3,7 @@
 -- | The Git calls of Commit & Push.
 module Publish.Git
   ( Git, openGit, openGitIn, forPlan, succeeded, complaint, readbackComplaint, git, gitAction, machineResponse
-  , asking, askingIfAny, askingConfig, line, asBytes
+  , asking, askingAs, askingIfAnyAs, askingConfig, line, asBytes
   , observe, readAddresses
   ) where
 
@@ -42,19 +42,25 @@ succeeded _                     = False
 -- | Query-specific exit codes speak only when the feed and machine reply
 -- settled. A bounded diagnostic summary is never used as a machine answer.
 machineResponse :: CommandResult -> Either Trouble (ExitCode, ByteString)
-machineResponse result = case result of
+machineResponse = machineResponseAs OpaqueFacts
+
+machineResponseAs :: MachineFormat -> CommandResult -> Either Trouble (ExitCode, ByteString)
+machineResponseAs format result = case result of
   Exited code captured
     | Fed <- inputStatus captured
     , Just bytes <- completeStdout captured
     , Complete <- streamEnd (capturedErr captured) -> Right (code, bytes)
-  _ -> Left (complaint result)
+  _ -> Left (machineComplaint format result)
 
 -- | Masked, bounded text for the operator. Keep both streams when both spoke.
 complaint :: CommandResult -> Trouble
 complaint = describeFailure False
 
-readbackComplaint :: ReadbackFormat -> CommandResult -> Trouble
-readbackComplaint format = describeFailure True . failedReadbackDiagnostics format
+machineComplaint :: MachineFormat -> CommandResult -> Trouble
+machineComplaint format = complaint . machineFailureDiagnostics format
+
+readbackComplaint :: MachineFormat -> CommandResult -> Trouble
+readbackComplaint format = describeFailure True . machineFailureDiagnostics format
 
 describeFailure :: Bool -> CommandResult -> Trouble
 describeFailure _ (LaunchFailed reason) = pathBytes reason
@@ -92,7 +98,7 @@ openGit = getEnvironment >>= openGitIn "git"
 
 openGitIn :: FilePath -> [(String, String)] -> IO (Either Trouble Git)
 openGitIn program inherited = do
-  result <- asking (Git program inherited []) "." ["rev-parse", "--local-env-vars"]
+  result <- askingAs RefLines (Git program inherited []) "." ["rev-parse", "--local-env-vars"]
   case result of
     Left trouble -> return (Left trouble)
     Right text -> do
@@ -180,7 +186,7 @@ observeHere :: Git -> FilePath -> IO Facts
 observeHere how directory = do
   operations <- readOperations how directory
   branch <- git how directory ["symbolic-ref", "--quiet", "HEAD"]
-  status <- (>>= parseStatus) <$> ask
+  status <- (>>= parseStatus) <$> askingAs PathReadback how directory
     [ "--no-optional-locks", "status", "--porcelain=v2", "-z", "--branch", "--ahead-behind", "--no-renames"
     , "--untracked-files=all", "--ignore-submodules=dirty" ]
   let headState = readHead branch =<< status
@@ -201,18 +207,17 @@ observeHere how directory = do
         , factSkippedSubmodules = snd <$> changes
         , factUntracked = Right (untrackedParts current) }
     _ -> return base
-  where ask = asking how directory
 
 readHead :: CommandResult -> Status -> Either Trouble Head
 readHead branch status = do
-  (code, ref) <- machineResponse branch
+  (code, ref) <- machineResponseAs RefLines branch
   case code of
     ExitFailure 1 -> Right Detached
     ExitSuccess
       | statusCommit status == "(initial)" -> Right (Unborn (line ref))
       | B.null (statusCommit status)       -> Left "git status: no commit"
       | otherwise                          -> Right (OnBranch (line ref) (statusCommit status))
-    _ -> Left (complaint branch)
+    _ -> Left (machineComplaint RefLines branch)
 
 -- | Operations are looked for where Git keeps them for this very working tree. Some of the markers are references,
 -- which a repository may store elsewhere than in files, so Git is asked for those as well.
@@ -239,11 +244,11 @@ readOperations how directory = do
     resolves (marker, operation) = do
       result <- git how directory ["rev-parse", "--verify", "--quiet", "--symbolic-full-name", marker]
       return $ do
-        (code, text) <- machineResponse result
+        (code, text) <- machineResponseAs RefLines result
         case code of
           ExitSuccess   -> Right [InProgress operation marker | line text == marker]
           ExitFailure 1 -> Right []
-          _             -> Left (complaint result)
+          _             -> Left (machineComplaint RefLines result)
 
     present ((marker, operation), path) = do
       there <- exists path
@@ -268,7 +273,7 @@ readOperations how directory = do
 
 readUpstream :: Git -> FilePath -> Ref -> CommitId -> IO (Either Trouble Upstream, Either Trouble Route)
 readUpstream how directory branch commit = do
-  answer <- asking how directory
+  answer <- askingAs RefLines how directory
     [ "for-each-ref"
     , "--format=%(refname)%00%(objectname)%00%(upstream)%00%(upstream:remotename)%00%(upstream:remoteref)%00%(push)%00%(push:remotename)"
     , branch ]
@@ -283,11 +288,11 @@ readUpstream how directory branch commit = do
         | otherwise -> do
             theirs <- git how directory ["rev-parse", "--verify", "--quiet", tracking <> "^{commit}"]
             let upstream = do
-                  (code, verifiedRef) <- machineResponse theirs
+                  (code, verifiedRef) <- machineResponseAs ObjectLines theirs
                   case code of
                     ExitSuccess   -> Right (RemoteUpstream tracking (line verifiedRef) remote target)
                     ExitFailure 1 -> Right (GoneUpstream tracking)
-                    _             -> Left (complaint theirs)
+                    _             -> Left (machineComplaint ObjectLines theirs)
             mirror <- askingConfig how directory ["--type=bool", "--get", "remote." <> remote <> ".mirror"]
             return (upstream, Route push pushRemote . (== "true") . line <$> mirror)
       _ -> both "git for-each-ref: unexpected answer for the branch"
@@ -307,7 +312,7 @@ readAddresses how directory remote = do
 
 readChanges :: Git -> FilePath -> Status -> IO (Either Trouble ([Change], [LeftOut]))
 readChanges how directory status = do
-  answer <- (>>= parseChanges) <$> asking how directory
+  answer <- (>>= parseChanges) <$> askingAs PathReadback how directory
     [ "-c", "diff.autoRefreshIndex=false", "diff", "--raw", "--numstat", "-z", "--no-abbrev", "--no-renames"
     , "--no-ext-diff", "--no-textconv", "--no-color", "--ignore-submodules=dirty", "HEAD", "--" ]
   case answer of
@@ -322,11 +327,11 @@ readChanges how directory status = do
       result <- runGit how directory ["hash-object", "--stdin-paths"]
         (C.unlines (map (quotedPath . fst) open)) MachineStdout
       return $ do
-        (code, text) <- machineResponse result
+        (code, text) <- machineResponseAs ObjectLines result
         let objects = C.lines text
         if code == ExitSuccess && length objects == length open
           then Right (Set.fromList [path | ((path, old), new) <- zip open objects, old == new])
-          else Left (complaint result)
+          else Left (machineComplaint ObjectLines result)
 
 -- | The changed submodules whose new commits @git commit -a@ passes over: those with @ignore = all@ in
 -- @.gitmodules@, and all of them with @diff.ignoreSubmodules = all@. The same setting for a submodule in the
@@ -353,28 +358,31 @@ ignoredSubmodules how directory status
       in Map.elems (Map.intersection (values ".path") ignoring)
 
 asking :: Git -> FilePath -> [ByteString] -> IO (Either Trouble ByteString)
-asking how directory arguments = do
+asking = askingAs OpaqueFacts
+
+askingAs :: MachineFormat -> Git -> FilePath -> [ByteString] -> IO (Either Trouble ByteString)
+askingAs format how directory arguments = do
   result <- git how directory arguments
   return $ do
-    (code, text) <- machineResponse result
-    if code == ExitSuccess then Right text else Left (complaint result)
+    (code, text) <- machineResponseAs format result
+    if code == ExitSuccess then Right text else Left (machineComplaint format result)
 
 -- | For questions that Git answers with status 1 and silence when there is nothing to say.
-askingIfAny :: Git -> FilePath -> [ByteString] -> IO (Either Trouble ByteString)
-askingIfAny how directory arguments = do
+askingIfAnyAs :: MachineFormat -> Git -> FilePath -> [ByteString] -> IO (Either Trouble ByteString)
+askingIfAnyAs format how directory arguments = do
   result <- git how directory arguments
   return $ do
-    (code, text) <- machineResponse result
+    (code, text) <- machineResponseAs format result
     case code of
       ExitSuccess   -> Right text
       ExitFailure 1 -> Right ""
-      _             -> Left (complaint result)
+      _             -> Left (machineComplaint format result)
 
 -- | What the configuration says, as the commit and the push will see it. @git config@ alone obeys @GIT_CONFIG@ and
 -- would answer from the file it names, so that variable is kept from it.
 askingConfig :: Git -> FilePath -> [ByteString] -> IO (Either Trouble ByteString)
 askingConfig (Git program variables addresses) directory =
-  askingIfAny (Git program [variable | variable@(name, _) <- variables, name /= "GIT_CONFIG"] addresses) directory . ("config" :)
+  askingIfAnyAs OpaqueFacts (Git program [variable | variable@(name, _) <- variables, name /= "GIT_CONFIG"] addresses) directory . ("config" :)
 
 -- | The first line of an answer that is one line.
 line :: ByteString -> ByteString

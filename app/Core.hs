@@ -228,7 +228,7 @@ tableLayout charset width allRepos visible = (widths, captions, map fst (filter 
 -- | Required data always comes from a successfully read machine stream.
 readRepoStatus :: Charset -> FilePath -> IO (Either Report (RepoStatus -> RepoStatus))
 readRepoStatus charset directory = do
-  porcelain <- query "Status" ["status", "--porcelain=v2", "--branch", "--ahead-behind"]
+  porcelain <- query PorcelainLines "Status" ["status", "--porcelain=v2", "--branch", "--ahead-behind"]
   case porcelain >>= parseStatus of
     Left report -> return (Left report)
     Right (branch, oid, behind, ahead, modified) -> do
@@ -241,29 +241,28 @@ readRepoStatus charset directory = do
         , statusPushes = ahead
         , statusModified = modified }) displayed
   where
-    query label args = do
+    query format label args = do
       result <- capture (Feed "") MachineStdout (proc "git" ("-C" : directory : args))
-      let report = commandReport charset label result
+      let report = commandReport charset label (machineFailureDiagnostics format result)
       return $ case result of
         Exited ExitSuccess output
           | resultState report == SucceededWithWarning ->
               let reason = "Status data unavailable (capture incomplete)"
-                  diagnostic = commandReport charset label (withoutMachineStdout result)
-                  stderrContext = filter ((== StderrCause) . causeSource) (explanations diagnostic)
-              in Left diagnostic { resultState = Failed, summary = reason : summary diagnostic, detail = reason : detail diagnostic
-                                 , explanations = operationCause "Unavailable (capture incomplete)" : stderrContext }
+                  context = filter ((/= OperationCause) . causeSource) (explanations report)
+              in Left report { resultState = Failed, summary = reason : summary report, detail = reason : detail report
+                             , explanations = operationCause "Unavailable (capture incomplete)" : context }
           | Just bytes <- completeStdout output -> Right bytes
           | otherwise -> Left (invalid label "Git returned no complete status data")
         _ -> Left report
     readExactTag oid = do
       let label = "Status exact tag"
           object = C.unpack oid
-      tags <- query label ["tag", "--points-at", object]
+      tags <- query RefLines label ["tag", "--points-at", object]
       case tags of
         Left problem -> return (Left problem)
         Right names | B.null names -> return (Right "HEAD")
         Right _ -> do
-          selected <- query label ["describe", "--tags", "--exact-match", object]
+          selected <- query RefLines label ["describe", "--tags", "--exact-match", object]
           return $ selected >>= \text -> case C.lines text of
             [name] | not (B.null name) -> Right name
             _ -> Left (invalid label "Git did not name the exact tag")

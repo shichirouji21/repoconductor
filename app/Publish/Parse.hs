@@ -87,20 +87,24 @@ data LineCount = Lines | BinaryContent
 -- | @git diff --raw --numstat -z --no-renames@: first the raw records, then the line counts.
 parseChanges :: ByteString -> Either Trouble ([TreeChange], Map Path LineCount)
 parseChanges output = do
-  (raw, rest) <- rawRecords (nulTerminated output)
+  records <- terminatedChanges "git diff: incomplete records" output
+  (raw, rest) <- rawRecords records
   counts <- mapM count rest
   return (raw, Map.fromList counts)
   where
     count record = case C.split '\t' record of
-      ("-" : "-" : _ : _) -> Right (afterTabs record, BinaryContent)
-      (_ : _ : _ : _)     -> Right (afterTabs record, Lines)
-      _                   -> Left "git diff: unexpected record"
+      ("-" : "-" : _ : _) | not (B.null path) -> Right (path, BinaryContent)
+      (added : removed : _ : _)
+        | decimal added, decimal removed, not (B.null path) -> Right (path, Lines)
+      _ -> Left "git diff: unexpected record"
+      where path = afterTabs record
     afterTabs = B.drop 1 . C.dropWhile (/= '\t') . B.drop 1 . C.dropWhile (/= '\t')
 
 -- | @git diff-tree -r --raw -z --no-renames@
 parseRawChanges :: ByteString -> Either Trouble [TreeChange]
 parseRawChanges output = do
-  (raw, rest) <- rawRecords (nulTerminated output)
+  records <- terminatedChanges "git diff-tree: incomplete records" output
+  (raw, rest) <- rawRecords records
   case rest of
     []         -> Right raw
     _ : _      -> Left "git diff-tree: unexpected record"
@@ -108,11 +112,41 @@ parseRawChanges output = do
 rawRecords :: [ByteString] -> Either Trouble ([TreeChange], [ByteString])
 rawRecords (record : path : rest)
   | Just (':', fields) <- C.uncons record = case C.words fields of
-      [old, new, oldId, _, _] -> do
-        (more, others) <- rawRecords rest
-        return (TreeChange old new oldId path : more, others)
+      [old, new, oldId, newId, status]
+        | validMode old, validMode new, validObject oldId, validObject newId
+        , B.length oldId == B.length newId, validChangeStatus old new status, not (B.null path) -> do
+            (more, others) <- rawRecords rest
+            return (TreeChange old new oldId path : more, others)
       _ -> Left "git diff: unexpected record"
 rawRecords records = Right ([], records)
+
+terminatedChanges :: Trouble -> ByteString -> Either Trouble [ByteString]
+terminatedChanges problem output
+  | B.null output || B.last output == 0 = Right (nulTerminated output)
+  | otherwise = Left problem
+
+validMode :: ByteString -> Bool
+validMode mode = mode `elem` ["000000", "040000", "100644", "100755", "120000", "160000"]
+
+validObject :: ByteString -> Bool
+validObject object = B.length object `elem` [40, 64] && C.all isHexDigit object
+
+decimal :: ByteString -> Bool
+decimal bytes = not (B.null bytes) && C.all (\char -> char >= '0' && char <= '9') bytes
+
+validChangeStatus :: ByteString -> ByteString -> ByteString -> Bool
+validChangeStatus old new status = case C.uncons status of
+  Just ('A', "") -> old == "000000" && new /= "000000"
+  Just ('D', "") -> old /= "000000" && new == "000000"
+  Just ('M', score) -> hasBoth && (B.null score || validScore score)
+  Just ('T', "") -> hasBoth
+  Just ('U', "") -> True
+  _ -> False
+  where
+    hasBoth = old /= "000000" && new /= "000000"
+    validScore score = B.length score <= 3 && decimal score && case C.readInt score of
+      Just (number, "") -> number <= 100
+      _ -> False
 
 -- | With --stage and -z, each record has mode, object, stage and a tab
 -- before the exact pathname. The pathname itself may contain tabs or LF.
@@ -127,8 +161,7 @@ parseStagedPaths output
       (header, tabAndName)
         | B.length tabAndName > 1
         , [mode, object, stage] <- C.split ' ' header
-        , B.length mode == 6, C.all (\char -> char >= '0' && char <= '7') mode
-        , B.length object `elem` [40, 64], C.all isHexDigit object
+        , validMode mode, mode /= "000000", validObject object
         , stage `elem` ["0", "1", "2", "3"] -> Right (B.drop 1 tabAndName)
       _ -> invalid
 

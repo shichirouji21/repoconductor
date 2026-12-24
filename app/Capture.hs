@@ -4,8 +4,8 @@
 -- | The direct child determines the exit status. Its pipes may belong to other processes by then.
 module Capture
   ( Input(..), InputStatus(..), StdoutMode(..), CommandResult(..), Captured(..), Stream(..), StreamEnd(..)
-  , LineSample(..), ReadbackFormat(..), streamImportant, streamDisplayPieces, streamExtraSamples, streamKnownLines
-  , capture, captureMasked, withoutMachineStdout, failedReadbackDiagnostics, retainedBytes, drainGrace
+  , LineSample(..), MachineFormat(..), streamImportant, streamDisplayPieces, streamExtraSamples, streamKnownLines
+  , capture, captureMasked, machineFailureDiagnostics, retainedBytes, drainGrace
   ) where
 
 import Control.Concurrent (threadDelay)
@@ -67,7 +67,7 @@ data LineSample = LineSample
   , sampleEvidence :: !(Maybe SamplePriority)
   } deriving (Eq, Show)
 
-data ReadbackFormat = PathReadback | CountReadback
+data MachineFormat = PathReadback | CountReadback | PorcelainLines | RefLines | ObjectLines | OpaqueFacts
   deriving (Eq)
 
 streamImportant :: Stream -> [ByteString]
@@ -76,27 +76,17 @@ streamImportant = map sampleText . streamSamples
 data StreamEnd = Complete | PipeStillOpen | ReadFailed String
   deriving (Eq, Show)
 
--- | Prepare an unavailable machine reply for display without showing its
--- records. Keep capture state and the independent stderr diagnostics.
-withoutMachineStdout :: CommandResult -> CommandResult
-withoutMachineStdout result = case result of
+-- | Prepare an unusable machine reply for display. Only genuinely retained
+-- diagnostic lines may contribute stdout; the original machine data, capture
+-- state and the independent stderr evidence are separate concerns.
+machineFailureDiagnostics :: MachineFormat -> CommandResult -> CommandResult
+machineFailureDiagnostics format result = case result of
   Exited code output ->
-    let stdoutProjection = capturedOut output
-    in Exited code output { capturedOut = stdoutProjection { streamPieces = [], streamSamples = [] }
-                          , completeStdout = Nothing }
-  _ -> result
-
--- | Nonzero Git readbacks can report human errors on stdout. Check the
--- original reply for record boundaries, but display only recognizable
--- diagnostics from complete masked lines or authentic bounded samples.
-failedReadbackDiagnostics :: ReadbackFormat -> CommandResult -> CommandResult
-failedReadbackDiagnostics format result = case result of
-  Exited code@(ExitFailure _) output ->
     let stdoutProjection = capturedOut output
         stderrProjection = capturedErr output
         raw = completeStdout output
         candidates
-          | Just bytes <- raw, not (containsRecords format bytes) =
+          | readableReply format code raw stdoutProjection =
               stdoutDiagnostics format stdoutProjection
           | otherwise = []
         emitted = maybe (any (not . B.null) (streamPieces stdoutProjection)) (not . B.null) raw
@@ -107,33 +97,46 @@ failedReadbackDiagnostics format result = case result of
     in Exited code output { capturedOut = stdoutProjection { streamPieces = [C.intercalate "\n" shown | not (null shown)]
                                                            , streamSamples = [] }
                           , completeStdout = Nothing }
-  _ -> withoutMachineStdout result
+  _ -> result
 
-containsRecords :: ReadbackFormat -> ByteString -> Bool
-containsRecords format bytes = B.elem 0 bytes || ":" `B.isPrefixOf` bytes || "\n:" `B.isInfixOf` bytes
-  || (format == PathReadback && any stagedHeader (C.lines bytes))
-  where
-    stagedHeader line =
-      let (mode, rest) = B.splitAt 6 line
-      in B.length mode == 6 && " " `B.isPrefixOf` rest && C.all (\char -> char >= '0' && char <= '7') mode
+readableReply :: MachineFormat -> ExitCode -> Maybe ByteString -> Stream -> Bool
+readableReply OpaqueFacts _ _ _ = False
+readableReply PathReadback ExitSuccess _ _ = False
+readableReply CountReadback ExitSuccess _ _ = False
+readableReply format _ (Just bytes) _ = not (containsRecords bytes)
+  where containsRecords text = case format of
+          PathReadback -> B.elem 0 text || rawDiff text || any stagedHeader (C.lines text)
+          CountReadback -> B.elem 0 text || rawDiff text
+          _ -> B.elem 0 text
+        rawDiff text = ":" `B.isPrefixOf` text || "\n:" `B.isInfixOf` text
+        stagedHeader line =
+          let (mode, rest) = B.splitAt 6 line
+          in B.length mode == 6 && " " `B.isPrefixOf` rest && C.all (\char -> char >= '0' && char <= '7') mode
+readableReply format _ Nothing projection
+  | format `elem` [ObjectLines, PorcelainLines, RefLines] = not (any (B.elem 0) (streamPieces projection))
+readableReply _ _ Nothing _ = False
 
 -- Prefer a complete edge line over the bounded sample taken from that same
 -- projected occurrence. A sampled gap is metadata, not a string heuristic.
-stdoutDiagnostics :: ReadbackFormat -> Stream -> [ByteString]
+stdoutDiagnostics :: MachineFormat -> Stream -> [ByteString]
 stdoutDiagnostics format output =
   [ sampleText line | line <- streamKnownLines output, eligible line ]
   where
     eligible line
-      | format == PathReadback && not (sampleTerminated line) = False
+      | needsTerminator && not (sampleTerminated line) = False
+      | format == PorcelainLines && porcelainRecord leading = False
+      | format == RefLines && not (C.any isSpace leading || C.any isSpace ending) = False
       | sampleHasGap line =
-          let text = sampleText line
-              leading = C.unpack (B.take lineHeadBytes text)
-          in (toolDiagnosticContext leading && sampleConventionalCue line)
-               || explicitDiagnostic leading (C.unpack (B.drop (lineHeadBytes + B.length lineGap) text))
+          (toolDiagnosticContext text && sampleConventionalCue line) || explicitDiagnostic text (C.unpack ending)
       | otherwise =
-          let text = C.unpack (sampleText line)
-          in explicitDiagnostic text "" || standaloneConventional text
-               || (toolDiagnosticContext text && conventionalCue (evidenceText text))
+          explicitDiagnostic text "" || standaloneConventional text
+            || (toolDiagnosticContext text && conventionalCue (evidenceText text))
+      where
+        leading = if sampleHasGap line then B.take lineHeadBytes (sampleText line) else sampleText line
+        ending = if sampleHasGap line then B.drop (lineHeadBytes + B.length lineGap) (sampleText line) else B.empty
+        text = C.unpack leading
+    needsTerminator = streamEnd output /= Complete || format == PathReadback
+    porcelainRecord line = any (`B.isPrefixOf` line) ["# ", "1 ", "2 ", "u ", "? ", "! "]
 streamDisplayPieces :: Stream -> [ByteString]
 streamDisplayPieces output = case streamPieces output of
   [headPiece, tailPiece] | fst (streamTail output) == B.length headPiece -> [headPiece <> tailPiece]

@@ -177,14 +177,20 @@ parserTests = testGroup "Git's output"
       parseStatus (records ["# branch.oid c1", malformed]) @?= Left "git status: unexpected record"
   , testCase "changes with counts, a path that looks like a record included" $
       parseChanges (records
-        [ ":100644 100644 h1 0000 M", ":odd\tname", ":000000 120000 0000 0000 A", "link", "3\t0\t:odd\tname", "-\t-\tlink" ])
-        @?= Right ( [TreeChange "100644" "100644" "h1" ":odd\tname", TreeChange "000000" "120000" "0000" "link"]
+        [ ":100644 100644 " <> object40 <> " " <> zero40 <> " M", ":odd\tname"
+        , ":000000 120000 " <> zero40 <> " " <> object40 <> " A", "link", "3\t0\t:odd\tname", "-\t-\tlink" ])
+        @?= Right ( [TreeChange "100644" "100644" object40 ":odd\tname", TreeChange "000000" "120000" zero40 "link"]
                   , Map.fromList [(":odd\tname", Lines), ("link", BinaryContent)] )
   , testCase "malformed change records identify the protocol without echoing machine bytes" $ do
-      parseChanges ":100644 100644 h1 0000 M\0" @?= Left "git diff: unexpected record"
+      let raw = ":100644 100755 " <> object64 <> " " <> zero64 <> " M"
+      parseChanges (records [raw]) @?= Left "git diff: unexpected record"
       parseChanges (records [malformed]) @?= Left "git diff: unexpected record"
       parseRawChanges (records [malformed]) @?= Left "git diff-tree: unexpected record"
       parseRawChanges (records [":" <> malformed, "a"]) @?= Left "git diff: unexpected record"
+      parseRawChanges (records [":no no bad bad M", "irrelevant"]) @?= Left "git diff: unexpected record"
+      parseRawChanges (raw <> "\0odd\t\npath") @?= Left "git diff-tree: incomplete records"
+      parseRawChanges (records [raw, "odd\t\npath"]) @?= Right [TreeChange "100644" "100755" object64 "odd\t\npath"]
+      parseChanges (records [raw, "a", "one\t-\ta"]) @?= Left "git diff: unexpected record"
   , testCase "staged listing preserves exact paths after a verified record header" $ do
       let first = "error: index unavailable\n-suffix\t\xff"
           second = "worker\twith space"
@@ -206,6 +212,10 @@ parserTests = testGroup "Git's output"
   where
     records = B.concat . map (<> "\0")
     malformed = "2 " <> B.replicate 44 120 <> "SYNTHETIC-RAW-RECORD"
+    object40 = B.replicate 40 97
+    zero40 = B.replicate 40 48
+    object64 = B.replicate 64 97
+    zero64 = B.replicate 64 48
 
 nameTests :: TestTree
 nameTests = testGroup "names on the screen"
