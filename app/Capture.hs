@@ -15,7 +15,7 @@ import Control.Monad (unless, void)
 import Data.ByteString (ByteString)
 import qualified Data.ByteString as B
 import qualified Data.ByteString.Char8 as C
-import Data.Char (isAlphaNum, isSpace)
+import Data.Char (isAlphaNum, isSpace, toLower)
 import Data.IORef (IORef, modifyIORef', newIORef, readIORef, writeIORef)
 import qualified Data.Map.Strict as Map
 import DiagnosticEvidence (SamplePriority(DiagnosticSample), conventionalCue, diagnosticCue, evidenceText, explicitDiagnostic,
@@ -67,7 +67,8 @@ data LineSample = LineSample
   , sampleEvidence :: !(Maybe SamplePriority)
   } deriving (Eq, Show)
 
-data MachineFormat = PathReadback | CountReadback | PorcelainLines | RefLines | ObjectLines | OpaqueFacts
+data MachineFormat = PathReadback | CountReadback | PorcelainLines | RefLines | ObjectLines
+                   | ConfigRecords | AbsolutePathReply | OpaqueFacts
   deriving (Eq)
 
 streamImportant :: Stream -> [ByteString]
@@ -107,11 +108,16 @@ readableReply format _ (Just bytes) _ = not (containsRecords bytes)
   where containsRecords text = case format of
           PathReadback -> B.elem 0 text || rawDiff text || any stagedHeader (C.lines text)
           CountReadback -> B.elem 0 text || rawDiff text
+          ConfigRecords -> B.elem 0 text || any configKey (C.lines text)
+          AbsolutePathReply -> B.elem 0 text || any absolutePath (C.lines text)
           _ -> B.elem 0 text
         rawDiff text = ":" `B.isPrefixOf` text || "\n:" `B.isInfixOf` text
         stagedHeader line =
           let (mode, rest) = B.splitAt 6 line
           in B.length mode == 6 && " " `B.isPrefixOf` rest && C.all (\char -> char >= '0' && char <= '7') mode
+        configKey line = any (`B.isPrefixOf` C.map toLower line)
+          ["push.recursesubmodules", "submodule."]
+        absolutePath line = "/" `B.isPrefixOf` line || "\"/" `B.isPrefixOf` line
 readableReply format _ Nothing projection
   | format `elem` [ObjectLines, PorcelainLines, RefLines] = not (any (B.elem 0) (streamPieces projection))
 readableReply _ _ Nothing _ = False

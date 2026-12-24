@@ -1537,6 +1537,42 @@ dashboardIntegrationTests = testGroup "settled dashboard"
           removeFile flag
           _ <- ask terminal "clean preview"
           send terminal "x" >> menu terminal
+  , testCase "malformed successful status replies keep stderr without displaying raw facts" $
+      forM_ [False, True] $ \debug -> withSandbox $ \sandbox -> do
+        repo <- newRepo sandbox "queried"
+        let path = repoPath repo
+            flag = sandboxRoot sandbox </> "invalid-fact"
+        installGitWrapper sandbox
+          [ "if [ \"$1\" = -C ] && [ -f \"$root/invalid-fact\" ] && [ \"$3\" = \"$(cat \"$root/invalid-fact\")\" ]; then"
+          , "  printf '%s\\0' \"$PWD\" \"$@\" > \"$root/calls/$$\""
+          , "  case $3 in"
+          , "    status) printf '# branch.oid raw-invalid-oid\\n# branch.head raw-invalid-branch\\n'; echo 'error: unable to open the index' >&2 ;;"
+          , "    describe) printf 'raw-invalid-tag\\nraw-second-tag\\n'; echo 'error: unable to inspect the exact tag' >&2 ;; esac"
+          , "  exit 0; fi" ]
+        withProductWindow 40 120 sandbox ["--debug" | debug] $ \terminal -> do
+          menu terminal
+          _ <- fixtureGit sandbox path ["tag", "-am", "exact tag witness", "exact"]
+          _ <- fixtureGit sandbox path ["switch", "--detach"]
+          write path "a" "modified while facts are invalid\n"
+          forM_ [("status", "Git returned incomplete or invalid branch status", "unable to open the index"),
+            ("describe", "Git did not name the exact tag", "unable to inspect the exact tag")] $ \(query, problem, reason) -> do
+              writeFile flag (C.unpack query)
+              forgetCalls sandbox
+              send terminal "u" >> menu terminal
+              let heading = if query == "status" then "queried | Status | err" else "queried | Status exact tag | err"
+              settled terminal [heading, problem, "stderr | error: " <> reason, "(D)etails"]
+              checkRow terminal "queried" "main"
+              checkRow terminal "queried" "ok"
+              readDetails terminal [heading, problem, "stderr | error: " <> reason]
+              raw <- transcript terminal
+              assertBool "invalid machine output reached the terminal" $ not ("raw-invalid-" `B.isInfixOf` raw || "raw-second-tag" `B.isInfixOf` raw)
+              calls <- recordedCalls sandbox
+              length [() | Call _ ("-C" : dir : op : _) <- calls, dir == C.pack path, op == query] @?= 1
+              send terminal "d" >> menu terminal
+          removeFile flag
+          send terminal "u" >> menu terminal
+          checkRow terminal "queried" "exact"
+          checkRow terminal "queried" "1"
   , testCase "complete large porcelain and exact detached tag selection with query failure and recovery" $
       withSandbox $ \sandbox -> do
         repo <- newRepo sandbox "detached"
@@ -2516,7 +2552,7 @@ publishTransportTests = testGroup "publication transport"
         installGitWrapper sandbox
           [ "if [ \"$1 $2\" = 'diff-index --cached' ]; then"
           , "  \"$root/bin/git-recorder\" \"$@\" > \"$root/real-inspection\" || exit \"$?\""
-          , if malformed then "  printf ':no no bad bad M\\0BEGIN-QUERY-CREDENTIAL-END\\0'; exit 0; fi"
+          , if malformed then "  printf ':no no bad bad M\\0BEGIN-QUERY-CREDENTIAL-END\\0'; echo 'error: unable to inspect staged changes' >&2; exit 0; fi"
               else "  cat \"$root/real-inspection\"; exit 0; fi" ]
         remoteBefore <- fixtureGit sandbox (repoRemote repo) ["show-ref"]
         withProductWindow 40 120 sandbox [] $ \terminal -> do
@@ -2538,7 +2574,8 @@ publishTransportTests = testGroup "publication transport"
           let protocolReason = "Index inspection (git diff-index): Git diff-index returned invalid index data"
           assertBool (C.unpack records) ("precommit-moved-head" `B.isInfixOf` records
             && "they may still be staged: added" `B.isInfixOf` records
-            && (protocolReason `B.isInfixOf` records) == malformed)
+            && (protocolReason `B.isInfixOf` records) == malformed
+            && ("stderr | error: unable to inspect staged changes" `B.isInfixOf` records) == malformed)
           assertQueryCanariesHidden terminal
           raw <- transcript terminal
           assertBool "the malformed record header reached the terminal" (not (":no no bad bad M" `B.isInfixOf` raw))
@@ -2566,8 +2603,10 @@ publishTransportTests = testGroup "publication transport"
               "incomplete" -> ("echo 'fatal: incomplete-stdout-witness followed by enough text to reach the output projection'; ("
                 ++ holder ++ ") 2>/dev/null & echo $! > \"$root/holder.pid\"; exit 42",
                 ["stdout | Unclassified stdout was withheld", "capture incomplete: pipe still open after exit"])
-              "overflow" -> ("echo '99999999999999999999999999'; exit 0", ["Git rev-list returned an invalid ahead count"])
-              _ -> ("echo 'invalid-count BEGIN-QUERY-CREDENTIAL-END'; exit 0", ["Git rev-list returned an invalid ahead count"])
+              "overflow" -> ("echo '99999999999999999999999999'; echo 'error: unable to inspect distance' >&2; exit 0",
+                ["Git rev-list returned an invalid ahead count", "stderr | error: unable to inspect distance"])
+              _ -> ("echo 'invalid-count BEGIN-QUERY-CREDENTIAL-END'; echo 'error: unable to inspect distance' >&2; exit 0",
+                ["Git rev-list returned an invalid ahead count", "stderr | error: unable to inspect distance"])
         _ <- fixtureGit sandbox path ["config", "remote.origin.pushurl",
           "file://owner:BEGIN-QUERY-%43REDENTIAL-END@localhost" ++ repoRemote repo]
         write path "a" "modified\n"
@@ -2727,6 +2766,85 @@ publishTransportTests = testGroup "publication transport"
               Left trouble -> assertBool "only the candidate's known canaries were masked"
                 ("synthetic query: *** ***" `B.isInfixOf` trouble && other `B.isInfixOf` trouble
                   && not (own `B.isInfixOf` trouble || ownEncoded `B.isInfixOf` trouble))
+  , testCase "publish preview keeps safe query reasons while withholding arbitrary machine values" $
+      forM_ ["mirror-tool", "mirror-stderr", "mirror-silent", "mirror-invalid", "top-level", "address", "address-invalid", "diff-invalid" :: String] $ \fault ->
+        withSandbox $ \sandbox -> do
+          repo <- newRepo sandbox "queried"
+          let path = repoPath repo
+              wrap fields expected output = "if [ \"" ++ fields ++ "\" = '" ++ expected
+                ++ "' ]; then printf '%s\\0' \"$PWD\" \"$@\" > \"$root/calls/$$\"; " ++ output ++ "; fi"
+              mirror = wrap "$1 $2 $3 $4" "config --type=bool --get remote.origin.mirror"
+              remote = wrap "$1 $2 $3" "remote get-url --"
+              (intercept, reasons) = case fault of
+                "mirror-tool" -> (mirror "cat ./missing-mirror 2>&1; exit 78", ["cat: ./missing-mirror: No such file or directory"])
+                "mirror-stderr" -> (mirror "echo 'error: cannot check mirror' >&2; exit 78", ["error: cannot check mirror"])
+                "mirror-silent" -> (mirror "exit 78", ["Git ended with status 78 and said nothing"])
+                "mirror-invalid" -> (mirror "echo not-a-mirror-boolean; echo 'error: unable to inspect mirror' >&2; exit 0",
+                  ["Git config returned an invalid mirror setting", "stderr | error: unable to inspect mirror"])
+                "top-level" -> (wrap "$1 $2" "rev-parse --show-toplevel" "cat ./missing-root 2>&1; exit 78",
+                  ["cat: ./missing-root: No such file or directory"])
+                "address" -> (remote "echo 'file://owner:SECRET-ADDRESS@localhost/hidden-raw-address'; echo 'error: unable to locate address' >&2; exit 78",
+                  ["git remote get-url exited with status 78", "error: unable to locate address"])
+                "address-invalid" -> (remote "echo 'error: missing address fact' >&2; exit 0",
+                  ["git remote get-url: no address", "stderr | error: missing address fact"])
+                _ -> (wrap "$1 $2 $3" "-c diff.autoRefreshIndex=false diff" "printf ':invalid-raw-preview\\0raw-path\\0'; echo 'error: unable to inspect preview' >&2; exit 0",
+                  ["git diff: unexpected record", "stderr | error: unable to inspect preview"])
+          write path "a" "modified\n"
+          installGitWrapper sandbox [intercept]
+          before <- snapshot sandbox path
+          withProductWindow 40 120 sandbox [] $ \terminal -> do
+            menu terminal
+            forgetCalls sandbox
+            _ <- ask terminal "refused preview"
+            shown <- screen terminal
+            assertBool (C.unpack shown) (all (`B.isInfixOf` shown) ("Nothing to publish." : reasons))
+            raw <- transcript terminal
+            assertBool "machine data reached the preview" $ not (any (`B.isInfixOf` raw)
+              ["not-a-mirror-boolean", "SECRET-ADDRESS", "hidden-raw-address", "invalid-raw-preview", "raw-path"])
+            send terminal "x" >> menu terminal
+            snapshot sandbox path >>= assertUnchanged "index, worktree and refs" before
+            publishWrites <$> recordedCalls sandbox >>= (@?= [])
+  , testCase "post-commit configuration and inspection failures keep their safe real reasons" $
+      forM_ ["tool", "stderr", "partial", "malformed", "inspection" :: String] $ \fault -> withSandbox $ \sandbox -> do
+        repo <- newRepo sandbox "queried"
+        let path = repoPath repo
+            address = "file://owner:BEGIN-QUERY-%43REDENTIAL-END@localhost" ++ repoRemote repo
+            policy = "if [ \"$1 $2 $3\" = 'config -z --get-regexp' ]; then"
+            inspection = "if [ \"$1\" = diff-tree ]; then"
+            (selector, reply, reasons) = case fault of
+              "tool" -> (policy, "cat ./missing-policy 2>&1; exit 78", ["cat: ./missing-policy: No such file or directory"])
+              "stderr" -> (policy, "echo 'error: unable to read policy BEGIN-QUERY-CREDENTIAL-END' >&2; exit 78",
+                ["error: unable to read policy ***"])
+              "partial" -> (policy, "printf 'submodule.recurse\\nfatal: raw-config-value BEGIN-QUERY-CREDENTIAL-END\\n'; echo 'error: partial policy read' >&2; exit 78",
+                ["error: partial policy read"])
+              "malformed" -> (policy, "printf 'push.recursesubmodules\\nfatal: raw-config-value BEGIN-QUERY-CREDENTIAL-END'; echo 'error: unable to validate policy' >&2; exit 0",
+                ["Git config returned incomplete records", "stderr | error: unable to validate policy"])
+              _ -> (inspection, "printf ':invalid-raw-postcommit\\0raw-path\\0'; echo 'error: unable to inspect commit' >&2; exit 0",
+                ["git diff: unexpected record", "stderr | error: unable to inspect commit"])
+        _ <- fixtureGit sandbox path ["config", "remote.origin.pushurl", address]
+        write path "a" "modified\n"
+        installGitWrapper sandbox
+          [ selector
+          , "  printf '%s\\0' \"$PWD\" \"$@\" > \"$root/calls/$$\""
+          , "  " ++ reply ++ "; fi" ]
+        headBefore <- fixtureGit sandbox path ["rev-parse", "HEAD"]
+        remoteBefore <- fixtureGit sandbox (repoRemote repo) ["show-ref"]
+        withProductWindow 40 120 sandbox [] $ \terminal -> do
+          menu terminal
+          _ <- ask terminal "commit with failure after validation"
+          forgetCalls sandbox
+          _ <- confirmed terminal
+          settled terminal ["queried | Commit & Push | err", "NOT pushed"]
+          fixtureGit sandbox path ["rev-parse", "HEAD~1"] >>= (@?= headBefore)
+          committed sandbox path >>= (@?= [("a", Modified)])
+          fixtureGit sandbox (repoRemote repo) ["show-ref"] >>= (@?= remoteBefore)
+          calls <- recordedCalls sandbox
+          publishWrites calls @?= [["commit", "-a", "-m", "commit with failure after validation"]]
+          readDetails terminal reasons
+          assertQueryCanariesHidden terminal
+          raw <- transcript terminal
+          assertBool "invalid config or inspection data reached the report" $
+            not (any (`B.isInfixOf` raw) ["raw-config-value", "invalid-raw-postcommit", "raw-path"])
   , testCase "diagnostic loss after successful push leaves a truthful published outcome" $
       withSandbox $ \sandbox -> do
         repo <- newRepo sandbox "pushed"

@@ -69,8 +69,8 @@ commit mutate how message directory plan = do
   where
     added = [changePath change | change <- planChanges plan, changeOrigin change == FromUntracked]
     readStaging = do
-      listing <- readback PathReadback how directory ["ls-files", "-z", "--cached", "--stage"]
-      return $ case listing >>= parseStagedPaths of
+      listing <- readback PathReadback how directory ["ls-files", "-z", "--cached", "--stage"] parseStagedPaths
+      return $ case listing of
         Left reason -> PossiblyStaged added reason
         Right paths -> Staged (filter (`Set.member` Set.fromList paths) added)
     stillStaged
@@ -78,13 +78,13 @@ commit mutate how message directory plan = do
       | otherwise = do
           listing <- readback PathReadback how directory
             ["diff-index", "--cached", "--raw", "-z", "--no-abbrev", "--no-renames", "--ignore-submodules=none", "HEAD", "--"]
+            parseIndex
           return $ case listing of
             Left reason -> PossiblyStaged added reason
-            Right bytes
-              | B.null bytes -> Staged []
-              | B.last bytes == 0, Right changes <- parseRawChanges bytes
-              , all (not . B.null . treePath) changes -> Staged (filter (`elem` map treePath changes) added)
-              | otherwise -> PossiblyStaged added "Git diff-index returned invalid index data"
+            Right changes -> Staged (filter (`elem` map treePath changes) added)
+    parseIndex bytes = case parseRawChanges bytes of
+      Right changes -> Right changes
+      Left _ -> Left "Git diff-index returned invalid index data"
 
 -- A launch failure could not have consumed a prefix. A running process, even
 -- one that reported exit 0, may have applied part of an unfinished feed.
@@ -115,10 +115,10 @@ push mutate how directory plan new = do
     found -> NotPushed new (HeldBack found) <$> ahead
   where
     ahead = do
-      response <- readback CountReadback how directory ["rev-list", "--count", planUpstream plan <> ".." <> planBranch plan]
-      return $ response >>= \text -> case parseCount (C.strip text) of
-        Just count -> Right count
-        _ -> Left "Git rev-list returned an invalid ahead count"
+      readback CountReadback how directory ["rev-list", "--count", planUpstream plan <> ".." <> planBranch plan] $ \text ->
+        case parseCount (C.strip text) of
+          Just count -> Right count
+          _ -> Left "Git rev-list returned an invalid ahead count"
 
 parseCount :: ByteString -> Maybe Int
 parseCount digits
@@ -128,41 +128,52 @@ parseCount digits
   , B.null rest, number <= toInteger (maxBound :: Int) = Just (fromInteger number)
   | otherwise = Nothing
 
-readback :: MachineFormat -> Git -> FilePath -> [ByteString] -> IO (Either Trouble ByteString)
-readback format how directory arguments = do
+readback :: MachineFormat -> Git -> FilePath -> [ByteString] -> (ByteString -> Either Trouble a) -> IO (Either Trouble a)
+readback format how directory arguments validate = do
   result <- git how directory arguments
   return $ case machineResponse result of
-    Right (ExitSuccess, text) -> Right text
+    Right (ExitSuccess, text) -> case validate text of
+      Right value -> Right value
+      Left reason -> Left (validationContext result reason)
     _ -> Left (readbackComplaint format result)
 
 -- | The commit as it really is, compared with the HEAD it was meant to follow.
 inspect :: Git -> FilePath -> CommitId -> CommitId -> IO NewCommit
 inspect how directory before new = do
-  parents <- askingAs ObjectLines how directory ["rev-list", "--parents", "--max-count=1", new]
+  parents <- askingValidatedAs ObjectLines how directory ["rev-list", "--parents", "--max-count=1", new] parseParents
   -- A submodule's own settings can hide its changes here, so none may be ignored.
-  paths <- askingAs PathReadback how directory
-    ["diff-tree", "-r", "--raw", "-z", "--no-abbrev", "--no-renames", "--ignore-submodules=none", before, new]
+  paths <- askingValidatedAs PathReadback how directory
+    ["diff-tree", "-r", "--raw", "-z", "--no-abbrev", "--no-renames", "--ignore-submodules=none", before, new] parseRawChanges
   return NewCommit
-    { commitParents = drop 1 . C.words <$> parents
+    { commitParents = parents
     , commitPaths = do
-        changes <- parseRawChanges =<< paths
+        changes <- paths
         return [ (Change (treePath change) kind InIndex, isSubmoduleMode (newMode change))
                | change <- changes, Just kind <- [kindBetween (oldMode change) (newMode change)] ]
     }
+  where
+    parseParents text = case map C.words (C.lines text) of
+      [commitId : parents] | commitId == new, all validObjectId parents -> Right parents
+      _ -> Left "Git rev-list returned an invalid parent list"
 
 -- | No push moves another repository. Where the configuration asks for more than nothing with submodules, Git at least
 -- checks that the submodule commits are published. The last setting counts, as it does for Git.
 submodulePolicy :: Git -> FilePath -> IO (Either Trouble ByteString)
 submodulePolicy how directory = do
-  settings <- askingConfig how directory
+  settings <- askingConfigValidated ConfigRecords how directory
     ["-z", "--get-regexp", "^(push\\.recursesubmodules|submodule\\.recurse)$"]
-  return ((\text -> if all (off . snd) (take 1 (reverse (parseConfig text))) then "no" else "check") <$> settings)
+    parseConfigRecords
+  return ((\entries -> if all (off . snd) (take 1 (reverse entries)) then "no" else "check") <$> settings)
   where
     off value = fmap (C.map toLower) value `elem` map Just ["no", "false", "off", "0", ""]
 
 commitAt :: Git -> FilePath -> Ref -> IO (Either Trouble CommitId)
 commitAt how directory name =
-  fmap line <$> askingAs ObjectLines how directory ["rev-parse", "--verify", "--quiet", name <> "^{commit}"]
+  askingValidatedAs ObjectLines how directory ["rev-parse", "--verify", "--quiet", name <> "^{commit}"] parseObject
+  where
+    parseObject text = case C.lines text of
+      [object] | validObjectId object -> Right object
+      _ -> Left "Git rev-parse returned an invalid commit ID"
 
 nulTerminated :: [ByteString] -> ByteString
 nulTerminated = B.concat . map (<> "\0")

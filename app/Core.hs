@@ -228,8 +228,8 @@ tableLayout charset width allRepos visible = (widths, captions, map fst (filter 
 -- | Required data always comes from a successfully read machine stream.
 readRepoStatus :: Charset -> FilePath -> IO (Either Report (RepoStatus -> RepoStatus))
 readRepoStatus charset directory = do
-  porcelain <- query PorcelainLines "Status" ["status", "--porcelain=v2", "--branch", "--ahead-behind"]
-  case porcelain >>= parseStatus of
+  porcelain <- query PorcelainLines "Status" ["status", "--porcelain=v2", "--branch", "--ahead-behind"] parseStatus
+  case porcelain of
     Left report -> return (Left report)
     Right (branch, oid, behind, ahead, modified) -> do
       displayed <- if branch == "(detached)" || branch == "HEAD"
@@ -241,31 +241,33 @@ readRepoStatus charset directory = do
         , statusPushes = ahead
         , statusModified = modified }) displayed
   where
-    query format label args = do
+    query format label args validate = do
       result <- capture (Feed "") MachineStdout (proc "git" ("-C" : directory : args))
       let report = commandReport charset label (machineFailureDiagnostics format result)
+          unavailable diagnostic reason compactReason =
+            let context = filter ((/= OperationCause) . causeSource) (explanations diagnostic)
+            in Left diagnostic { resultState = Failed, summary = reason : summary diagnostic, detail = reason : detail diagnostic
+                           , explanations = operationCause compactReason : context }
       return $ case result of
         Exited ExitSuccess output
           | resultState report == SucceededWithWarning ->
-              let reason = "Status data unavailable (capture incomplete)"
-                  context = filter ((/= OperationCause) . causeSource) (explanations report)
-              in Left report { resultState = Failed, summary = reason : summary report, detail = reason : detail report
-                             , explanations = operationCause "Unavailable (capture incomplete)" : context }
-          | Just bytes <- completeStdout output -> Right bytes
-          | otherwise -> Left (invalid label "Git returned no complete status data")
+              unavailable report "Status data unavailable (capture incomplete)" "Unavailable (capture incomplete)"
+          | Just bytes <- completeStdout output -> case validate bytes of
+              Right value -> Right value
+              Left reason -> unavailable (commandReport charset label (machineFailureDiagnostics OpaqueFacts result)) reason reason
+          | otherwise -> unavailable report "Git returned no complete status data" "Git returned no complete status data"
         _ -> Left report
     readExactTag oid = do
       let label = "Status exact tag"
           object = C.unpack oid
-      tags <- query RefLines label ["tag", "--points-at", object]
+      tags <- query RefLines label ["tag", "--points-at", object] Right
       case tags of
         Left problem -> return (Left problem)
         Right names | B.null names -> return (Right "HEAD")
-        Right _ -> do
-          selected <- query RefLines label ["describe", "--tags", "--exact-match", object]
-          return $ selected >>= \text -> case C.lines text of
-            [name] | not (B.null name) -> Right name
-            _ -> Left (invalid label "Git did not name the exact tag")
+        Right _ -> query RefLines label ["describe", "--tags", "--exact-match", object] exactTag
+    exactTag text = case C.lines text of
+      [name] | not (B.null name) -> Right name
+      _ -> Left "Git did not name the exact tag"
     parseStatus bytes =
       let statusLines = C.lines bytes
           field prefix = [value | line <- statusLines, Just value <- [B.stripPrefix prefix line]]
@@ -283,10 +285,7 @@ readRepoStatus charset directory = do
            ([branch], [oid], Just (ahead, behind))
              | not (B.null branch), validOid oid || oid == "(initial)" && branch /= "(detached)" && branch /= "HEAD"
              -> Right (branch, oid, behind, ahead, modified)
-           _ -> Left (invalid "Status" "Git returned incomplete or invalid branch status")
-
-invalid :: String -> String -> Report
-invalid label message = Report label Failed [message] [] [operationCause message] [] []
+           _ -> Left "Git returned incomplete or invalid branch status"
 
 internalFailure :: Charset -> String -> String -> Report
 internalFailure charset label reason = Report label Failed text [] (map operationCause text) [] []

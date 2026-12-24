@@ -419,7 +419,7 @@ upstreamTests = testGroup "branch and upstream"
         [ "#!/bin/sh", "case \"$*\" in *get-url*) echo 'no address today' >&2; exit 3;; esac"
         , "exec '" ++ sandboxRoot sandbox </> "bin" </> "git" ++ "' \"$@\"" ])
       setFileMode failing 0o755
-      decision >>= (@?= Refused [Unreadable "no address today"])
+      decision >>= (@?= Refused [Unreadable "git remote get-url exited with status 3: no address today"])
       _ <- fixtureGit sandbox (repoPath repo) ["checkout", "-q", "-b", "without-upstream"]
       decision >>= (@?= Skipped HasNoUpstream)
   ]

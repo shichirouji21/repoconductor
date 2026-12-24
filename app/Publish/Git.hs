@@ -3,16 +3,18 @@
 -- | The Git calls of Commit & Push.
 module Publish.Git
   ( Git, openGit, openGitIn, forPlan, succeeded, complaint, readbackComplaint, git, gitAction, machineResponse
-  , asking, askingAs, askingIfAnyAs, askingConfig, line, asBytes
+  , asking, askingAs, askingValidatedAs, askingIfAnyAs, askingConfig, askingConfigValidated, validationContext, line, asBytes
   , observe, readAddresses
   ) where
 
 import Control.Exception (IOException, evaluate, try)
+import Data.Bifunctor (first)
 import Data.ByteString (ByteString)
 import qualified Data.ByteString as B
 import qualified Data.ByteString.Char8 as C
 import Data.Char (toLower)
 import qualified Data.Map.Strict as Map
+import Data.Maybe (fromMaybe)
 import qualified Data.Set as Set
 import GHC.Foreign (peekCStringLen, withCStringLen)
 import GHC.IO.Encoding (TextEncoding, getFileSystemEncoding, getForeignEncoding)
@@ -64,11 +66,7 @@ readbackComplaint format = describeFailure True . machineFailureDiagnostics form
 
 describeFailure :: Bool -> CommandResult -> Trouble
 describeFailure _ (LaunchFailed reason) = pathBytes reason
-describeFailure labelSingle (Exited code captured) =
-  case filter (not . B.null . snd) [("stdout", shown (capturedOut captured)), ("stderr", shown (capturedErr captured))] of
-    [] -> status <> suffix
-    [(_, text)] | not labelSingle -> text <> suffix
-    streams -> C.intercalate "\n" [label <> " | " <> text | (label, text) <- streams] <> suffix
+describeFailure labelSingle (Exited code captured) = fromMaybe status (diagnosticText labelSingle captured) <> suffix
   where
     status = case code of
       ExitSuccess -> "Git reported success"
@@ -77,6 +75,21 @@ describeFailure labelSingle (Exited code captured) =
       FeedIncomplete -> "\nGit's input feed did not finish"
       FeedFailed why -> "\nGit's input feed failed: " <> pathBytes why
       _ -> ""
+
+-- A settled but malformed success provides no trustworthy stdout diagnosis.
+-- Keep the protocol reason and independent stderr/capture information.
+validationContext :: CommandResult -> Trouble -> Trouble
+validationContext result reason = case machineFailureDiagnostics OpaqueFacts result of
+  Exited _ captured -> maybe reason (\text -> reason <> "\n" <> text) (diagnosticText True captured)
+  _ -> reason
+
+diagnosticText :: Bool -> Captured -> Maybe Trouble
+diagnosticText labelSingle captured =
+  case filter (not . B.null . snd) [("stdout", shown (capturedOut captured)), ("stderr", shown (capturedErr captured))] of
+    [] -> Nothing
+    [(_, text)] | not labelSingle -> Just text
+    streams -> Just (C.intercalate "\n" [label <> " | " <> text | (label, text) <- streams])
+  where
     shown stream = C.strip $ C.intercalate "\n"
       (ordered ++ notices)
       where
@@ -162,7 +175,7 @@ asBytes string = getFileSystemEncoding >>= \encoding -> withCStringLen encoding 
 -- @status@ may not take optional locks, and the comparison with HEAD may not refresh the index.
 observe :: Git -> FilePath -> IO Facts
 observe how directory = do
-  places <- ask ["rev-parse", "--show-toplevel"]
+  places <- askingAs AbsolutePathReply how directory ["rev-parse", "--show-toplevel"]
   place <- case places of
     Left trouble -> return (Left trouble)
     Right root   -> located (line root)
@@ -170,7 +183,6 @@ observe how directory = do
     Right AtCandidate -> observeHere how directory
     _ -> return (nothingRead { factPlace = place })
   where
-    ask = asking how directory
     located root = fileName root >>= \name -> case name of
       Nothing   -> return (Left "the repository's location cannot be handled exactly in this locale")
       Just path -> either (Left . C.pack) (\same -> Right (if same then AtCandidate else Elsewhere root)) <$> sameDirectory directory path
@@ -186,9 +198,9 @@ observeHere :: Git -> FilePath -> IO Facts
 observeHere how directory = do
   operations <- readOperations how directory
   branch <- git how directory ["symbolic-ref", "--quiet", "HEAD"]
-  status <- (>>= parseStatus) <$> askingAs PathReadback how directory
+  status <- askingValidatedAs PathReadback how directory
     [ "--no-optional-locks", "status", "--porcelain=v2", "-z", "--branch", "--ahead-behind", "--no-renames"
-    , "--untracked-files=all", "--ignore-submodules=dirty" ]
+    , "--untracked-files=all", "--ignore-submodules=dirty" ] parseStatus
   let headState = readHead branch =<< status
       base = nothingRead
         { factPlace = Right AtCandidate, factOperations = operations, factHead = headState
@@ -223,17 +235,19 @@ readHead branch status = do
 -- which a repository may store elsewhere than in files, so Git is asked for those as well.
 readOperations :: Git -> FilePath -> IO (Either Trouble [InProgress])
 readOperations how directory = do
-  answer <- asking how directory ("rev-parse" : concat [["--git-path", marker] | (marker, _) <- markers])
+  answer <- askingValidatedAs OpaqueFacts how directory
+    ("rev-parse" : concat [["--git-path", marker] | (marker, _) <- markers]) locateMarkers
   references <- mapM resolves pseudoReferences
   case answer of
     Left trouble -> return (Left trouble)
-    Right text
-      | length paths /= length markers -> return (Left "the location of the Git directory cannot be read exactly")
-      | otherwise -> do
-          found <- mapM present (zip markers paths)
-          return (merge <$> sequence found <*> sequence references)
-      where paths = C.lines text
+    Right paths -> do
+      found <- mapM present (zip markers paths)
+      return (merge <$> sequence found <*> sequence references)
   where
+    locateMarkers text
+      | length paths == length markers = Right paths
+      | otherwise = Left "the location of the Git directory cannot be read exactly"
+      where paths = C.lines text
     pseudoReferences = [("MERGE_HEAD", Merge), ("CHERRY_PICK_HEAD", CherryPick), ("REVERT_HEAD", Revert)]
     markers = pseudoReferences ++
       [ ("rebase-merge", Rebase), ("rebase-apply", RebaseOrApplyPatches), ("sequencer", Sequence)
@@ -273,14 +287,13 @@ readOperations how directory = do
 
 readUpstream :: Git -> FilePath -> Ref -> CommitId -> IO (Either Trouble Upstream, Either Trouble Route)
 readUpstream how directory branch commit = do
-  answer <- askingAs RefLines how directory
+  answer <- askingValidatedAs RefLines how directory
     [ "for-each-ref"
     , "--format=%(refname)%00%(objectname)%00%(upstream)%00%(upstream:remotename)%00%(upstream:remoteref)%00%(push)%00%(push:remotename)"
-    , branch ]
+    , branch ] findBranch
   case answer of
     Left trouble -> return (Left trouble, Left trouble)
-    Right text -> case [fields | record <- C.lines text, fields@(name : _) <- [B.split 0 record], name == branch] of
-      [[_, points, tracking, remote, target, push, pushRemote]]
+    Right (points, tracking, remote, target, push, pushRemote)
         | points /= commit -> both "the branch moved while it was being read"
         | B.null tracking  -> return (Right NoUpstream, Left "not read")
         | remote == "."    -> return (Right (LocalUpstream tracking), Left "not read")
@@ -293,28 +306,38 @@ readUpstream how directory branch commit = do
                     ExitSuccess   -> Right (RemoteUpstream tracking (line verifiedRef) remote target)
                     ExitFailure 1 -> Right (GoneUpstream tracking)
                     _             -> Left (machineComplaint ObjectLines theirs)
-            mirror <- askingConfig how directory ["--type=bool", "--get", "remote." <> remote <> ".mirror"]
-            return (upstream, Route push pushRemote . (== "true") . line <$> mirror)
-      _ -> both "git for-each-ref: unexpected answer for the branch"
-  where both trouble = return (Left trouble, Left trouble)
+            mirror <- askingConfigValidated RefLines how directory ["--type=bool", "--get", "remote." <> remote <> ".mirror"] boolean
+            return (upstream, Route push pushRemote <$> mirror)
+  where
+    both trouble = return (Left trouble, Left trouble)
+    findBranch text = case [fields | record <- C.lines text, fields@(name : _) <- [B.split 0 record], name == branch] of
+      [[_, points, tracking, remote, target, push, pushRemote]] -> Right (points, tracking, remote, target, push, pushRemote)
+      _ -> Left "git for-each-ref: unexpected answer for the branch"
+    boolean text = case C.lines text of
+      [] -> Right False
+      ["false"] -> Right False
+      ["true"] -> Right True
+      _ -> Left "Git config returned an invalid mirror setting"
 
 -- | The addresses Git itself would use for the remote.
 readAddresses :: Git -> FilePath -> ByteString -> IO (Either Trouble Addresses)
 readAddresses how directory remote = do
-  fetch <- asking how directory ["remote", "get-url", "--", remote]
-  push <- asking how directory ["remote", "get-url", "--push", "--all", "--", remote]
-  return $ do
-    from <- C.lines <$> fetch
-    to <- C.lines <$> push
-    case (from, to) of
-      (first : _, _ : _) -> Right (Addresses first to)
-      _                  -> Left "git remote get-url: no address"
+  fetch <- askingValidatedAs OpaqueFacts how directory ["remote", "get-url", "--", remote] firstAddress
+  push <- askingValidatedAs OpaqueFacts how directory ["remote", "get-url", "--push", "--all", "--", remote] addresses
+  return (Addresses <$> fetch <*> push)
+  where
+    firstAddress text = case C.lines text of
+      address : _ | not (B.null address) -> Right address
+      _ -> Left "git remote get-url: no address"
+    addresses text = case C.lines text of
+      results@(_ : _) -> Right results
+      _ -> Left "git remote get-url: no address"
 
 readChanges :: Git -> FilePath -> Status -> IO (Either Trouble ([Change], [LeftOut]))
 readChanges how directory status = do
-  answer <- (>>= parseChanges) <$> askingAs PathReadback how directory
+  answer <- askingValidatedAs PathReadback how directory
     [ "-c", "diff.autoRefreshIndex=false", "diff", "--raw", "--numstat", "-z", "--no-abbrev", "--no-renames"
-    , "--no-ext-diff", "--no-textconv", "--no-color", "--ignore-submodules=dirty", "HEAD", "--" ]
+    , "--no-ext-diff", "--no-textconv", "--no-color", "--ignore-submodules=dirty", "HEAD", "--" ] parseChanges
   case answer of
     Left trouble -> return (Left trouble)
     Right listing -> do
@@ -329,9 +352,10 @@ readChanges how directory status = do
       return $ do
         (code, text) <- machineResponseAs ObjectLines result
         let objects = C.lines text
-        if code == ExitSuccess && length objects == length open
-          then Right (Set.fromList [path | ((path, old), new) <- zip open objects, old == new])
-          else Left (machineComplaint ObjectLines result)
+        if code /= ExitSuccess then Left (machineComplaint ObjectLines result)
+          else if length objects == length open && all validObjectId objects
+            then Right (Set.fromList [path | ((path, old), new) <- zip open objects, old == new])
+            else Left (validationContext result "Git hash-object returned invalid object IDs")
 
 -- | The changed submodules whose new commits @git commit -a@ passes over: those with @ignore = all@ in
 -- @.gitmodules@, and all of them with @diff.ignoreSubmodules = all@. The same setting for a submodule in the
@@ -343,11 +367,12 @@ ignoredSubmodules how directory status
       everywhere <- askingConfig how directory ["--get", "diff.ignoreSubmodules"]
       described <- doesFileExist (directory </> ".gitmodules")
       perModule <- if described
-        then askingConfig how directory ["-z", "--file", ".gitmodules", "--get-regexp", "^submodule\\..*\\.(path|ignore)$"]
-        else return (Right "")
+        then askingConfigValidated ConfigRecords how directory
+          ["-z", "--file", ".gitmodules", "--get-regexp", "^submodule\\..*\\.(path|ignore)$"] parseConfigRecords
+        else return (Right [])
       return $ do
         setting <- everywhere
-        modules <- parseConfig <$> perModule
+        modules <- perModule
         return . Set.fromList $ if isAll (line setting) then moved else filter (`elem` ignoredIn modules) moved
   where
     moved = [path | (path, entry) <- Map.toList (statusEntries status), isSubmodule entry, inWorktree entry /= '.']
@@ -361,28 +386,52 @@ asking :: Git -> FilePath -> [ByteString] -> IO (Either Trouble ByteString)
 asking = askingAs OpaqueFacts
 
 askingAs :: MachineFormat -> Git -> FilePath -> [ByteString] -> IO (Either Trouble ByteString)
-askingAs format how directory arguments = do
-  result <- git how directory arguments
-  return $ do
-    (code, text) <- machineResponseAs format result
-    if code == ExitSuccess then Right text else Left (machineComplaint format result)
+askingAs format how directory arguments = askingValidatedAs format how directory arguments Right
+
+askingValidatedAs :: MachineFormat -> Git -> FilePath -> [ByteString]
+                  -> (ByteString -> Either Trouble a) -> IO (Either Trouble a)
+askingValidatedAs format how directory arguments validate = do
+  reply <- queryReply format Nothing how directory arguments
+  return $ reply >>= \(result, raw) -> first (validationContext result) (validate raw)
 
 -- | For questions that Git answers with status 1 and silence when there is nothing to say.
 askingIfAnyAs :: MachineFormat -> Git -> FilePath -> [ByteString] -> IO (Either Trouble ByteString)
-askingIfAnyAs format how directory arguments = do
+askingIfAnyAs format how directory arguments = fmap (fmap snd) (queryReply format (Just "") how directory arguments)
+
+queryReply :: MachineFormat -> Maybe ByteString -> Git -> FilePath -> [ByteString]
+           -> IO (Either Trouble (CommandResult, ByteString))
+queryReply format absent how directory arguments = do
   result <- git how directory arguments
-  return $ do
-    (code, text) <- machineResponseAs format result
-    case code of
-      ExitSuccess   -> Right text
-      ExitFailure 1 -> Right ""
-      _             -> Left (machineComplaint format result)
+  return $ case machineResponseAs format result of
+    Right (ExitSuccess, text) -> Right (result, text)
+    Right (ExitFailure 1, _) | Just empty <- absent -> Right (result, empty)
+    _ -> Left (queryFailure format arguments result)
+
+queryFailure :: MachineFormat -> [ByteString] -> CommandResult -> Trouble
+queryFailure OpaqueFacts arguments result =
+  let operation = case arguments of
+        "remote" : "get-url" : _ -> "git remote get-url"
+        "rev-parse" : "--git-path" : _ -> "git rev-parse --git-path"
+        "config" : _ -> "git config"
+        _ -> "Git query"
+      condition = case result of
+        LaunchFailed _ -> " could not start"
+        Exited ExitSuccess _ -> " returned an incomplete reply"
+        Exited (ExitFailure code) _ -> " exited with status " <> C.pack (show code)
+  in operation <> condition <> ": " <> machineComplaint OpaqueFacts result
+queryFailure format _ result = machineComplaint format result
 
 -- | What the configuration says, as the commit and the push will see it. @git config@ alone obeys @GIT_CONFIG@ and
 -- would answer from the file it names, so that variable is kept from it.
 askingConfig :: Git -> FilePath -> [ByteString] -> IO (Either Trouble ByteString)
-askingConfig (Git program variables addresses) directory =
-  askingIfAnyAs OpaqueFacts (Git program [variable | variable@(name, _) <- variables, name /= "GIT_CONFIG"] addresses) directory . ("config" :)
+askingConfig how directory arguments = askingConfigValidated OpaqueFacts how directory arguments Right
+
+askingConfigValidated :: MachineFormat -> Git -> FilePath -> [ByteString]
+                      -> (ByteString -> Either Trouble a) -> IO (Either Trouble a)
+askingConfigValidated format (Git program variables addresses) directory arguments validate = do
+  let configured = Git program [variable | variable@(name, _) <- variables, name /= "GIT_CONFIG"] addresses
+  reply <- queryReply format (Just "") configured directory ("config" : arguments)
+  return $ reply >>= \(result, raw) -> first (validationContext result) (validate raw)
 
 -- | The first line of an answer that is one line.
 line :: ByteString -> ByteString

@@ -5,7 +5,7 @@ module Publish.Parse
   ( Status(..), StatusEntry(..), parseStatus
   , TreeChange(..), LineCount(..), parseChanges, parseRawChanges
   , parseStagedPaths
-  , parseConfig
+  , parseConfig, parseConfigRecords, validObjectId
   , kindBetween, isSubmoduleMode, isLinkMode
   , quotedPath
   ) where
@@ -113,7 +113,7 @@ rawRecords :: [ByteString] -> Either Trouble ([TreeChange], [ByteString])
 rawRecords (record : path : rest)
   | Just (':', fields) <- C.uncons record = case C.words fields of
       [old, new, oldId, newId, status]
-        | validMode old, validMode new, validObject oldId, validObject newId
+        | validMode old, validMode new, validObjectId oldId, validObjectId newId
         , B.length oldId == B.length newId, validChangeStatus old new status, not (B.null path) -> do
             (more, others) <- rawRecords rest
             return (TreeChange old new oldId path : more, others)
@@ -128,8 +128,8 @@ terminatedChanges problem output
 validMode :: ByteString -> Bool
 validMode mode = mode `elem` ["000000", "040000", "100644", "100755", "120000", "160000"]
 
-validObject :: ByteString -> Bool
-validObject object = B.length object `elem` [40, 64] && C.all isHexDigit object
+validObjectId :: ByteString -> Bool
+validObjectId object = B.length object `elem` [40, 64] && C.all isHexDigit object
 
 decimal :: ByteString -> Bool
 decimal bytes = not (B.null bytes) && C.all (\char -> char >= '0' && char <= '9') bytes
@@ -161,7 +161,7 @@ parseStagedPaths output
       (header, tabAndName)
         | B.length tabAndName > 1
         , [mode, object, stage] <- C.split ' ' header
-        , validMode mode, mode /= "000000", validObject object
+        , validMode mode, mode /= "000000", validObjectId object
         , stage `elem` ["0", "1", "2", "3"] -> Right (B.drop 1 tabAndName)
       _ -> invalid
 
@@ -172,6 +172,11 @@ parseConfig output = map split (nulTerminated output)
     split record = case C.break (== '\n') record of
       (key, value) | B.null value -> (key, Nothing)
                    | otherwise    -> (key, Just (B.drop 1 value))
+
+parseConfigRecords :: ByteString -> Either Trouble [(ByteString, Maybe ByteString)]
+parseConfigRecords output
+  | B.null output || B.last output == 0 = Right (parseConfig output)
+  | otherwise = Left "Git config returned incomplete records"
 
 -- | The kind of change between two modes; none when the path is on neither side.
 kindBetween :: ByteString -> ByteString -> Maybe ChangeKind
