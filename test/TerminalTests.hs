@@ -1493,10 +1493,16 @@ dashboardIntegrationTests = testGroup "settled dashboard"
                   settled terminal ["Manual | err", "No such file or directory", "Status | err", "held status witness"]
                   frame <- screen terminal
                   let identity = if repoName == "alpha" then "alpha" else "[#1]"
+                      alternate = if source == "stderr" then "stdout" else "stderr"
                       hasEvidence row = all (`B.isInfixOf` row)
-                        [identity, "Manual | err", "ok", source, "No such file or directory"]
+                        [identity, "Manual | err", alternate <> " ok", "No such file or directory"]
                   assertBool (C.unpack frame) (any hasEvidence (C.lines frame))
                   assertBool (C.unpack frame) (screenLineCount 80 frame <= 13)
+                  details <- B.concat <$> linesOfDetails terminal
+                  assertBool (C.unpack details) $
+                    (alternate <> " | ok") `B.isInfixOf` details
+                    && (source <> " | cat: " <> missing <> ": No such file or directory") `B.isInfixOf` details
+                  send terminal "d" >> menu terminal
               removeFile failure
   , testCase "compact budgets same-stream and mixed boundary evidence next to a failed status" $
       withSandbox $ \sandbox -> do
@@ -1525,6 +1531,80 @@ dashboardIntegrationTests = testGroup "settled dashboard"
               assertBool (C.unpack frame) $
                 any (\row -> all (`B.isInfixOf` row) ["alpha | Manual | err", "No such file or directory"]) (C.lines frame)
                 && screenLineCount 80 frame <= 13
+            removeFile marker
+  , testCase "compact selects real interior diagnostics among longer surrounding updates" $
+      withSandbox $ \sandbox -> do
+        _ <- newRepo sandbox "alpha"
+        let marker = sandboxRoot sandbox </> "status-failure"
+            missing = "absent-settings-file-" <> B.replicate 72 120
+            surroundings =
+              [ ("loading", "Exiting")
+              , ("loading application resources and repository preferences before the configuration lookup",
+                 "finished the application setup check and returning all the requested status information") ]
+        installGitWrapper sandbox
+          [ "if [ \"$3\" = status ] && [ -f \"$root/status-failure\" ]; then"
+          , "printf '%s\\0' \"$PWD\" \"$@\" > \"$root/calls/$$\""
+          , "echo 'fatal: status competition' >&2; exit 64; fi" ]
+        forM_ [False, True] $ \debug ->
+          withProductWindow 13 80 sandbox ["--debug" | debug] $ \terminal -> do
+            menu terminal
+            writeFile marker ""
+            forM_ ["stdout", "stderr"] $ \source ->
+              forM_ surroundings $ \(before, after) -> do
+                let channel = if source == "stderr" then " >&2" else ""
+                    catChannel = if source == "stdout" then " 2>&1" else ""
+                    command = "echo '" <> before <> "'" <> channel <> "; cat " <> missing <> catChannel
+                      <> "; echo '" <> after <> "'" <> channel <> "; exit 31"
+                    selected = source <> " | "
+                manualByMenu terminal command
+                settled terminal ["alpha | Manual | err", "No such file or directory",
+                  "alpha | Status | err", "status competition", "(D)etails"]
+                frame <- screen terminal
+                assertBool (C.unpack frame) $
+                  any (\row -> all (`B.isInfixOf` row) ["alpha | Manual | err", "No such file or directory"]) (C.lines frame)
+                  && screenLineCount 80 frame <= 13
+                full <- B.concat <$> linesOfDetails terminal
+                let fromBefore = snd (B.breakSubstring (selected <> before) full)
+                    fromError = snd (B.breakSubstring (selected <> "cat: " <> missing <> ": No such file or directory") fromBefore)
+                assertBool (C.unpack full) (not (B.null fromBefore) && not (B.null fromError)
+                  && (selected <> after) `B.isInfixOf` fromError)
+                send terminal "d" >> menu terminal
+            removeFile marker
+  , testCase "finite table padding follows displayed paths and long selected names have references" $
+      withSandbox $ \sandbox -> do
+        alpha <- newRepo sandbox "alpha"
+        let longName = replicate 225 'z'
+            marker = sandboxRoot sandbox </> "status-failure"
+        long <- newRepo sandbox longName
+        installGitWrapper sandbox
+          [ "if [ \"$3\" = status ] && [ -f \"$root/status-failure\" ]; then"
+          , "printf '%s\\0' \"$PWD\" \"$@\" > \"$root/calls/$$\""
+          , "echo 'fatal: status competition' >&2; exit 64; fi" ]
+        forM_ [False, True] $ \debug ->
+          withProductWindow 13 80 sandbox ["--debug" | debug] $ \terminal -> do
+            menu terminal
+            filterBy terminal "n" "alpha"
+            writeFile marker ""
+            forgetCalls sandbox
+            manualByMenu terminal "touch picked-alpha; echo 'fatal: alpha action witness' >&2; exit 37"
+            settled terminal ["alpha | Manual | err", "alpha action witness", "alpha | Status | err", "status competition"]
+            checkRow terminal "alpha" "err"
+            frame <- screen terminal
+            assertBool (C.unpack frame) (screenLineCount 80 frame <= 13)
+            refreshes sandbox >>= (@?= [repoPath alpha])
+            doesFileExist (repoPath long </> "picked-alpha") >>= (@?= False)
+            clearFilters terminal
+            filterBy terminal "n" "zzzzzzzz"
+            forgetCalls sandbox
+            manualByMenu terminal "touch picked-long; echo 'fatal: long path action witness' >&2; exit 38"
+            settled terminal ["[#2]", "Manual | err", "long path action witness", "Status | err", "status competition"]
+            checkRow terminal "[#2]" "err"
+            narrowed <- screen terminal
+            assertBool (C.unpack narrowed) (screenLineCount 80 narrowed <= 13)
+            refreshes sandbox >>= (@?= [repoPath long])
+            doesFileExist (repoPath alpha </> "picked-long") >>= (@?= False)
+            details <- B.concat <$> linesOfDetails terminal
+            assertBool (C.unpack details) (("[#2] " <> C.pack longName) `B.isInfixOf` details)
             removeFile marker
   , testCase "compact references distinguish similar paths and survive filtering" $
       withSandbox $ \sandbox -> do
@@ -1684,6 +1764,18 @@ dashboardIntegrationTests = testGroup "settled dashboard"
           readDetails terminal ["Commit & Push:", "but NOT pushed", "remote-rejected-witness", "compact status failure"]
           committed sandbox path >>= (@?= [("a", Modified)])
           fixtureGit sandbox (repoRemote repo) ["show-ref"] >>= (@?= before)
+  , testCase "opaque output stays safe without displacing a readable escaped message" $
+      withSandbox $ \sandbox -> do
+        _ <- newRepo sandbox "alpha"
+        forM_ [False, True] $ \debug ->
+          withProductWindow 13 80 sandbox ["--debug" | debug] $ \terminal -> do
+            menu terminal
+            manualByMenu terminal "printf '\\377\\033[2J\\n' >&2; exit 31"
+            settled terminal ["alpha | Manual | err", "\\xff\\x1b[2J", "Exited with status 31"]
+            manualByMenu terminal
+              "printf '\\033[31mPermission denied while opening the local settings file\\n' >&2; printf '\\377\\033[2J\\n' >&2; exit 31"
+            settled terminal ["alpha | Manual | err", "Permission denied"]
+            readDetails terminal ["\\x1b[31mPermission denied", "\\xff\\x1b[2J", "Exited with status 31"]
   , testCase "small dashboard prioritizes failure and can page to retained Manual output" $
       withSandbox $ \sandbox -> do
         _ <- newRepo sandbox "alpha-good"

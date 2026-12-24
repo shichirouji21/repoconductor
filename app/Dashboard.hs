@@ -3,19 +3,20 @@ module Dashboard
   ( Choice(..), RepoAction(..), TagEdit(..), ActionSelection(..)
   , actionSelection, manualChoice, startupChoice, refreshTargets, actionName, switchArguments
   , Report(..), Cause(..), CauseSource(..), Importance(..), operationCause, labelCause
-  , Recent(..), Results, emptyResults, recordActions, recordStatus
+  , rankCauses, Recent(..), Results, emptyResults, recordActions, recordStatus
   , reports, failedAt, publicationResult, commandReport
   ) where
 
 import Capture (Captured(..), CommandResult(..), Stream(..), StreamEnd(..))
 import qualified Data.ByteString as B
-import Data.Char (isSpace, toLower)
-import Data.List (isPrefixOf, nubBy, partition, sortOn)
+import Data.Char (isAlphaNum, isHexDigit, isSpace, toLower)
+import Data.List (isPrefixOf, partition, sortOn)
 import qualified Data.List as List
-import Data.Function (on)
 import qualified Data.Map.Strict as Map
 import Data.Map.Strict (Map)
 import Data.Maybe (catMaybes)
+import Data.Ord (Down(..))
+import qualified Data.Set as Set
 import Publish.Model (Outcome(..))
 import Publish.Text (Charset, pathBytes, showText)
 import System.Exit (ExitCode(..))
@@ -70,9 +71,9 @@ switchArguments :: String -> [String]
 switchArguments branch = ["switch", "--", branch]
 
 data CauseSource = StdoutCause | StderrCause | OperationCause
-  deriving (Eq, Show)
+  deriving (Eq, Ord, Show)
 
-data Importance = OperationFact | Salient | FinalLine | InitialLine
+data Importance = OperationFact | Salient | DiagnosticForm | FinalLine | InitialLine | InteriorLine | OpaqueLine
   deriving (Eq, Ord, Show)
 
 data Cause = Cause
@@ -89,6 +90,39 @@ labelCause (Cause source _ message) = case source of
   StdoutCause -> "stdout | " ++ message
   StderrCause -> "stderr | " ++ message
   OperationCause -> message
+
+-- | Rank distinct retained evidence for the compact view. A command/path
+-- diagnostic and explicit causes outrank ordinary prose. Among other lines,
+-- prefer distinct readable content over repetition or mere line length.
+rankCauses :: [Cause] -> [Cause]
+rankCauses = sortOn priority . Map.elems . Map.fromListWith stronger
+  . map (\cause -> ((causeSource cause, causeText cause), cause))
+  where
+    stronger one other = if priority one < priority other then one else other
+    priority cause =
+      let text = causeText cause
+          strength = case importance cause of
+            OperationFact -> 0 :: Int
+            Salient | "conflict" `isPrefixOf` map toLower text -> 1
+            Salient -> 2
+            DiagnosticForm -> 3
+            _ -> 4
+          readable = evidenceText text
+          diversity = Set.size (Set.fromList (map toLower (filter isAlphaNum readable)))
+          escaped = null readable
+      in (strength, escaped, Down diversity, importance cause)
+
+-- Ignore encoded control prefixes for ranking, never for retained output.
+-- An escaped color or bad byte does not make the message after it opaque.
+evidenceText :: String -> String
+evidenceText text = case dropWhile isSpace text of
+  '\\' : 'x' : '1' : 'b' : '[' : more ->
+    evidenceText (drop 1 (dropWhile (\c -> c < '@' || c > '~') more))
+  '\\' : 'x' : a : b : more | isHexDigit a && isHexDigit b -> evidenceText more
+  '\\' : 'u' : '{' : more | (digits, '}' : rest) <- span isHexDigit more, not (null digits) ->
+    evidenceText rest
+  '\\' : 't' : more -> evidenceText more
+  remaining -> remaining
 
 data Report = Report
   { operation :: String
@@ -161,17 +195,15 @@ commandReport charset label resultOfCommand = case resultOfCommand of
       problem = code /= ExitSuccess || any ((/= Complete) . streamEnd) [capturedOut output, capturedErr output]
       exit = ["Exited successfully" | code == ExitSuccess && problem] ++ statusText code
       format source stream =
-        let (causes, retained) = renderStream charset problem source stream
+        let (causes, retained) = renderStream charset source stream
             issue = streamIssue charset (streamEnd stream)
             notes = map (labelCause . Cause source OperationFact)
               (["output truncated" | streamTruncated stream] ++ catMaybes [issue])
-            brief = map labelCause causes ++ notes
+            brief = map labelCause (take 1 (rankCauses causes)) ++ notes
         in (causes, Cause source OperationFact <$> issue, brief, retained ++ notes, notes)
       (outCauses, outIssue, outBrief, outFull, outNotes) = format StdoutCause (capturedOut output)
       (errCauses, errIssue, errBrief, errFull, errNotes) = format StderrCause (capturedErr output)
-      byMeaning cause =
-        (not ("conflict" `isPrefixOf` map toLower (causeText cause)), importance cause, length (causeText cause))
-      candidates = sortOn byMeaning (outCauses ++ errCauses)
+      candidates = outCauses ++ errCauses
       issues = catMaybes [outIssue, errIssue]
       explanationsForCommand
         | code == ExitSuccess && not (null issues) = issues ++ candidates
@@ -184,33 +216,42 @@ commandReport charset label resultOfCommand = case resultOfCommand of
       | code < 0 = ["Terminated by signal " ++ show (negate code)]
       | otherwise = ["Exited with status " ++ show code]
 
-renderStream :: Charset -> Bool -> CauseSource -> Stream -> ([Cause], [String])
-renderStream charset problem source output =
-  (map (uncurry (Cause source)) chosen, retained)
+renderStream :: Charset -> CauseSource -> Stream -> ([Cause], [String])
+renderStream charset source output =
+  (map (\text -> Cause source (importanceOf text) text) (nonempty (rendered ++ samples)), retained)
   where
     pieces = streamPieces output
     rendered = concatMap (showText charset) pieces
-    selected = concatMap (showText charset) (streamImportant output)
+    selected = Set.fromList (filter specific (concatMap (showText charset) (streamImportant output)))
     nonempty = filter (not . all isSpace)
     specific text = text /= "fatal: Could not read from remote repository."
-    readable text = not (any (`isPrefixOf` dropWhile isSpace text) ["\\x", "\\u{"])
-
+    readable = not . null . evidenceText
     candidates = case nonempty (filter readable rendered) of
       [] -> nonempty rendered
       text -> text
-    boundary = case candidates of
-      [] -> []
-      first : rest -> [(FinalLine, List.foldl' (\_ text -> text) first rest), (InitialLine, first)]
-    marked = [(Salient, text) | text <- reverse selected, specific text, not (all isSpace text)]
-    chosen = nubBy ((==) `on` snd) (if problem then marked ++ boundary else reverse boundary)
+    beginning = case candidates of first : _ -> Just first; [] -> Nothing
+    ending = List.foldl' (\_ text -> Just text) Nothing candidates
+    importanceOf text
+      | Set.member text selected = Salient
+      | isDiagnostic (evidenceText text) = DiagnosticForm
+      | not (readable text) = OpaqueLine
+      | Just text == ending = FinalLine
+      | Just text == beginning = InitialLine
+      | otherwise = InteriorLine
+    isDiagnostic text = case break (== ':') text of
+      (program, ':' : ' ' : remaining) | not (null program) -> case break (== ':') remaining of
+        (context, ':' : ' ' : message) -> not (null context || null message)
+        _ -> False
+      _ -> False
     line = labelCause . Cause source OperationFact
     render = map line . showText charset
     retained = case pieces of
       [front, back] | streamTruncated output ->
         render front ++ [line "output omitted between retained portions"] ++ extra ++ render back
       _ -> concatMap render pieces
-    extra = concatMap render
-      [candidate | candidate <- streamImportant output, not (any (B.isInfixOf candidate) pieces)]
+    extraPieces = [candidate | candidate <- streamImportant output, not (any (B.isInfixOf candidate) pieces)]
+    samples = concatMap (showText charset) extraPieces
+    extra = concatMap render extraPieces
 
 streamIssue :: Charset -> StreamEnd -> Maybe String
 streamIssue charset ending = case ending of
