@@ -1753,6 +1753,69 @@ dashboardIntegrationTests = testGroup "settled dashboard"
           send terminal "u" >> menu terminal
           row terminal ["queried", "HEAD", "3"]
           checkedCalls ["tag"]
+  , testCase "failed exact-tag listing keeps tag names separate from real diagnostics" $
+      forM_ [False, True] $ \debug -> withSandbox $ \sandbox -> do
+        repo <- newRepo sandbox "listed"
+        let path = repoPath repo
+            flag = sandboxRoot sandbox </> "tag-listing-fault"
+            heading = "listed | Status exact tag | err"
+            stderrReason = "stderr | fatal: tag enumeration interrupted"
+            stdoutReason = "stdout | cat: ./absent-exact-tag-inventory: No such file or directory"
+            withoutRecords frame = assertBool (C.unpack frame)
+              (not (any (`B.isInfixOf` frame) ["connection", "refused"]))
+        _ <- fixtureGit sandbox path ["switch", "--detach"]
+        _ <- fixtureGit sandbox path ["config", "column.tag", "always"]
+        _ <- fixtureGit sandbox path ["config", "color.ui", if debug then "always" else "never"]
+        oid <- fixtureGit sandbox path ["rev-parse", "HEAD"]
+        let tagCall = ["tag", "--no-column", "--points-at", oid]
+            describeCall = ["describe", "--tags", "--exact-match", oid]
+            checkLookups expected = do
+              refreshes sandbox >>= (@?= [path])
+              calls <- recordedCalls sandbox
+              sort [args | Call _ ("-C" : dir : args@(name : _)) <- calls, dir == C.pack path,
+                name `elem` ["tag", "describe"]] @?= sort expected
+        installGitWrapper sandbox
+          [ "if [ \"$1\" = -C ] && [ \"$3\" = tag ] && [ -f \"$root/tag-listing-fault\" ]; then"
+          , "  \"$root/bin/git-recorder\" \"$@\" > \"$root/forwarded-tag-list\" || exit \"$?\""
+          , "  cat \"$root/forwarded-tag-list\""
+          , "  if [ \"$(cat \"$root/tag-listing-fault\")\" = stdout ]; then cat ./absent-exact-tag-inventory 2>&1; fi"
+          , "  echo 'fatal: tag enumeration interrupted' >&2; exit 73; fi" ]
+        withProductWindow 40 120 sandbox ["--debug" | debug] $ \terminal -> do
+          menu terminal
+          checkRow terminal "listed" "HEAD"
+          checkRow terminal "listed" "ok"
+          _ <- fixtureGit sandbox path ["tag", "connection"]
+          _ <- fixtureGit sandbox path ["tag", "-am", "annotated enumeration fixture", "refused"]
+          let pointArgs = ["tag", "--points-at", C.unpack oid]
+          columns <- fixtureGit sandbox path pointArgs
+          (map C.words (C.lines columns)) @?= [["connection", "refused"]]
+          chosen <- fixtureGit sandbox path ["describe", "--tags", "--exact-match", C.unpack oid]
+          chosen @?= "refused"
+          write path "a" "modified while tag enumeration fails\n"
+          forM_ ["stderr", "stdout"] $ \fault -> do
+            writeFile flag fault
+            forgetCalls sandbox
+            send terminal "u" >> menu terminal
+            let reasons = [heading, "Exited with status 73", stderrReason] ++ [stdoutReason | fault == "stdout"]
+            settled terminal reasons
+            checkRow terminal "listed" "HEAD"
+            checkRow terminal "listed" "ok"
+            checkRow terminal "listed" "err"
+            screen terminal >>= withoutRecords
+            details <- B.intercalate "\n" <$> linesOfDetails terminal
+            assertBool (C.unpack details) (all (`B.isInfixOf` details) reasons)
+            withoutRecords details
+            send terminal "d" >> menu terminal
+            B.readFile (sandboxRoot sandbox </> "forwarded-tag-list") >>= (@?= "connection\nrefused\n")
+            checkLookups [tagCall]
+          removeFile flag
+          forgetCalls sandbox
+          send terminal "u" >> menu terminal
+          checkRow terminal "listed" chosen
+          checkRow terminal "listed" "1"
+          checkLookups [tagCall, describeCall]
+          recovered <- screen terminal
+          assertBool (C.unpack recovered) (not (heading `B.isInfixOf` recovered))
   , testCase "a non-Git script refreshes frozen targets, and tags and empty selection do not" $
       withSandbox $ \sandbox -> do
         one <- newRepo sandbox "target-one"

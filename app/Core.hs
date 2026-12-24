@@ -263,7 +263,7 @@ readRepoStatus charset directory = do
     readExactTag oid = do
       let label = "Status exact tag"
           object = C.unpack oid
-      tags <- query RefLines label ["tag", "--points-at", object] tagPresent
+      tags <- query RefLines label ["tag", "--no-column", "--points-at", object] tagPresent
       case tags of
         Left problem -> return (Left problem)
         Right False -> return (Right "HEAD")
