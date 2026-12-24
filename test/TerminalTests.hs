@@ -2756,8 +2756,10 @@ publishTransportTests = testGroup "publication transport"
           [ (if query == "status" then "if [ \"$1 $2\" = '--no-optional-locks status' ]"
                 else "if [ \"$1 $2 $3\" = '-c diff.autoRefreshIndex=false diff' ]") ++ " && [ -f \"$root/revalidate\" ]; then"
           , "  printf '%s\\0' \"$PWD\" \"$@\" > \"$root/calls/$$\""
-          , if malformed then "  cat \"$root/invalid-record\"; exit 0; fi"
-              else "  cat \"$root/query-diagnostic\" >&2; exit 67; fi" ]
+          , if malformed then
+              (if query == "status" then "  \"$root/bin/real-git\" \"$@\" || exit \"$?\"; " else "  ")
+              ++ "cat \"$root/invalid-record\"; exit 0; fi"
+            else "  cat \"$root/query-diagnostic\" >&2; exit 67; fi" ]
         before <- snapshot sandbox path
         withProductWindow 28 120 sandbox [] $ \terminal -> do
           menu terminal
