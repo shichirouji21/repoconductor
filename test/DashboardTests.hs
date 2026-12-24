@@ -2,7 +2,7 @@
 
 module DashboardTests (dashboardTests) where
 
-import Capture (Captured(..), CommandResult(..), InputStatus(..), Stream(..), StreamEnd(..))
+import Capture (Captured(..), CommandResult(..), InputStatus(..), LineSample(..), Stream(..), StreamEnd(..))
 import Dashboard
 import qualified Data.ByteString as B
 import Data.List (isInfixOf)
@@ -80,8 +80,8 @@ dashboardTests = testGroup "dashboard decisions"
       reports (recordActions (onAlpha (Just refused)) known) @?=
         [(alpha, Recent False refused), (alpha, Recent False failedRefresh)]
   , testCase "reports keep stream labels, escape raw bytes, and disclose both limits" $ do
-      let out = Stream ["fetch noise\n", "\ESC[2J\255\n"] ["CONFLICT (content): in file"] True PipeStillOpen
-          err = Stream ["stderr witness\n"] [] False Complete
+      let out = Stream ["fetch noise\n", "\ESC[2J\255\n"] [LineSample 12 "CONFLICT (content): in file" False] True PipeStillOpen (8192, True)
+          err = Stream ["stderr witness\n"] [] False Complete (0, True)
           report = commandReport Utf8 "Pull" (Exited (ExitFailure 9) (Captured out err Nothing NoFeed))
       summary report @?=
         [ "Exited with status 9", "stdout | CONFLICT (content): in file", "stdout | output truncated"
@@ -115,11 +115,11 @@ dashboardTests = testGroup "dashboard decisions"
   , testCase "ranking can find a real interior diagnostic among longer progress" $ do
       let longer = "loading application resources and repository preferences before continuing with additional checks"
           reason = "cat: settings: No such file or directory"
-          stdoutStream = Stream [B.concat [longer, "\n", reason, "\nchecking again\n"]] [] False Complete
+          stdoutStream = Stream [B.concat [longer, "\n", reason, "\nchecking again\n"]] [] False Complete (0, True)
           stdoutReport = commandReport Utf8 "Manual" (Exited (ExitFailure 1) (Captured stdoutStream blank Nothing NoFeed))
           specific = "fatal: missing fixture remote is not a git repository"
           gitStream = Stream ["fatal: Could not read from remote repository.\n", specific <> "\n"]
-            ["fatal: Could not read from remote repository.", specific] True Complete
+            [LineSample 0 "fatal: Could not read from remote repository." False, LineSample 4096 specific False] True Complete (4096, True)
           gitReport = commandReport Utf8 "Fetch" (Exited (ExitFailure 128) (Captured blank gitStream Nothing NoFeed))
       take 1 (rankCauses (explanations stdoutReport))
         @?= [Cause StdoutCause DiagnosticForm "cat: settings: No such file or directory"]
@@ -150,5 +150,5 @@ dashboardTests = testGroup "dashboard decisions"
     failedAction = Report "Pull" Failed ["conflict"] [] [operationCause "conflict"] [] []
     cleanAction = Report "Pull" Succeeded [] [] [] [] []
     failedRefresh = Report "Status" Failed ["Git did not start"] [] [operationCause "Git did not start"] [] []
-    blank = Stream [] [] False Complete
+    blank = Stream [] [] False Complete (0, True)
     emptyCapture = Captured blank blank Nothing NoFeed

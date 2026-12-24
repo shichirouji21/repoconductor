@@ -2302,16 +2302,20 @@ publishTransportTests = testGroup "publication transport"
           readDetails terminal ["Index inspection (git diff-index): stderr | index-inspection-witness ***", "they may still be staged: new"]
           assertQueryCanariesHidden terminal
   , testCase "failed push retains safe distance diagnostics from either stream without retrying" $
-      forM_ ["stdout", "stderr", "both", "raw", "mixed", "incomplete", "malformed" :: String] $ \source -> withSandbox $ \sandbox -> do
+      forM_ ["stdout", "stderr", "both", "long", "raw", "mixed", "incomplete", "malformed" :: String] $ \source -> withSandbox $ \sandbox -> do
         repo <- newRepo sandbox "distanced"
         let path = repoPath repo
             diagnosis = "echo 'fatal: DISTANCE-WITNESS BEGIN-QUERY-CREDENTIAL-END'"
             second = "echo 'warning: secondary distance witness BEGIN-QUERY-%43REDENTIAL-END' >&2"
+            longOperand = concatMap (('/' :) . replicate 172) ("abcd" :: String)
             (output, reasons) = case source of
               "stdout" -> (diagnosis ++ "; exit 42", ["stdout | fatal: DISTANCE-WITNESS ***"])
               "stderr" -> (diagnosis ++ " >&2; exit 42", ["stderr | fatal: DISTANCE-WITNESS ***"])
               "both" -> (diagnosis ++ "; " ++ second ++ "; exit 42",
                 ["stdout | fatal: DISTANCE-WITNESS ***", "stderr | warning: secondary distance witness ***"])
+              "long" -> ("echo 'fatal: long-readback-witness BEGIN-QUERY-CREDENTIAL-END [line middle omitted] "
+                ++ longOperand ++ ": Permission denied'; exit 42",
+                ["stdout | fatal: long-readback-witness *** [line middle omitted]", "Permission denied"])
               "raw" -> ("echo 'unclassified-machine-value'; exit 42", ["stdout | Unclassified stdout was withheld"])
               "mixed" -> ("printf 'machine-path\\0fatal: false-record-witness BEGIN-QUERY-CREDENTIAL-END\\n'; " ++ second ++ "; exit 42",
                 ["stderr | warning: secondary distance witness ***"])
@@ -2570,7 +2574,7 @@ publishTransportTests = testGroup "publication transport"
           settled terminal ["failing | Commit & Push | err", "rejected | Commit & Push | err", "green | Status | err"]
   , testCase "compact publish reports the incomplete feed stage and its real index effects" $
       forM_ [(False, "none"), (True, "none"), (True, "stderr"), (True, "stdout"),
-        (True, "record"), (True, "malformed" :: String)] $ \(cleanup, readbackFault) ->
+        (True, "long"), (True, "record"), (True, "malformed" :: String)] $ \(cleanup, readbackFault) ->
         withSandbox $ \sandbox -> do
           repo <- newRepo sandbox "alpha"
           let path = repoPath repo
@@ -2578,11 +2582,14 @@ publishTransportTests = testGroup "publication transport"
               option = if cleanup then "--force-remove" else "--add"
               statusMarker = sandboxRoot sandbox </> "forced-status-failure"
               unreadable = readbackFault /= "none"
+              longOperand = concatMap (('/' :) . replicate 172) ("abcd" :: String)
               (reply, reason) = case readbackFault of
                 "stderr" -> ("echo 'error: index-readback-witness BEGIN-QUERY-%43REDENTIAL-END' >&2; exit 67; fi",
                   "stderr | error: index-readback-witness ***")
                 "stdout" -> ("echo 'error: index-readback-witness BEGIN-QUERY-CREDENTIAL-END'; exit 67; fi",
                   "stdout | error: index-readback-witness ***")
+                "long" -> ("echo 'error: long-index-witness BEGIN-QUERY-CREDENTIAL-END " ++ longOperand ++ ": Permission denied'; exit 67; fi",
+                  "stdout | error: long-index-witness ***")
                 "record" -> ("printf 'false-index-path\\0error: false-index-note\\n'; exit 67; fi",
                   "stdout | Unclassified stdout was withheld")
                 _ -> ("printf 'invalid-index-record BEGIN-QUERY-CREDENTIAL-END'; exit 0; fi",
@@ -2644,6 +2651,12 @@ publishTransportTests = testGroup "publication transport"
             when cleanup $ assertBool (C.unpack evidence) (all (`B.isInfixOf` evidence) ["precommit-refusal", "review-the-title"])
             when unreadable $ do
               assertBool (C.unpack evidence) (("Index readback (git ls-files): " <> reason) `B.isInfixOf` B.concat (C.lines evidence))
+              when (readbackFault == "long") $ do
+                following <- forM [4 .. 6 :: Int] $ \page -> do
+                  send terminal "n" >> waitFor terminal ("Details " <> C.pack (show page) <> "/") >> waitKeyRead terminal
+                  screen terminal
+                let observed = B.concat (concatMap (take 4 . drop 4 . C.lines) (pages ++ [lastPage] ++ following))
+                assertBool (C.unpack observed) ("Permission denied" `B.isInfixOf` observed)
               assertQueryCanariesHidden terminal
               raw <- transcript terminal
               assertBool "machine index contents reached the terminal" $

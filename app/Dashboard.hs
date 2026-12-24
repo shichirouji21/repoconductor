@@ -7,7 +7,7 @@ module Dashboard
   , reports, resultAt, publicationResult, commandReport
   ) where
 
-import Capture (Captured(..), CommandResult(..), Stream(..), StreamEnd(..))
+import Capture (Captured(..), CommandResult(..), Stream(..), StreamEnd(..), streamImportant)
 import qualified Data.ByteString as B
 import Data.Char (isAlphaNum, isDigit, isSpace, toLower)
 import Data.List (mapAccumL, partition, sortOn)

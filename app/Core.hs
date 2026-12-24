@@ -137,7 +137,7 @@ runRepoAction charset action directory = commandReport charset (actionName actio
   where
     inDirectory processSpec = processSpec { cwd = Just directory }
     git arguments = capture TerminalInput Diagnostics (inDirectory (proc "git" arguments))
-    noOutput = let empty = Stream [] [] False Complete in Captured empty empty Nothing NoFeed
+    noOutput = let empty = Stream [] [] False Complete (0, True) in Captured empty empty Nothing NoFeed
 
 tryIO :: IO a -> IO (Either IOException a)
 tryIO = try

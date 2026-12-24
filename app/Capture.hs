@@ -4,6 +4,7 @@
 -- | The direct child determines the exit status. Its pipes may belong to other processes by then.
 module Capture
   ( Input(..), InputStatus(..), StdoutMode(..), CommandResult(..), Captured(..), Stream(..), StreamEnd(..)
+  , LineSample(..), streamImportant
   , capture, captureMasked, withoutMachineStdout, failedReadbackDiagnostics, retainedBytes, drainGrace
   ) where
 
@@ -16,6 +17,7 @@ import qualified Data.ByteString as B
 import qualified Data.ByteString.Char8 as C
 import Data.Char (isAlphaNum, isSpace)
 import Data.IORef (IORef, modifyIORef', newIORef, readIORef, writeIORef)
+import qualified Data.Map.Strict as Map
 import DiagnosticEvidence (SamplePriority(DiagnosticSample), diagnosticCue, explicitDiagnostic, samplePriority)
 import System.Exit (ExitCode(..))
 import Publish.Diagnostic (Redactor, redact, redactor)
@@ -48,10 +50,20 @@ data Captured = Captured
 
 data Stream = Stream
   { streamPieces :: [ByteString]       -- ^ Separate pieces have a gap between them.
-  , streamImportant :: [ByteString]
+  , streamSamples :: [LineSample]
   , streamTruncated :: Bool
   , streamEnd :: StreamEnd
+  , streamTail :: (Int, Bool)          -- ^ Projected offset and whether it starts at a line boundary.
   } deriving (Eq, Show)
+
+data LineSample = LineSample
+  { sampleOffset :: !Int
+  , sampleText :: !ByteString
+  , sampleHasGap :: !Bool
+  } deriving (Eq, Show)
+
+streamImportant :: Stream -> [ByteString]
+streamImportant = map sampleText . streamSamples
 
 data StreamEnd = Complete | PipeStillOpen | ReadFailed String
   deriving (Eq, Show)
@@ -62,7 +74,7 @@ withoutMachineStdout :: CommandResult -> CommandResult
 withoutMachineStdout result = case result of
   Exited code output ->
     let stdoutProjection = capturedOut output
-    in Exited code output { capturedOut = stdoutProjection { streamPieces = [], streamImportant = [] }
+    in Exited code output { capturedOut = stdoutProjection { streamPieces = [], streamSamples = [] }
                           , completeStdout = Nothing }
   _ -> result
 
@@ -77,18 +89,49 @@ failedReadbackDiagnostics result = case result of
         raw = completeStdout output
         candidates
           | Just bytes <- raw, not (B.elem 0 bytes || ":" `B.isPrefixOf` bytes || "\n:" `B.isInfixOf` bytes) =
-              filter wholeDiagnostic (streamImportant stdoutProjection)
+              stdoutDiagnostics stdoutProjection
           | otherwise = []
         emitted = maybe (any (not . B.null) (streamPieces stdoutProjection)) (not . B.null) raw
         noStderr = all (C.all isSpace) (streamPieces stderrProjection ++ streamImportant stderrProjection)
         shown
           | null candidates = ["Unclassified stdout was withheld" | emitted && noStderr]
           | otherwise = candidates
-    in Exited code output { capturedOut = stdoutProjection { streamPieces = [C.unlines shown | not (null shown)]
-                                                           , streamImportant = [] }
+    in Exited code output { capturedOut = stdoutProjection { streamPieces = [C.intercalate "\n" shown | not (null shown)]
+                                                           , streamSamples = [] }
                           , completeStdout = Nothing }
   _ -> withoutMachineStdout result
-  where wholeDiagnostic bytes = not (lineGap `B.isInfixOf` bytes) && explicitDiagnostic (C.unpack bytes)
+
+-- Prefer a complete edge line over the bounded sample taken from that same
+-- projected occurrence. A sampled gap is metadata, not a string heuristic.
+stdoutDiagnostics :: Stream -> [ByteString]
+stdoutDiagnostics output =
+  [ sampleText line | line <- Map.elems (byOffset edgeLines `Map.union` byOffset (streamSamples output))
+  , eligible line ]
+  where
+    eligible line
+      | sampleHasGap line =
+          let text = sampleText line
+          in explicitDiagnostic (C.unpack (B.take lineHeadBytes text))
+               (C.unpack (B.drop (lineHeadBytes + B.length lineGap) text))
+      | otherwise = explicitDiagnostic (C.unpack (sampleText line)) ""
+    byOffset = Map.fromList . map (\line -> (sampleOffset line, line))
+    edgeLines = case streamPieces output of
+      [complete] -> completeLines True 0 complete
+      [headPiece, tailPiece] | fst (streamTail output) == B.length headPiece ->
+        completeLines True 0 (headPiece <> tailPiece)
+      [headPiece, tailPiece] -> completeLines False 0 headPiece ++ tailLines tailPiece
+      _ -> []
+    tailLines tailPiece
+      | atBoundary = completeLines True offset tailPiece
+      | otherwise = case C.break (== '\n') tailPiece of
+          (fragment, rest) -> completeLines True (offset + B.length fragment + 1) (B.drop 1 rest)
+      where (offset, atBoundary) = streamTail output
+
+completeLines :: Bool -> Int -> ByteString -> [LineSample]
+completeLines final offset bytes = case C.break (== '\n') bytes of
+  (line, rest)
+    | B.null rest -> [LineSample offset line False | final && not (B.null line)]
+    | otherwise -> LineSample offset line False : completeLines final (offset + B.length line + 1) (B.drop 1 rest)
 
 -- | Time for both pipes together once the direct exit has been observed, in microseconds.
 drainGrace :: Int
@@ -208,18 +251,20 @@ data Buffer = Buffer
   , back :: !ByteString
   , clipped :: !Bool
   , partialLine :: !PendingLine
-  , interesting :: ![(SamplePriority, ByteString)]
+  , interesting :: ![(SamplePriority, LineSample)]
+  , projectedBytes :: !Int
+  , tailAtBoundary :: !Bool
   , chunks :: ![ByteString]
   , end :: !StreamEnd
   }
 
 emptyBuffer :: Buffer
-emptyBuffer = Buffer B.empty B.empty False emptyLine [] [] PipeStillOpen
+emptyBuffer = Buffer B.empty B.empty False (emptyLine 0) [] 0 True [] PipeStillOpen
 
-data PendingLine = PendingLine !ByteString !ByteString !Bool
+data PendingLine = PendingLine !Int !ByteString !ByteString !Bool
 
-emptyLine :: PendingLine
-emptyLine = PendingLine B.empty B.empty False
+emptyLine :: Int -> PendingLine
+emptyLine offset = PendingLine offset B.empty B.empty False
 
 lineHeadBytes :: Int
 lineHeadBytes = lineBytes `div` 2
@@ -249,28 +294,40 @@ drain projection keepAll handle buffer = do
 
 append :: ByteString -> Buffer -> Buffer
 append bytes buffer = buffer
-  { front = front buffer <> first
-  , back = B.copy (B.takeEnd suffixBytes lastBytes)
+  { front = beginning
+  , back = B.copy ending
   , clipped = clipped buffer || B.length lastBytes > suffixBytes
   , partialLine = pending
   , interesting = found
+  , projectedBytes = nextOffset
+  , tailAtBoundary = atBoundary
   }
   where
     (first, rest) = B.splitAt (prefixBytes - B.length (front buffer)) bytes
+    beginning = front buffer <> first
     lastBytes = back buffer <> rest
-    (pending, found) = collectLines (partialLine buffer) (interesting buffer) bytes
+    ending = B.takeEnd suffixBytes lastBytes
+    dropped = B.length lastBytes - B.length ending
+    atBoundary
+      | dropped > 0 = B.index lastBytes (dropped - 1) == 10
+      | not (B.null (back buffer)) = tailAtBoundary buffer
+      | otherwise = B.null beginning || B.last beginning == 10
+    at = projectedBytes buffer
+    nextOffset = at + B.length bytes
+    (pending, found) = collectLines at (partialLine buffer) (interesting buffer) bytes
 
-collectLines :: PendingLine -> [(SamplePriority, ByteString)] -> ByteString -> (PendingLine, [(SamplePriority, ByteString)])
-collectLines partial seen bytes =
+collectLines :: Int -> PendingLine -> [(SamplePriority, LineSample)] -> ByteString -> (PendingLine, [(SamplePriority, LineSample)])
+collectLines at partial seen bytes =
   let (part, remaining) = C.break (== '\n') bytes
       line = extendLine part partial
+      nextOffset = at + B.length part + 1
   in case B.uncons remaining of
        Nothing -> (line, seen)
-       Just (_, next) -> collectLines emptyLine (remember line seen) next
+       Just (_, next) -> collectLines nextOffset (emptyLine nextOffset) (remember line seen) next
 
 extendLine :: ByteString -> PendingLine -> PendingLine
-extendLine fragment (PendingLine beginning ending omitted) =
-  PendingLine (B.copy (beginning <> first)) (B.copy (B.takeEnd capacity lastBytes))
+extendLine fragment (PendingLine offset beginning ending omitted) =
+  PendingLine offset (B.copy (beginning <> first)) (B.copy (B.takeEnd capacity lastBytes))
     (omitted || B.length lastBytes > capacity)
   where
     capacity = lineBytes - lineHeadBytes
@@ -278,7 +335,7 @@ extendLine fragment (PendingLine beginning ending omitted) =
     lastBytes = ending <> rest
 
 lineEvidence :: PendingLine -> (ByteString, Maybe SamplePriority)
-lineEvidence (PendingLine beginning ending omitted)
+lineEvidence (PendingLine _ beginning ending omitted)
   | not omitted = (whole, samplePriority (C.unpack whole))
   | otherwise = (beginning <> lineGap <> lastBytes, max leadingCue endingCue)
   where
@@ -296,17 +353,17 @@ lineEvidence (PendingLine beginning ending omitted)
 
 -- Protect stronger evidence from later progress. Samples stay newest first
 -- so eviction can prefer the oldest peer without changing saved order.
-remember :: PendingLine -> [(SamplePriority, ByteString)] -> [(SamplePriority, ByteString)]
-remember pending seen = case rank of
+remember :: PendingLine -> [(SamplePriority, LineSample)] -> [(SamplePriority, LineSample)]
+remember pending@(PendingLine offset _ _ omitted) seen = case rank of
   Just priority
-    | any ((== line) . snd) seen -> seen
+    | any ((== line) . sampleText . snd) seen -> seen
     | length seen < importantLines -> keep priority seen
     | priority >= weakest -> keep priority (reverse (evict (reverse seen)))
   _ -> seen
   where
     (line, rank) = lineEvidence pending
     weakest = minimum (map fst seen)
-    keep priority samples = let !bytes = B.copy line in (priority, bytes) : samples
+    keep priority samples = let !sample = LineSample offset (B.copy line) omitted in (priority, sample) : samples
     evict [] = []
     evict (sample : older)
       | fst sample == weakest = older
@@ -316,7 +373,8 @@ stream :: Buffer -> Stream
 stream buffer = Stream
   { streamPieces = filter (not . B.null) $
       if clipped buffer then [front buffer, back buffer] else [front buffer <> back buffer]
-  , streamImportant = map snd (reverse (remember (partialLine buffer) (interesting buffer)))
+  , streamSamples = map snd (reverse (remember (partialLine buffer) (interesting buffer)))
   , streamTruncated = clipped buffer
   , streamEnd = end buffer
+  , streamTail = (projectedBytes buffer - B.length (back buffer), tailAtBoundary buffer)
   }

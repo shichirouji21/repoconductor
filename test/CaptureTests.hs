@@ -128,6 +128,33 @@ captureTests = testGroup "capture"
           not (any (`B.isInfixOf` projected) ["unclassified-output", "false-sample-boundary"])
         raw <- within "raw diff-style reply" (runShell sandbox MachineStdout "cat index-stdout; exit 42")
         readbackComplaint raw @?= "stdout | Unclassified stdout was withheld"
+  , testCase "readback diagnostics use genuine complete edges and ordered middle samples" $
+      withSandbox $ \sandbox -> do
+        let literal = "fatal: long edge with caf\xc3\xa9 [line middle omitted] " <> B.replicate 680 97 <> " Permission denied"
+            repeated = "warning: an actual repeated line"
+            crossing = "error: crosses the prefix cut " <> B.replicate 6000 98 <> " first ending"
+            middle = "fatal: " <> B.replicate 700 32 <> "genuine middle diagnostic with its own ending"
+            tailLong = "error: complete long tail " <> B.replicate 700 100 <> " third ending"
+            tailBoundaryWitness = "fatal: tail-boundary witness"
+            finalLine = "warning: final unterminated line"
+            tailEnd = C.unlines [tailLong, repeated] <> finalLine
+            tailStart = tailBoundaryWitness <> "\n"
+            fill = B.replicate (8192 - B.length tailStart - B.length tailEnd - 1) 122 <> "\n"
+            original = C.unlines [literal, repeated, crossing, middle]
+            short = C.unlines (literal : replicate 8 repeated) <> finalLine
+            path = sandboxRoot sandbox </> "retained-readback"
+            collect = within "ordered readback" (runShell sandbox MachineStdout "cat retained-readback; exit 42")
+        B.writeFile path short
+        uncut <- collect
+        C.lines (readbackComplaint uncut) @?= ("stdout | " <> literal) : replicate 8 repeated ++ [finalLine]
+        forM_ [False, True] $ \atBoundary -> do
+          let gap = B.replicate 20000 120 <> if atBoundary then "\n" else ""
+              raw = original <> gap <> tailStart <> fill <> tailEnd
+              expected = ["stdout | " <> literal, repeated, sampledLine crossing, sampledLine middle]
+                ++ [tailBoundaryWitness | atBoundary] ++ [tailLong, repeated, finalLine, "output truncated"]
+          B.writeFile path raw
+          cut <- collect
+          C.lines (readbackComplaint cut) @?= expected
   , testCase "complete machine stdout exceeds the diagnostic budget" $
       withSandbox $ \sandbox -> do
         let bytes = 40000
@@ -284,8 +311,8 @@ captureHost "isolation" = do
   where
     checkOutput result expectedOut expectedErr = case result of
       Exited ExitSuccess streams
-        | Stream [out] _ False Complete <- capturedOut streams
-        , Stream [err] _ False Complete <- capturedErr streams
+        | Stream [out] _ False Complete _ <- capturedOut streams
+        , Stream [err] _ False Complete _ <- capturedErr streams
         , out == expectedOut, err == expectedErr -> return ()
       _ -> fail ("isolation fixture capture " ++ show result)
 captureHost "interrupt" = do

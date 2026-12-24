@@ -39,10 +39,11 @@ gitPriority message
 specificGitCause :: String -> Bool
 specificGitCause = maybe False (>= GitSample) . gitPriority . map toLower . evidenceText
 
-explicitDiagnostic :: String -> Bool
-explicitDiagnostic text = case break (== ':') (evidenceText text) of
+explicitDiagnostic :: String -> String -> Bool
+explicitDiagnostic leading ending = case break (== ':') (evidenceText leading) of
   (level, ':' : space : message) ->
-    isSpace space && any (not . isSpace) message && map toLower level `elem` ["fatal", "error", "warning"]
+    isSpace space && map toLower level `elem` ["fatal", "error", "warning"]
+      && (any (not . isSpace) message || any (not . isSpace) ending)
   _ -> False
 
 -- Conventional diagnostics help select retained evidence and compact previews. These cues say
