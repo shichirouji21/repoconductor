@@ -194,7 +194,10 @@ parserTests = testGroup "Git's output"
 
 nameTests :: TestTree
 nameTests = testGroup "names on the screen"
-  [ testCase "ordinary names stay as they are" $ do
+  [ testCase "literal reference-like names and literal quotes are distinct" $ do
+      showRepository Utf8 "[#2] project" @?= "\"[#2] project\""
+      showRepository Utf8 "\"[#2] project\"" @?= "\"\\\"[#2] project\\\"\""
+  , testCase "ordinary names stay as they are" $ do
       showName Utf8 "src/Main file.hs" @?= "src/Main file.hs"
       showName Utf8 "caf\xc3\xa9" @?= "caf\233"
   , testCase "what acts on the terminal is spelled out" $ do

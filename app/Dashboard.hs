@@ -10,7 +10,7 @@ module Dashboard
 import Capture (Captured(..), CommandResult(..), Stream(..), StreamEnd(..))
 import qualified Data.ByteString as B
 import Data.Char (isAlphaNum, isDigit, isHexDigit, isSpace, toLower)
-import Data.List (isPrefixOf, partition, sortOn)
+import Data.List (isPrefixOf, mapAccumL, partition, sortOn)
 import qualified Data.List as List
 import qualified Data.Map.Strict as Map
 import Data.Map.Strict (Map)
@@ -73,7 +73,7 @@ switchArguments branch = ["switch", "--", branch]
 data CauseSource = StdoutCause | StderrCause | OperationCause
   deriving (Eq, Ord, Show)
 
-data Importance = OperationFact | Salient | DiagnosticForm | FinalLine | InitialLine | InteriorLine | OpaqueLine
+data Importance = OperationFact | Salient | FactoredDiagnostic | DiagnosticForm | FinalLine | InitialLine | InteriorLine | RepeatedLine | OpaqueLine
   deriving (Eq, Ord, Show)
 
 data Cause = Cause
@@ -96,29 +96,50 @@ data EvidenceFamily
   | PlainFamily CauseSource String
   deriving (Eq, Ord)
 
--- | In a compact row, give independent evidence priority over repeated
--- progress. Record order helps select a representative among variants of a
--- recurring form. Full output and Details retain the original records.
+-- | Repeated envelopes are not repeated payloads. Keep distinct evidence
+-- eligible and show a common formatted context once in a compact preview.
+-- Full output and Details retain the original lines.
 rankCauses :: [Cause] -> [Cause]
-rankCauses causes =
-  [cause | (cause, _, _, _) <- strong ++ representatives]
+rankCauses causes = [cause | (cause, _, _, _) <- strong] ++ snd (mapAccumL factor Set.empty representatives)
   where
     indexed = zip [0 :: Int ..] causes
-    observed = [(cause, n, family, description) | (n, cause) <- indexed,
-                  let (family, description) = evidenceFamily cause]
+    observed = [(cause, n, family, content) | (n, cause) <- indexed,
+                  let (family, content) = evidenceFamily cause]
     families = Map.fromListWith (+) [(family, 1 :: Int) | (_, _, family, _) <- observed]
-    descriptions = Map.fromListWith (+) [((family, description), 1 :: Int) | (_, _, family, description) <- observed]
+    descriptions = Map.fromListWith (+)
+      [((family, payloadKey content), 1 :: Int) | (_, _, family, content) <- observed]
     distinct = Map.fromListWith stronger
       [((causeSource cause, causeText cause), item) | item@(cause, _, _, _) <- observed]
     (strong, ordinary) = partition (\(cause, _, _, _) -> importance cause <= Salient)
       (sortOn priority (Map.elems distinct))
     (_, leaders) = List.foldl' group (Set.empty, []) ordinary
     representatives = reverse leaders
-    group (seen, first) item@(_, _, family, _)
-      | Set.member family seen = (seen, first)
-      | otherwise = (Set.insert family seen, item : first)
+    group (seen, first) item@(_, _, family, content)
+      | Set.member key seen = (seen, first)
+      | otherwise = (Set.insert key seen, item : first)
+      where key = (family, payloadKey content)
+    payloadKey (context, message) = (withoutCounters <$> context, message)
+    descriptionCount family content = Map.findWithDefault 0 (family, payloadKey content) descriptions
+    contexts = Map.fromListWith (++)
+      [(family, [context]) | (_, _, family, (Just context, _)) <- representatives]
+    common = Map.mapMaybe sharedContext contexts
+    sharedContext (one : two : more) =
+      Just (List.foldl' commonPrefix one (two : more))
+    sharedContext _ = Nothing
+    commonPrefix one two = map fst (takeWhile (uncurry (==)) (zip one two))
+    factor seen (cause, _, family@(FormattedFamily _ program _), content@(Just context, message)) =
+      case Map.lookup family common of
+        Just shared ->
+          let contextPart = if Set.member family seen then drop (length shared) context else program ++ " " ++ context
+              display = message ++ if null contextPart then "" else " (" ++ contextPart ++ ")"
+          in (Set.insert family seen, markRepeat family content (cause { importance = FactoredDiagnostic, causeText = display }))
+        Nothing -> (seen, markRepeat family content cause)
+    factor seen (cause, _, family, content) = (seen, markRepeat family content cause)
+    markRepeat family content cause
+      | descriptionCount family content > 1 = cause { importance = RepeatedLine }
+      | otherwise = cause
     stronger one other = if priority one < priority other then one else other
-    priority (cause, n, family, description) =
+    priority (cause, n, family, content) =
       let text = causeText cause
           strength = case importance cause of
             OperationFact -> 0 :: Int
@@ -127,7 +148,7 @@ rankCauses causes =
             _ -> 3
           readable = evidenceText text
           diversity = Set.size (Set.fromList (map toLower (filter isAlphaNum readable)))
-          duplicates = Map.findWithDefault 0 (family, description) descriptions > 1
+          duplicates = descriptionCount family content > 1
           recurring = Map.findWithDefault 0 family families > 1
       in (strength, null readable, duplicates, recurring, Down (if recurring then n else 0),
             importance cause > DiagnosticForm, Down diversity, importance cause)
@@ -137,8 +158,8 @@ rankCauses causes =
       in case diagnosticFields text of
            Just (program, context, message) ->
              let topic = maybe context id (listToMaybe (words context))
-             in (FormattedFamily source program (withoutCounters topic), withoutCounters message)
-           Nothing -> let normalized = withoutCounters text in (PlainFamily source normalized, normalized)
+             in (FormattedFamily source program (withoutCounters topic), (Just context, message))
+           Nothing -> (PlainFamily source (withoutCounters text), (Nothing, text))
     withoutCounters [] = []
     withoutCounters (char : more)
       | isDigit char = '#' : withoutCounters (dropWhile isDigit more)

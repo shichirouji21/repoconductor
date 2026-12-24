@@ -14,6 +14,7 @@ import qualified Data.ByteString.Char8 as C
 import Data.Char (isHexDigit)
 import Data.IORef (modifyIORef', newIORef, readIORef)
 import Data.List (find, isPrefixOf, mapAccumL, nubBy, partition, sortOn)
+import qualified Data.List as List
 import qualified Data.Map.Strict as Map
 import qualified Data.Set as Set
 import System.Directory (doesDirectoryExist, doesPathExist, getCurrentDirectory, listDirectory, makeAbsolute, pathIsSymbolicLink)
@@ -33,7 +34,7 @@ import Publish.Git (Git, asBytes, openGit)
 import Publish.Model (Decision(..), Outcome(..), Plan, PushFailure(..))
 import Publish.Run (publishReporting)
 import Publish.Screen (compactOutcome, identities, outcomeLines, reportLines)
-import Publish.Text (Charset, pathBytes, pathString, showName, showText)
+import Publish.Text (Charset, pathBytes, pathString, showRepository, showText)
 import Purity
   ( TableWidths(..), tableHeader, displayStatusText, cellWidth, lineWidth, takeCells
   , filterMap, getRepoName, getPrint, safeInit )
@@ -208,7 +209,7 @@ tableLayout charset width allRepos visible = (widths, captions, map fst (filter 
     tagWidth = min 12 (flexible - referenceWidth - branchWidth)
     nameLimit = flexible - branchWidth - tagWidth
     shown = Map.toAscList visible
-    plain path = showName charset (pathBytes (getRepoName path))
+    plain path = showRepository charset (pathBytes (getRepoName path))
     refer path = Map.findWithDefault 0 (getRepoName path) duplicates > 1 || lineWidth (plain path) > nameLimit
     caption path _
       | not (refer path) = plain path
@@ -445,7 +446,7 @@ redraw charset fresh page = do
             let ref = references Map.! path
                 phase = phaseTitle entry
                 nameRoom = max 0 (width `div` 2 - lineWidth ref - lineWidth phase - 4)
-                basename = showName charset (pathBytes (getRepoName path))
+                basename = showRepository charset (pathBytes (getRepoName path))
             in ref ++ (if nameRoom == 0 then "" else " " ++ clipLine nameRoom basename) ++ " | " ++ phase
       brief (path, entry) = entryTitle path entry : map ("  " ++) (visibleSummary (latestReport entry))
       expanded title (path, entry) = title path entry : map ("  " ++) full
@@ -689,7 +690,7 @@ distinctCauses = go Set.empty
 -- among the longer ones. Details keeps the original unshortened lines.
 compactCauses :: Int -> String -> [Cause] -> (String, [Cause])
 compactCauses _ heading [] = (heading, [])
-compactCauses width heading causes = case partition ((/= OpaqueLine) . importance) causes of
+compactCauses width heading causes = case partition ((< RepeatedLine) . importance) causes of
   ([], _) -> layout causes []
   (readable, supplemental) -> layout readable supplemental
   where
@@ -710,7 +711,13 @@ compactCauses width heading causes = case partition ((/= OpaqueLine) . importanc
           (unused, partlyFilled) = mapAccumL completeIfPossible spare placed
           pending = length [() | (_, cause, cells) <- partlyFilled, cells < lineWidth (causeText cause)]
           (_, filled) = mapAccumL share (unused, pending) partlyFilled
-      in (heading ++ concat (zipWith render ((length filled == 1) : repeat False) filled), omitted ++ supplemental)
+          row = heading ++ concat (zipWith render ((length filled == 1) : repeat False) filled)
+          (extended, waiting) = List.foldl' appendSupplement (row, []) supplemental
+      in (extended, omitted ++ reverse waiting)
+    appendSupplement (row, waiting) cause
+      | lineWidth extended <= width = (extended, waiting)
+      | otherwise = (row, cause : waiting)
+      where extended = row ++ " | " ++ labelCause cause
     differentStream first cause = causeSource first /= OperationCause && causeSource cause /= OperationCause
       && causeSource first /= causeSource cause
     admit _ _ [] = ([], [])
@@ -766,7 +773,7 @@ compactCauses width heading causes = case partition ((/= OpaqueLine) . importanc
       where
         text = causeText cause
         clipped
-          | importance cause <= Salient = clipLine cells text
+          | importance cause <= FactoredDiagnostic = clipLine cells text
           | initial && importance cause /= DiagnosticForm = clipWithPrefix cells ((cells - 3) `div` 2) text
           | lineWidth text <= cells = text
           | cells > 3 = "..." ++ reverse (takeCells (cells - 3) (reverse text))

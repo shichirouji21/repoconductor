@@ -113,6 +113,11 @@ dashboardTests = testGroup "dashboard decisions"
       take 1 (rankCauses [Cause StderrCause Salient "error: merge failed",
         Cause StdoutCause Salient "CONFLICT (content): in file"])
         @?= [Cause StdoutCause Salient "CONFLICT (content): in file"]
+  , testCase "factored contexts preserve distinct numeric payloads" $ do
+      let cause = Cause StderrCause DiagnosticForm
+          ranked = rankCauses [cause "sync: phase 1: status 11", cause "sync: phase 2: status 12",
+                                cause "sync: phase 3: status 12"]
+      map causeText ranked @?= ["status 11 (sync phase 1)", "status 12 (3)"]
   ]
   where
     alpha = "left/alpha"

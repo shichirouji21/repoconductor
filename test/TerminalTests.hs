@@ -1580,8 +1580,11 @@ dashboardIntegrationTests = testGroup "settled dashboard"
               [ "sync: phase " <> C.pack (show n) <> ": " <> activity
               | (n, activity) <- zip [0 :: Int ..] (take 12 (cycle ["reading local settings", "checking remote cache", "loading recent resources"])) ]
             closing = "sync: phase 12: Permission denied while opening the database"
+            denialPhase = "sync: phase 12: Permission denied"
+            footer = "sync: phase 13: Closing database"
             cases = [denial : progress, take 6 varied ++ [denial] ++ drop 6 varied, progress ++ [denial],
-                     progress ++ [closing], varied ++ [closing]]
+                     progress ++ [closing], varied ++ [closing], progress ++ [denialPhase, footer],
+                     progress ++ [footer, denialPhase]]
         installGitWrapper sandbox
           [ "if [ \"$3\" = status ] && [ -f \"$root/status-failure\" ]; then"
           , "printf '%s\\0' \"$PWD\" \"$@\" > \"$root/calls/$$\""
@@ -1673,6 +1676,38 @@ dashboardIntegrationTests = testGroup "settled dashboard"
             filteredPages <- B.concat <$> linesOfDetails terminal
             assertBool (C.unpack filteredPages) (linked filteredPages)
             fixtureGit sandbox (repoPath first) ["branch", "--show-current"] >>= (@?= "main")
+  , testCase "literal reference-like repository names stay distinct in the viewport and Details" $
+      forM_ ["", replicate 90 'p'] $ \suffix ->
+        withSandbox $ \sandbox -> do
+          let literalName = "[#2] project" ++ suffix
+              literalPrefix = if null suffix then "\"[#2] project\"" else "[#1]"
+          [literal, first, second] <- mapM (newRepo sandbox) [literalName, "a/project", "b/project"]
+          forM_ [False, True] $ \debug ->
+            withProductWindow 16 80 sandbox ["--debug" | debug] $ \terminal -> do
+              menu terminal
+              manualByMenu terminal "echo 'cannot open settings' >&2; exit 23"
+              settled terminal ["[#2] project | Manual | err", "[#3] project | Manual | err", "cannot open settings"]
+              frame <- screen terminal
+              let rowsInFrame = takeWhile (not . B.null) (drop 4 (C.lines frame))
+                  visibleLabel label = length (filter (B.isPrefixOf label) rowsInFrame) == 1
+                  mapping text = all (`B.isInfixOf` text)
+                    ["[#1] \"" <> C.pack literalName <> "\"", "[#2] a/project", "[#3] b/project"]
+              assertBool (C.unpack frame) $
+                all visibleLabel [literalPrefix, "[#2] project"] && screenLineCount 80 frame <= 16
+              detailLines <- linesOfDetails terminal
+              let detailRows = takeWhile (/= "Repository paths") (drop 1 (dropWhile (/= "Repositories") detailLines))
+                  distinctRow mark = length (filter (B.isPrefixOf mark) detailRows) == 1
+              assertBool (show detailLines) $
+                mapping (B.concat detailLines) && all distinctRow [literalPrefix, "[#2] project", "[#3] project"]
+              send terminal "d" >> menu terminal
+              filterBy terminal "n" "[#2]"
+              forgetCalls sandbox
+              manualByMenu terminal "touch picked-literal; echo 'fatal: literal selected witness' >&2; exit 27"
+              settled terminal ["Manual | err", "literal selected witness"]
+              refreshes sandbox >>= (@?= [repoPath literal])
+              mapM (doesFileExist . (</> "picked-literal") . repoPath) [literal, first, second] >>= (@?= [True, False, False])
+              filteredDetails <- B.concat <$> linesOfDetails terminal
+              assertBool (C.unpack filteredDetails) (mapping filteredDetails)
   , testCase "a real error after progress stays visible when the report fits and when it overflows" $
       withSandbox $ \sandbox -> do
         _ <- newRepo sandbox "alpha"

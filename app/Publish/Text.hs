@@ -2,12 +2,12 @@
 
 -- | Text for the screen, made from bytes that nobody vouches for.
 module Publish.Text
-  (Charset(..), showName, showText, maskAddress, maskSecrets, maskAddressesIn, addressSecrets, pathBytes, pathString) where
+  (Charset(..), showName, showRepository, showText, maskAddress, maskSecrets, maskAddressesIn, addressSecrets, pathBytes, pathString) where
 
 import Data.ByteString (ByteString)
 import qualified Data.ByteString as B
 import qualified Data.ByteString.Char8 as C
-import Data.Char (GeneralCategory(..), chr, generalCategory, isAlphaNum, isHexDigit, isPrint, isSpace, ord, toLower)
+import Data.Char (GeneralCategory(..), chr, generalCategory, isAlphaNum, isDigit, isHexDigit, isPrint, isSpace, ord, toLower)
 import Data.List (sortOn)
 import Data.Ord (Down(..))
 import qualified Data.Text as T
@@ -36,6 +36,15 @@ showName charset name
     quoted (Right '"')  = "\\\""
     quoted (Right '\\') = "\\\\"
     quoted part         = spelled charset part
+
+-- | Reserve the unquoted [#N] prefix for generated dashboard references.
+-- Ordinary quoting has already escaped any literal quote or backslash.
+showRepository :: Charset -> ByteString -> String
+showRepository charset name = case displayed of
+  '[' : '#' : more | (digits, ']' : _) <- span isDigit more, not (null digits) ->
+    '"' : displayed ++ ['"']
+  _ -> displayed
+  where displayed = showName charset name
 
 -- | Running text from Git, a hook or a remote. Lines stay lines; everything else that would act on the terminal is
 -- spelled out.

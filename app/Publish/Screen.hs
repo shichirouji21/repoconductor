@@ -34,7 +34,7 @@ identities charset root directories = [(directory, name directory) | directory <
     name directory
       | dropTrailingPathSeparator directory == top = quoted (takeFileName top) ++ " (the scan root itself)"
       | otherwise                                  = quoted (makeRelative top directory)
-    quoted = showName charset . pathBytes
+    quoted = showRepository charset . pathBytes
 
 -- | The preview. What will be changed comes last, so that it stands next to the question however long the rest is.
 previewLines :: Charset -> Inclusion -> ByteString -> [(String, Decision)] -> [String]
