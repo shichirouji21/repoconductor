@@ -1570,6 +1570,42 @@ dashboardIntegrationTests = testGroup "settled dashboard"
                   && (selected <> after) `B.isInfixOf` fromError)
                 send terminal "d" >> menu terminal
             removeFile marker
+  , testCase "compact selection keeps distinct evidence beside repeating formatted progress" $
+      withSandbox $ \sandbox -> do
+        _ <- newRepo sandbox "alpha"
+        let marker = sandboxRoot sandbox </> "status-failure"
+            denial = "Permission denied"
+            progress = ["sync: phase " <> C.pack (show n) <> ": checking application resources" | n <- [0 .. 11 :: Int]]
+            varied =
+              [ "sync: phase " <> C.pack (show n) <> ": " <> activity
+              | (n, activity) <- zip [0 :: Int ..] (take 12 (cycle ["reading local settings", "checking remote cache", "loading recent resources"])) ]
+            closing = "sync: phase 12: Permission denied while opening the database"
+            cases = [denial : progress, take 6 varied ++ [denial] ++ drop 6 varied, progress ++ [denial],
+                     progress ++ [closing], varied ++ [closing]]
+        installGitWrapper sandbox
+          [ "if [ \"$3\" = status ] && [ -f \"$root/status-failure\" ]; then"
+          , "printf '%s\\0' \"$PWD\" \"$@\" > \"$root/calls/$$\""
+          , "echo 'fatal: status competition' >&2; exit 64; fi" ]
+        forM_ [False, True] $ \debug ->
+          forM_ [13, 50] $ \height ->
+            withProductWindow height 80 sandbox ["--debug" | debug] $ \terminal -> do
+              menu terminal
+              writeFile marker ""
+              forM_ ["stdout", "stderr"] $ \source ->
+                forM_ cases $ \output -> do
+                  let command = "printf '%s\\n' " <> C.unwords ["'" <> text <> "'" | text <- output]
+                        <> (if source == "stderr" then " >&2" else "") <> "; exit 31"
+                      ordered = B.intercalate "\n" ["  " <> source <> " | " <> text | text <- output]
+                  manualByMenu terminal command
+                  settled terminal ["alpha | Manual | err", denial, "alpha | Status | err", "status competition"]
+                  frame <- screen terminal
+                  when (height == 13) $ assertBool (C.unpack frame) $
+                    any (\row -> all (`B.isInfixOf` row) ["alpha | Manual | err", denial]) (C.lines frame)
+                  when (height == 50) (settled terminal [ordered])
+                  assertBool (C.unpack frame) (screenLineCount 80 frame <= height)
+                  readDetails terminal [ordered, "Exited with status 31"]
+                  send terminal "d" >> menu terminal
+              removeFile marker
   , testCase "finite table padding follows displayed paths and long selected names have references" $
       withSandbox $ \sandbox -> do
         alpha <- newRepo sandbox "alpha"

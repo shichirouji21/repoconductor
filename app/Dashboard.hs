@@ -9,12 +9,12 @@ module Dashboard
 
 import Capture (Captured(..), CommandResult(..), Stream(..), StreamEnd(..))
 import qualified Data.ByteString as B
-import Data.Char (isAlphaNum, isHexDigit, isSpace, toLower)
+import Data.Char (isAlphaNum, isDigit, isHexDigit, isSpace, toLower)
 import Data.List (isPrefixOf, partition, sortOn)
 import qualified Data.List as List
 import qualified Data.Map.Strict as Map
 import Data.Map.Strict (Map)
-import Data.Maybe (catMaybes)
+import Data.Maybe (catMaybes, isJust, listToMaybe)
 import Data.Ord (Down(..))
 import qualified Data.Set as Set
 import Publish.Model (Outcome(..))
@@ -91,26 +91,65 @@ labelCause (Cause source _ message) = case source of
   StderrCause -> "stderr | " ++ message
   OperationCause -> message
 
--- | Rank distinct retained evidence for the compact view. A command/path
--- diagnostic and explicit causes outrank ordinary prose. Among other lines,
--- prefer distinct readable content over repetition or mere line length.
+data EvidenceFamily
+  = FormattedFamily CauseSource String String
+  | PlainFamily CauseSource String
+  deriving (Eq, Ord)
+
+-- | In a compact row, give independent evidence priority over repeated
+-- progress. Record order helps select a representative among variants of a
+-- recurring form. Full output and Details retain the original records.
 rankCauses :: [Cause] -> [Cause]
-rankCauses = sortOn priority . Map.elems . Map.fromListWith stronger
-  . map (\cause -> ((causeSource cause, causeText cause), cause))
+rankCauses causes =
+  [cause | (cause, _, _, _) <- strong ++ representatives]
   where
+    indexed = zip [0 :: Int ..] causes
+    observed = [(cause, n, family, description) | (n, cause) <- indexed,
+                  let (family, description) = evidenceFamily cause]
+    families = Map.fromListWith (+) [(family, 1 :: Int) | (_, _, family, _) <- observed]
+    descriptions = Map.fromListWith (+) [((family, description), 1 :: Int) | (_, _, family, description) <- observed]
+    distinct = Map.fromListWith stronger
+      [((causeSource cause, causeText cause), item) | item@(cause, _, _, _) <- observed]
+    (strong, ordinary) = partition (\(cause, _, _, _) -> importance cause <= Salient)
+      (sortOn priority (Map.elems distinct))
+    (_, leaders) = List.foldl' group (Set.empty, []) ordinary
+    representatives = reverse leaders
+    group (seen, first) item@(_, _, family, _)
+      | Set.member family seen = (seen, first)
+      | otherwise = (Set.insert family seen, item : first)
     stronger one other = if priority one < priority other then one else other
-    priority cause =
+    priority (cause, n, family, description) =
       let text = causeText cause
           strength = case importance cause of
             OperationFact -> 0 :: Int
             Salient | "conflict" `isPrefixOf` map toLower text -> 1
             Salient -> 2
-            DiagnosticForm -> 3
-            _ -> 4
+            _ -> 3
           readable = evidenceText text
           diversity = Set.size (Set.fromList (map toLower (filter isAlphaNum readable)))
-          escaped = null readable
-      in (strength, escaped, Down diversity, importance cause)
+          duplicates = Map.findWithDefault 0 (family, description) descriptions > 1
+          recurring = Map.findWithDefault 0 family families > 1
+      in (strength, null readable, duplicates, recurring, Down (if recurring then n else 0),
+            importance cause > DiagnosticForm, Down diversity, importance cause)
+    evidenceFamily cause =
+      let text = evidenceText (causeText cause)
+          source = causeSource cause
+      in case diagnosticFields text of
+           Just (program, context, message) ->
+             let topic = maybe context id (listToMaybe (words context))
+             in (FormattedFamily source program (withoutCounters topic), withoutCounters message)
+           Nothing -> let normalized = withoutCounters text in (PlainFamily source normalized, normalized)
+    withoutCounters [] = []
+    withoutCounters (char : more)
+      | isDigit char = '#' : withoutCounters (dropWhile isDigit more)
+      | otherwise = char : withoutCounters more
+
+diagnosticFields :: String -> Maybe (String, String, String)
+diagnosticFields text = case break (== ':') text of
+  (program, ':' : ' ' : remaining) | not (null program) -> case break (== ':') remaining of
+    (context, ':' : ' ' : message) | not (null context || null message) -> Just (program, context, message)
+    _ -> Nothing
+  _ -> Nothing
 
 -- Ignore encoded control prefixes for ranking, never for retained output.
 -- An escaped color or bad byte does not make the message after it opaque.
@@ -233,16 +272,11 @@ renderStream charset source output =
     ending = List.foldl' (\_ text -> Just text) Nothing candidates
     importanceOf text
       | Set.member text selected = Salient
-      | isDiagnostic (evidenceText text) = DiagnosticForm
+      | isJust (diagnosticFields (evidenceText text)) = DiagnosticForm
       | not (readable text) = OpaqueLine
       | Just text == ending = FinalLine
       | Just text == beginning = InitialLine
       | otherwise = InteriorLine
-    isDiagnostic text = case break (== ':') text of
-      (program, ':' : ' ' : remaining) | not (null program) -> case break (== ':') remaining of
-        (context, ':' : ' ' : message) -> not (null context || null message)
-        _ -> False
-      _ -> False
     line = labelCause . Cause source OperationFact
     render = map line . showText charset
     retained = case pieces of
