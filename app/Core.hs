@@ -11,7 +11,6 @@ import Control.Monad.State (StateT, get, liftIO, put)
 import Data.ByteString (ByteString)
 import qualified Data.ByteString as B
 import qualified Data.ByteString.Char8 as C
-import Data.Char (isHexDigit)
 import Data.IORef (modifyIORef', newIORef, readIORef)
 import Data.List (find, isPrefixOf, mapAccumL, nubBy, partition, sortOn)
 import qualified Data.List as List
@@ -33,6 +32,7 @@ import Publish.Confirm (Confirmed(..), confirm, terminalCharset)
 import Publish.Decide (usableMessage)
 import Publish.Git (Git, asBytes, openGit)
 import Publish.Model (Decision(..), Outcome(..), Plan, PushFailure(..))
+import Publish.Parse (parseStatusSummary)
 import Publish.Run (publishReporting)
 import Publish.Screen (compactOutcome, identities, outcomeLines, reportLines)
 import Publish.Text (Charset, pathBytes, pathString, showRepository, showText)
@@ -137,7 +137,7 @@ runRepoAction charset action directory = commandReport charset (actionName actio
   where
     inDirectory processSpec = processSpec { cwd = Just directory }
     git arguments = capture TerminalInput Diagnostics (inDirectory (proc "git" arguments))
-    noOutput = let empty = Stream [] [] False Complete (0, True) in Captured empty empty Nothing NoFeed
+    noOutput = let empty = Stream [] [] False Complete (0, True) False in Captured empty empty Nothing NoFeed
 
 tryIO :: IO a -> IO (Either IOException a)
 tryIO = try
@@ -228,7 +228,7 @@ tableLayout charset width allRepos visible = (widths, captions, map fst (filter 
 -- | Required data always comes from a successfully read machine stream.
 readRepoStatus :: Charset -> FilePath -> IO (Either Report (RepoStatus -> RepoStatus))
 readRepoStatus charset directory = do
-  porcelain <- query PorcelainLines "Status" ["status", "--porcelain=v2", "--branch", "--ahead-behind"] parseStatus
+  porcelain <- query PorcelainLines "Status" ["status", "--porcelain=v2", "--branch", "--ahead-behind"] parseStatusSummary
   case porcelain of
     Left report -> return (Left report)
     Right (branch, oid, behind, ahead, modified) -> do
@@ -254,7 +254,9 @@ readRepoStatus charset directory = do
               unavailable report "Status data unavailable (capture incomplete)" "Unavailable (capture incomplete)"
           | Just bytes <- completeStdout output -> case validate bytes of
               Right value -> Right value
-              Left reason -> unavailable (commandReport charset label (machineFailureDiagnostics OpaqueFacts result)) reason reason
+              Left reason ->
+                let text = C.unpack reason
+                in unavailable (commandReport charset label (machineFailureDiagnostics OpaqueFacts result)) text text
           | otherwise -> unavailable report "Git returned no complete status data" "Git returned no complete status data"
         _ -> Left report
     readExactTag oid = do
@@ -268,24 +270,6 @@ readRepoStatus charset directory = do
     exactTag text = case C.lines text of
       [name] | not (B.null name) -> Right name
       _ -> Left "Git did not name the exact tag"
-    parseStatus bytes =
-      let statusLines = C.lines bytes
-          field prefix = [value | line <- statusLines, Just value <- [B.stripPrefix prefix line]]
-          modified = length [line | line <- statusLines, not (B.null line), C.head line /= '#']
-          number sign token = case C.uncons token of
-            Just (marker, digits) | marker == sign, Just (n, remaining) <- C.readInt digits
-              , n >= 0, B.null remaining -> Just n
-            _ -> Nothing
-          distance = case field "# branch.ab " of
-            [] -> Just (0, 0)
-            [value] | [ahead, behind] <- C.words value -> (,) <$> number '+' ahead <*> number '-' behind
-            _ -> Nothing
-          validOid oid = B.length oid `elem` [40, 64] && C.all isHexDigit oid
-      in case (field "# branch.head ", field "# branch.oid ", distance) of
-           ([branch], [oid], Just (ahead, behind))
-             | not (B.null branch), validOid oid || oid == "(initial)" && branch /= "(detached)" && branch /= "HEAD"
-             -> Right (branch, oid, behind, ahead, modified)
-           _ -> Left "Git returned incomplete or invalid branch status"
 
 internalFailure :: Charset -> String -> String -> Report
 internalFailure charset label reason = Report label Failed text [] (map operationCause text) [] []

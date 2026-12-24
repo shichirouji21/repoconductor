@@ -168,13 +168,32 @@ parserTests :: TestTree
 parserTests = testGroup "Git's output"
   [ testCase "status" $
       parseStatus (records
-        [ "# branch.oid c1", "# branch.head main", "# branch.upstream origin/main", "# branch.ab +12 -3"
-        , "1 .M N... 100644 100644 100644 h1 h1 with space  and more", "u UU N... 100644 100644 100644 100644 h1 h2 h3 con flict"
+        [ "# branch.oid " <> object40, "# branch.head main", "# branch.upstream origin/main", "# branch.ab +12 -3"
+        , ordinary object40 <> "with space  and more", conflict object40 <> "con flict"
         , "? new\nline", "? nest/" ])
-        @?= Right (Status "c1" (Just (Distance 12 3))
+        @?= Right (Status object40 (Just (Distance 12 3))
               (Map.fromList [("with space  and more", StatusEntry '.' 'M' False "100644")]) ["con flict"] ["new\nline", "nest/"])
   , testCase "a status record of an unknown kind is an error" $
-      parseStatus (records ["# branch.oid c1", malformed]) @?= Left "git status: unexpected record"
+      parseStatus (records (branch object40 ++ [malformed])) @?= Left "git status: unexpected record"
+  , testCase "status distinguishes line counts from complete raw path evidence" $ do
+      let actual = branch object64 ++ ["# branch.future evidence", ordinary object64 <> " tracked name",
+            conflict object64 <> "odd name", "? untracked"]
+          rename = "2 R. N... 100644 100644 100644 " <> object64 <> " " <> object64 <> " R100 \"new\\tname\"\told"
+          linesOf rows = B.intercalate "\n" rows <> "\n"
+          invalid = Left "git status: unexpected record"
+      parseStatusSummary (linesOf (actual ++ [rename, "! ignored"])) @?= Right ("main", object64, 0, 0, 5)
+      parseStatusSummary (linesOf (actual ++ ["fatal: not a change"])) @?= invalid
+      parseStatusSummary (linesOf actual <> "fatal: unfinished") @?= Left "git status: incomplete records"
+      parseStatusSummary (linesOf (actual ++ [B.takeWhile (/= 9) rename])) @?= invalid
+      parseStatusSummary (linesOf (actual ++ [ordinary object40 <> "wrong width"])) @?= invalid
+      parseStatusSummary (linesOf (actual ++ ["# branch.ab ++5 -0"])) @?= Left "git status: unexpected ahead and behind counts"
+      parseStatusSummary (linesOf ["# branch.oid (initial)", "# branch.head main"]) @?= Right ("main", "(initial)", 0, 0, 0)
+      parseStatusSummary (linesOf ["# branch.oid " <> object40, "# branch.head (detached)"])
+        @?= Right ("(detached)", object40, 0, 0, 0)
+      parseStatus (records actual <> "? clipped") @?= Left "git status: incomplete records"
+      parseStatus (records (actual ++ ["? "])) @?= invalid
+      (statusUntracked <$> parseStatus (records (actual ++ ["?  literal\nwith\ttab"])))
+        @?= Right ["untracked", " literal\nwith\ttab"]
   , testCase "changes with counts, a path that looks like a record included" $
       parseChanges (records
         [ ":100644 100644 " <> object40 <> " " <> zero40 <> " M", ":odd\tname"
@@ -211,6 +230,9 @@ parserTests = testGroup "Git's output"
   ]
   where
     records = B.concat . map (<> "\0")
+    branch object = ["# branch.oid " <> object, "# branch.head main"]
+    ordinary object = "1 .M N... 100644 100644 100644 " <> object <> " " <> object <> " "
+    conflict object = "u UU N... 100644 100644 100644 100644 " <> object <> " " <> object <> " " <> object <> " "
     malformed = "2 " <> B.replicate 44 120 <> "SYNTHETIC-RAW-RECORD"
     object40 = B.replicate 40 97
     zero40 = B.replicate 40 48

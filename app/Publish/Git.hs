@@ -79,7 +79,10 @@ describeFailure labelSingle (Exited code captured) = fromMaybe status (diagnosti
 -- A settled but malformed success provides no trustworthy stdout diagnosis.
 -- Keep the protocol reason and independent stderr/capture information.
 validationContext :: CommandResult -> Trouble -> Trouble
-validationContext result reason = case machineFailureDiagnostics OpaqueFacts result of
+validationContext = queryContext OpaqueFacts
+
+queryContext :: MachineFormat -> CommandResult -> Trouble -> Trouble
+queryContext format result reason = case machineFailureDiagnostics format result of
   Exited _ captured -> maybe reason (\text -> reason <> "\n" <> text) (diagnosticText True captured)
   _ -> reason
 
@@ -306,17 +309,16 @@ readUpstream how directory branch commit = do
                     ExitSuccess   -> Right (RemoteUpstream tracking (line verifiedRef) remote target)
                     ExitFailure 1 -> Right (GoneUpstream tracking)
                     _             -> Left (machineComplaint ObjectLines theirs)
-            mirror <- askingConfigValidated RefLines how directory ["--type=bool", "--get", "remote." <> remote <> ".mirror"] boolean
+            mirror <- askingConfigValidated RefLines how directory ["--type=bool", "--get", "remote." <> remote <> ".mirror"] False boolean
             return (upstream, Route push pushRemote <$> mirror)
   where
     both trouble = return (Left trouble, Left trouble)
     findBranch text = case [fields | record <- C.lines text, fields@(name : _) <- [B.split 0 record], name == branch] of
       [[_, points, tracking, remote, target, push, pushRemote]] -> Right (points, tracking, remote, target, push, pushRemote)
       _ -> Left "git for-each-ref: unexpected answer for the branch"
-    boolean text = case C.lines text of
-      [] -> Right False
-      ["false"] -> Right False
-      ["true"] -> Right True
+    boolean text = case text of
+      "false\n" -> Right False
+      "true\n" -> Right True
       _ -> Left "Git config returned an invalid mirror setting"
 
 -- | The addresses Git itself would use for the remote.
@@ -368,7 +370,7 @@ ignoredSubmodules how directory status
       described <- doesFileExist (directory </> ".gitmodules")
       perModule <- if described
         then askingConfigValidated ConfigRecords how directory
-          ["-z", "--file", ".gitmodules", "--get-regexp", "^submodule\\..*\\.(path|ignore)$"] parseConfigRecords
+          ["-z", "--file", ".gitmodules", "--get-regexp", "^submodule\\..*\\.(path|ignore)$"] [] parseConfigRecords
         else return (Right [])
       return $ do
         setting <- everywhere
@@ -424,14 +426,20 @@ queryFailure format _ result = machineComplaint format result
 -- | What the configuration says, as the commit and the push will see it. @git config@ alone obeys @GIT_CONFIG@ and
 -- would answer from the file it names, so that variable is kept from it.
 askingConfig :: Git -> FilePath -> [ByteString] -> IO (Either Trouble ByteString)
-askingConfig how directory arguments = askingConfigValidated OpaqueFacts how directory arguments Right
+askingConfig how directory arguments = askingConfigValidated OpaqueFacts how directory arguments "" Right
 
 askingConfigValidated :: MachineFormat -> Git -> FilePath -> [ByteString]
-                      -> (ByteString -> Either Trouble a) -> IO (Either Trouble a)
-askingConfigValidated format (Git program variables addresses) directory arguments validate = do
+                      -> a -> (ByteString -> Either Trouble a) -> IO (Either Trouble a)
+askingConfigValidated format (Git program variables addresses) directory arguments absent validate = do
   let configured = Git program [variable | variable@(name, _) <- variables, name /= "GIT_CONFIG"] addresses
-  reply <- queryReply format (Just "") configured directory ("config" : arguments)
-  return $ reply >>= \(result, raw) -> first (validationContext result) (validate raw)
+      command = "config" : arguments
+  result <- git configured directory command
+  return $ case machineResponseAs format result of
+    Right (ExitSuccess, raw) -> first (validationContext result) (validate raw)
+    Right (ExitFailure 1, _) | Exited _ captured <- result
+      , not (streamHadBytes (capturedOut captured) || streamHadBytes (capturedErr captured)) -> Right absent
+    Right (ExitFailure 1, _) -> Left (queryContext format result "Git config exited with status 1 but returned output")
+    _ -> Left (queryFailure format command result)
 
 -- | The first line of an answer that is one line.
 line :: ByteString -> ByteString

@@ -162,9 +162,14 @@ submodulePolicy :: Git -> FilePath -> IO (Either Trouble ByteString)
 submodulePolicy how directory = do
   settings <- askingConfigValidated ConfigRecords how directory
     ["-z", "--get-regexp", "^(push\\.recursesubmodules|submodule\\.recurse)$"]
-    parseConfigRecords
+    [] policyRecords
   return ((\entries -> if all (off . snd) (take 1 (reverse entries)) then "no" else "check") <$> settings)
   where
+    policyRecords reply = do
+      entries <- parseConfigRecords reply
+      if not (null entries) && all ((`elem` ["push.recursesubmodules", "submodule.recurse"]) . fst) entries
+        then Right entries
+        else Left "Git config returned invalid submodule policy records"
     off value = fmap (C.map toLower) value `elem` map Just ["no", "false", "off", "0", ""]
 
 commitAt :: Git -> FilePath -> Ref -> IO (Either Trouble CommitId)

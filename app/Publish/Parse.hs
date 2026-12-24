@@ -2,7 +2,7 @@
 
 -- | Git's machine-readable output, turned into values. Anything unexpected is an error, never a guess.
 module Publish.Parse
-  ( Status(..), StatusEntry(..), parseStatus
+  ( Status(..), StatusEntry(..), parseStatus, parseStatusSummary
   , TreeChange(..), LineCount(..), parseChanges, parseRawChanges
   , parseStagedPaths
   , parseConfig, parseConfigRecords, validObjectId
@@ -15,6 +15,7 @@ import Data.ByteString (ByteString)
 import qualified Data.ByteString as B
 import qualified Data.ByteString.Char8 as C
 import Data.Char (isHexDigit)
+import Data.List (foldl', partition)
 import qualified Data.Map.Strict as Map
 import Data.Map.Strict (Map)
 import Publish.Model
@@ -36,41 +37,115 @@ data StatusEntry = StatusEntry
   } deriving (Eq, Show)
 
 parseStatus :: ByteString -> Either Trouble Status
-parseStatus output = finish <$> foldl step (Right (Status "" Nothing Map.empty [] [])) (nulTerminated output)
+parseStatus output = do
+  (_, oid, distance, files) <- parsePorcelain StatusPaths output
+  let status = foldl' addFile (Status oid distance Map.empty [] []) files
+  return status { statusUnmerged = reverse (statusUnmerged status), statusUntracked = reverse (statusUntracked status) }
   where
-    finish status = status
-      { statusUnmerged = reverse (statusUnmerged status), statusUntracked = reverse (statusUntracked status) }
+    addFile status file = case file of
+      TrackedFile path entry -> status { statusEntries = Map.insert path entry (statusEntries status) }
+      UnmergedFile path -> status { statusUnmerged = path : statusUnmerged status }
+      UntrackedFile path -> status { statusUntracked = path : statusUntracked status }
+      CountedFile -> status
 
-    step (Left trouble) _ = Left trouble
-    step (Right status) record = case C.uncons record of
-      Just ('#', rest) -> header status (C.words rest)
-      Just ('1', _)    -> entry status record
-      Just ('u', _)    -> case C.split ' ' record of
-        fields | length fields >= 11 ->
-          Right status { statusUnmerged = afterFields 10 record : statusUnmerged status }
-        _ -> unexpected
-      Just ('?', _)    -> Right status { statusUntracked = B.drop 2 record : statusUntracked status }
-      _                -> unexpected
+-- | The dashboard reads LF-delimited porcelain. Its quoted names only count
+-- as records. Publication uses the distinct NUL-delimited reply for path bytes.
+parseStatusSummary :: ByteString -> Either Trouble (ByteString, ByteString, Int, Int, Int)
+parseStatusSummary output = do
+  (branch, oid, distance, files) <- parsePorcelain StatusLines output
+  let Distance ahead behind = maybe (Distance 0 0) id distance
+  return (branch, oid, behind, ahead, length files)
 
-    header status ["branch.oid", commit] = Right status { statusCommit = commit }
-    header status ["branch.ab", ahead, behind] =
-      case (signed '+' ahead, signed '-' behind) of
-        (Just a, Just b) -> Right status { statusDistance = Just (Distance a b) }
-        _                -> Left "git status: unexpected ahead and behind counts"
-    header status _ = Right status
+data StatusFormat = StatusLines | StatusPaths deriving Eq
 
-    entry status record = case C.split ' ' record of
-      (_ : xy : sub : _ : modeIndex : _ : _ : _ : _ : _)
-        | [x, y] <- C.unpack xy ->
-            let value = StatusEntry { inIndex = x, inWorktree = y, isSubmodule = "S" `B.isPrefixOf` sub, indexMode = modeIndex }
-            in Right status { statusEntries = Map.insert (afterFields 8 record) value (statusEntries status) }
-      _ -> unexpected
+data StatusFile = TrackedFile Path StatusEntry | UnmergedFile Path | UntrackedFile Path | CountedFile
 
-    signed sign text = case C.uncons text of
-      Just (char, digits) | char == sign, Just (number, "") <- C.readInt digits -> Just number
-      _ -> Nothing
+parsePorcelain :: StatusFormat -> ByteString -> Either Trouble (ByteString, ByteString, Maybe Distance, [StatusFile])
+parsePorcelain format output
+  | B.null output || B.last output /= delimiter = Left "git status: incomplete records"
+  | format == StatusLines && B.elem 0 output = Left "git status: unexpected record"
+  | otherwise = do
+      (branch, oid, distance) <- statusBranchHeaders headers
+      files <- mapM (statusFile format oid) entries
+      return (branch, oid, distance, files)
+  where
+    delimiter = if format == StatusLines then 10 else 0
+    (headers, entries) = partition (B.isPrefixOf "# ") (B.split delimiter (B.init output))
 
+statusBranchHeaders :: [ByteString] -> Either Trouble (ByteString, ByteString, Maybe Distance)
+statusBranchHeaders records = case (values "branch.head", values "branch.oid", values "branch.upstream", values "branch.ab") of
+  ([branch], [oid], upstream, counts)
+    | refName branch, validObjectId oid || (oid == "(initial)" && branch `notElem` ["(detached)", "HEAD"])
+    , validUpstream upstream -> (,,) branch oid <$> distance counts
+  _ -> Left "Git returned incomplete or invalid branch status"
+  where
+    headers = map (C.break (== ' ') . B.drop 2) records
+    values key = [B.drop 1 rest | (name, rest) <- headers, name == key]
+    refName name = not (B.null name) && B.all (\byte -> byte > 32 && byte /= 127) name
+    validUpstream [] = True
+    validUpstream [name] = refName name
+    validUpstream _ = False
+    distance [] = Right Nothing
+    distance [value]
+      | [a, b] <- C.split ' ' value, Just ahead <- signed '+' a, Just behind <- signed '-' b =
+          Right (Just (Distance ahead behind))
+    distance _ = Left "git status: unexpected ahead and behind counts"
+    signed sign text = do
+      (char, digits) <- C.uncons text
+      if char == sign && decimal digits && B.length digits <= length (show (maxBound :: Int))
+        then case C.readInteger digits of
+          Just (number, "") | number <= toInteger (maxBound :: Int) -> Just (fromInteger number)
+          _ -> Nothing
+        else Nothing
+
+statusFile :: StatusFormat -> ByteString -> ByteString -> Either Trouble StatusFile
+statusFile format oid record = case B.splitAt 2 record of
+  ("1 ", text) -> case statusFields 7 text of
+    Just ([xy, sub, h, i, w, old, new], path)
+      | [x, y] <- C.unpack xy, change x && change y, xy /= ".."
+      , modes sub [h, i, w], objects [old, new], validPath path ->
+          Right (TrackedFile path (StatusEntry x y (B.isPrefixOf "S" sub) i))
+    _ -> unexpected
+  ("u ", text) -> case statusFields 9 text of
+    Just ([xy, sub, m1, m2, m3, w, h1, h2, h3], path)
+      | xy `elem` ["DD", "AU", "UD", "UA", "DU", "AA", "UU"]
+      , modes sub [m1, m2, m3, w], objects [h1, h2, h3], validPath path -> Right (UnmergedFile path)
+    _ -> unexpected
+  ("? ", path) | validPath path -> Right (UntrackedFile path)
+  ("! ", path) | format == StatusLines, validPath path -> Right CountedFile
+  ("2 ", text) | format == StatusLines -> case statusFields 8 text of
+    Just ([xy, sub, h, i, w, old, new, score], paths)
+      | [x, y] <- C.unpack xy, change x && change y, rename xy score
+      , modes sub [h, i, w], objects [old, new]
+      , [path, original] <- C.split '\t' paths, validPath path, validPath original -> Right CountedFile
+    _ -> unexpected
+  _ -> unexpected
+  where
     unexpected = Left "git status: unexpected record"
+    change char = char `elem` (".MTADRC" :: String)
+    validPath path = not (B.null path) && (format == StatusPaths || not (B.elem 9 path))
+    modes sub fields = validSubmodule sub && all validMode fields
+    objects ids@(first : _) = all (\object -> validObjectId object && B.length object == width) ids
+      where width = B.length (if oid == "(initial)" then first else oid)
+    objects [] = False
+    rename xy score = case C.uncons score of
+      Just (kind, digits) -> kind `elem` ("RC" :: String) && C.elem kind xy && validScore digits
+      _ -> False
+
+validSubmodule :: ByteString -> Bool
+validSubmodule "N..." = True
+validSubmodule sub = case C.unpack sub of
+  ['S', c, m, u] -> c `elem` (".C" :: String) && m `elem` (".M" :: String) && u `elem` (".U" :: String)
+  _ -> False
+
+-- Only split the fixed fields. In both formats a name can start with a space.
+statusFields :: Int -> ByteString -> Maybe ([ByteString], Path)
+statusFields 0 text = Just ([], text)
+statusFields remaining text = do
+  let (field, rest) = C.break (== ' ') text
+  if B.null field || B.null rest then Nothing else do
+    (fields, path) <- statusFields (remaining - 1) (B.drop 1 rest)
+    return (field : fields, path)
 
 -- | One path that differs between two trees, or between a tree and the working tree.
 data TreeChange = TreeChange
@@ -144,9 +219,11 @@ validChangeStatus old new status = case C.uncons status of
   _ -> False
   where
     hasBoth = old /= "000000" && new /= "000000"
-    validScore score = B.length score <= 3 && decimal score && case C.readInt score of
-      Just (number, "") -> number <= 100
-      _ -> False
+
+validScore :: ByteString -> Bool
+validScore score = B.length score <= 3 && decimal score && case C.readInt score of
+  Just (number, "") -> number <= 100
+  _ -> False
 
 -- | With --stage and -z, each record has mode, object, stage and a tab
 -- before the exact pathname. The pathname itself may contain tabs or LF.
@@ -206,8 +283,3 @@ nulTerminated :: ByteString -> [ByteString]
 nulTerminated output = case B.split 0 output of
   []      -> []
   records -> if B.null (last records) then init records else records
-
--- | What follows the given number of single-space separated fields. A path may contain spaces itself.
-afterFields :: Int -> ByteString -> ByteString
-afterFields 0 text = text
-afterFields n text = afterFields (n - 1) (B.drop 1 (C.dropWhile (/= ' ') text))

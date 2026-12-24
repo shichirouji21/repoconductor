@@ -363,8 +363,8 @@ captureHost "isolation" = do
   where
     checkOutput result expectedOut expectedErr = case result of
       Exited ExitSuccess streams
-        | Stream [out] _ False Complete _ <- capturedOut streams
-        , Stream [err] _ False Complete _ <- capturedErr streams
+        | Stream [out] _ False Complete _ True <- capturedOut streams
+        , Stream [err] _ False Complete _ True <- capturedErr streams
         , out == expectedOut, err == expectedErr -> return ()
       _ -> fail ("isolation fixture capture " ++ show result)
 captureHost "interrupt" = do

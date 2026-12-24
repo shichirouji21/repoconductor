@@ -56,6 +56,7 @@ data Stream = Stream
   , streamTruncated :: Bool
   , streamEnd :: StreamEnd
   , streamTail :: (Int, Bool)          -- ^ Projected offset and whether it starts at a line boundary.
+  , streamHadBytes :: Bool             -- ^ Any bytes read before masking and retention.
   } deriving (Eq, Show)
 
 data LineSample = LineSample
@@ -317,10 +318,11 @@ data Buffer = Buffer
   , tailAtBoundary :: !Bool
   , chunks :: ![ByteString]
   , end :: !StreamEnd
+  , hadBytes :: !Bool
   }
 
 emptyBuffer :: Buffer
-emptyBuffer = Buffer B.empty B.empty False (emptyLine 0) [] 0 True [] PipeStillOpen
+emptyBuffer = Buffer B.empty B.empty False (emptyLine 0) [] 0 True [] PipeStillOpen False
 
 data PendingLine = PendingLine !Int !ByteString !ByteString !Bool
 
@@ -349,6 +351,7 @@ drain projection keepAll handle buffer = do
           !next = updated
             { clipped = clipped updated || omitted
             , chunks = if keepAll && not done then bytes : chunks current else chunks current
+            , hadBytes = hadBytes current || not done
             }
       writeIORef buffer next
       unless done (loop nextState)
@@ -444,4 +447,5 @@ stream buffer = Stream
   , streamTruncated = clipped buffer
   , streamEnd = end buffer
   , streamTail = (projectedBytes buffer - B.length (back buffer), tailAtBoundary buffer)
+  , streamHadBytes = hadBytes buffer
   }

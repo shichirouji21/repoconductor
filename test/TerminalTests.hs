@@ -1573,6 +1573,52 @@ dashboardIntegrationTests = testGroup "settled dashboard"
           send terminal "u" >> menu terminal
           checkRow terminal "queried" "exact"
           checkRow terminal "queried" "1"
+  , testCase "unfinished dashboard porcelain cannot replace settled status facts" $
+      withSandbox $ \sandbox -> do
+        repo <- newRepo sandbox "queried"
+        let path = repoPath repo
+            flag = sandboxRoot sandbox </> "cut-status"
+            heading = "queried | Status | err"
+            reasons = [heading, "git status: incomplete records", "stderr | error: status reply was cut"]
+            row terminal expected = do
+              frame <- screen terminal
+              let entries = takeWhile (not . B.null) (drop 4 (C.lines frame))
+              [C.words line | line <- entries, "queried " `B.isPrefixOf` line] @?= [expected]
+        write path "a" "modified\n"
+        write path "new" "untracked\n"
+        installGitWrapper sandbox
+          [ "if [ \"$3\" = status ] && [ -f \"$root/cut-status\" ]; then"
+          , "  \"$root/bin/git-recorder\" \"$@\" > \"$root/whole-status\" || exit \"$?\""
+          , "  grep '^# ' \"$root/whole-status\" || exit \"$?\""
+          , "  printf 'fatal: RAW-UNFINISHED-STATUS'; echo 'error: status reply was cut' >&2; exit 0; fi" ]
+        writeFile flag ""
+        withProductWindow 40 120 sandbox [] $ \terminal -> do
+          menu terminal
+          settled terminal reasons
+          row terminal ["queried", "err"]
+          refreshes sandbox >>= (@?= [path])
+          removeFile flag
+          send terminal "u" >> menu terminal
+          row terminal ["queried", "main", "2"]
+          write path "newer" "another untracked file\n"
+          writeFile flag ""
+          forgetCalls sandbox
+          send terminal "u" >> menu terminal
+          settled terminal reasons
+          row terminal ["queried", "main", "2", "err"]
+          refreshes sandbox >>= (@?= [path])
+          forgetCalls sandbox
+          manualByMenu terminal "echo successful action witness"
+          settled terminal ("stdout | successful action witness" : reasons)
+          row terminal ["queried", "main", "2", "err"]
+          refreshes sandbox >>= (@?= [path])
+          raw <- transcript terminal
+          assertBool "the rejected status payload must stay hidden" (not ("RAW-UNFINISHED-STATUS" `B.isInfixOf` raw))
+          removeFile flag
+          send terminal "u" >> menu terminal
+          row terminal ["queried", "main", "3"]
+          recovered <- screen terminal
+          assertBool (C.unpack recovered) (not (heading `B.isInfixOf` recovered))
   , testCase "complete large porcelain and exact detached tag selection with query failure and recovery" $
       withSandbox $ \sandbox -> do
         repo <- newRepo sandbox "detached"
@@ -2729,6 +2775,67 @@ publishTransportTests = testGroup "publication transport"
           calls <- recordedCalls sandbox
           assertBool (show calls) (any (\(Call from args) -> from == path && expectedPrefix `isPrefixOf` args) calls)
           publishWrites calls @?= []
+  , testCase "unfinished publication porcelain cannot authorize a shortened untracked path" $
+      withSandbox $ \sandbox -> do
+        repo <- newRepo sandbox "queried"
+        let path = repoPath repo
+            root = sandboxRoot sandbox
+            flag = root </> "cut-path"
+            oddName = "untracked\nwith\ttab-suffix"
+            statusArgs = ["--no-optional-locks", "status", "--porcelain=v2", "-z", "--branch", "--ahead-behind",
+              "--no-renames", "--untracked-files=all", "--ignore-submodules=dirty"]
+            reason = "git status: incomplete records"
+            witness = "error: status pathname reply was cut"
+        createDirectoryIfMissing True (path </> ".git/info")
+        appendFile (path </> ".git/info/exclude") "\nuntracked\n"
+        write path "untracked" "existing ignored prefix\n"
+        write path oddName "the real untracked file\n"
+        complete <- fixtureGit sandbox path statusArgs
+        case B.stripSuffix "\nwith\ttab-suffix\0" complete of
+          Just clipped | "? untracked" `B.isSuffixOf` clipped -> B.writeFile (root </> "cut-machine-path") clipped
+          _ -> assertFailure (show complete)
+        installGitWrapper sandbox
+          [ "if [ \"$1 $2\" = '--no-optional-locks status' ] && [ -f \"$root/cut-path\" ]; then"
+          , "  printf '%s\\0' \"$PWD\" \"$@\" > \"$root/calls/$$\""
+          , "  cat \"$root/cut-machine-path\"; echo 'error: status pathname reply was cut' >&2; exit 0; fi" ]
+        before <- snapshot sandbox path
+        remoteBefore <- remoteReferences sandbox (repoRemote repo)
+        let assertNoWrite = do
+              snapshot sandbox path >>= assertUnchanged "preview and revalidation leave index, files and refs unchanged" before
+              remoteReferences sandbox (repoRemote repo) >>= (@?= remoteBefore)
+              calls <- recordedCalls sandbox
+              length [() | Call from args <- calls, from == path, args == map C.pack statusArgs] @?= 1
+              publishWrites calls @?= []
+        withProductWindow 40 120 sandbox [] $ \terminal -> do
+          menu terminal
+          forgetCalls sandbox
+          writeFile flag ""
+          _ <- ask terminal "cut preview must refuse"
+          refused <- screen terminal
+          assertBool (C.unpack refused) (all (`B.isInfixOf` refused) ["Nothing to publish.", reason, witness]
+            && not ("Will be changed" `B.isInfixOf` refused))
+          send terminal "x" >> menu terminal
+          assertNoWrite
+          removeFile flag
+          _ <- ask terminal "cut revalidation must refuse"
+          completePreview <- send terminal "u" >> question terminal
+          assertBool (show completePreview) (any ("untracked\\nwith\\ttab-suffix" `B.isInfixOf`) completePreview)
+          forgetCalls sandbox
+          writeFile flag ""
+          _ <- confirmed terminal
+          settled terminal ["queried | Commit & Push | err"]
+          assertNoWrite
+          readDetails terminal ["changed since the preview", reason, witness]
+          send terminal "d" >> menu terminal
+          removeFile flag
+          _ <- ask terminal "publish the exact complete path"
+          _ <- send terminal "u" >> question terminal
+          forgetCalls sandbox
+          _ <- confirmed terminal
+          assertPublished sandbox repo [(C.pack oddName, Added)]
+          B.readFile (path </> "untracked") >>= (@?= "existing ignored prefix\n")
+          calls <- recordedCalls sandbox
+          map head (publishWrites calls) @?= ["update-index", "commit", "push"]
   , testCase "confirmed query masking is repository local and leaves complete machine addresses exact" $
       withSandbox $ \sandbox -> do
         let first = "ALPHA-ADDRESS-%53YNTHETIC"
@@ -2767,7 +2874,8 @@ publishTransportTests = testGroup "publication transport"
                 ("synthetic query: *** ***" `B.isInfixOf` trouble && other `B.isInfixOf` trouble
                   && not (own `B.isInfixOf` trouble || ownEncoded `B.isInfixOf` trouble))
   , testCase "publish preview keeps safe query reasons while withholding arbitrary machine values" $
-      forM_ ["mirror-tool", "mirror-stderr", "mirror-silent", "mirror-invalid", "top-level", "address", "address-invalid", "diff-invalid" :: String] $ \fault ->
+      forM_ ["mirror-tool", "mirror-stderr", "mirror-silent", "mirror-invalid", "mirror-contradiction", "mirror-empty",
+        "top-level", "address", "address-invalid", "diff-invalid" :: String] $ \fault ->
         withSandbox $ \sandbox -> do
           repo <- newRepo sandbox "queried"
           let path = repoPath repo
@@ -2781,6 +2889,9 @@ publishTransportTests = testGroup "publication transport"
                 "mirror-silent" -> (mirror "exit 78", ["Git ended with status 78 and said nothing"])
                 "mirror-invalid" -> (mirror "echo not-a-mirror-boolean; echo 'error: unable to inspect mirror' >&2; exit 0",
                   ["Git config returned an invalid mirror setting", "stderr | error: unable to inspect mirror"])
+                "mirror-contradiction" -> (mirror "echo 'error: unable to check mirror presence' >&2; exit 1",
+                  ["Git config exited with status 1 but returned output", "error: unable to check mirror presence"])
+                "mirror-empty" -> (mirror "exit 0", ["Git config returned an invalid mirror setting"])
                 "top-level" -> (wrap "$1 $2" "rev-parse --show-toplevel" "cat ./missing-root 2>&1; exit 78",
                   ["cat: ./missing-root: No such file or directory"])
                 "address" -> (remote "echo 'file://owner:SECRET-ADDRESS@localhost/hidden-raw-address'; echo 'error: unable to locate address' >&2; exit 78",
@@ -2804,8 +2915,37 @@ publishTransportTests = testGroup "publication transport"
             send terminal "x" >> menu terminal
             snapshot sandbox path >>= assertUnchanged "index, worktree and refs" before
             publishWrites <$> recordedCalls sandbox >>= (@?= [])
+  , testCase "contradictory mirror absence holds confirmed changes before any write" $
+      withSandbox $ \sandbox -> do
+        repo <- newRepo sandbox "queried"
+        let path = repoPath repo
+            flag = sandboxRoot sandbox </> "mirror-fault"
+            mirrorArgs = ["config", "--type=bool", "--get", "remote.origin.mirror"]
+        _ <- fixtureGit sandbox path ["config", "remote.origin.mirror", "false"]
+        write path "a" "modified before revalidation\n"
+        installGitWrapper sandbox
+          [ "if [ \"$1 $2 $3 $4\" = 'config --type=bool --get remote.origin.mirror' ] && [ -f \"$root/mirror-fault\" ]; then"
+          , "  printf '%s\\0' \"$PWD\" \"$@\" > \"$root/calls/$$\""
+          , "  echo 'error: mirror presence inspection failed' >&2; exit 1; fi" ]
+        before <- snapshot sandbox path
+        remoteBefore <- remoteReferences sandbox (repoRemote repo)
+        withProductWindow 40 120 sandbox [] $ \terminal -> do
+          menu terminal
+          _ <- ask terminal "refuse after mirror evidence changes"
+          forgetCalls sandbox
+          writeFile flag ""
+          _ <- confirmed terminal
+          settled terminal ["queried | Commit & Push | err"]
+          snapshot sandbox path >>= assertUnchanged "index, worktree and refs" before
+          remoteReferences sandbox (repoRemote repo) >>= (@?= remoteBefore)
+          calls <- recordedCalls sandbox
+          length [() | Call from args <- calls, from == path, args == mirrorArgs] @?= 1
+          publishWrites calls @?= []
+          readDetails terminal ["changed since the preview", "Git config exited with status 1 but returned output",
+            "error: mirror presence inspection failed"]
   , testCase "post-commit configuration and inspection failures keep their safe real reasons" $
-      forM_ ["tool", "stderr", "partial", "malformed", "inspection" :: String] $ \fault -> withSandbox $ \sandbox -> do
+      forM_ ["tool", "stderr", "partial", "malformed", "contradict-stderr", "contradict-stdout", "contradict-space",
+        "foreign-key", "mixed-keys", "empty-success", "inspection" :: String] $ \fault -> withSandbox $ \sandbox -> do
         repo <- newRepo sandbox "queried"
         let path = repoPath repo
             address = "file://owner:BEGIN-QUERY-%43REDENTIAL-END@localhost" ++ repoRemote repo
@@ -2819,9 +2959,21 @@ publishTransportTests = testGroup "publication transport"
                 ["error: partial policy read"])
               "malformed" -> (policy, "printf 'push.recursesubmodules\\nfatal: raw-config-value BEGIN-QUERY-CREDENTIAL-END'; echo 'error: unable to validate policy' >&2; exit 0",
                 ["Git config returned incomplete records", "stderr | error: unable to validate policy"])
+              "contradict-stderr" -> (policy, "echo 'fatal: cannot establish policy absence BEGIN-QUERY-CREDENTIAL-END' >&2; exit 1",
+                ["Git config exited with status 1 but returned output", "stderr | fatal: cannot establish policy absence ***"])
+              "contradict-stdout" -> (policy, "echo 'fatal: unexpected policy response'; exit 1",
+                ["Git config exited with status 1 but returned output", "stdout | fatal: unexpected policy response"])
+              "contradict-space" -> (policy, "printf '%20000s' '' >&2; exit 1",
+                ["Git config exited with status 1 but returned output", "output truncated"])
+              "foreign-key" -> (policy, "printf 'unrelated.key\\nfalse\\0'; exit 0",
+                ["Git config returned invalid submodule policy records", "Unclassified stdout was withheld"])
+              "mixed-keys" -> (policy, "printf 'submodule.recurse\\ntrue\\0unrelated.key\\nfalse\\0'; exit 0",
+                ["Git config returned invalid submodule policy records", "Unclassified stdout was withheld"])
+              "empty-success" -> (policy, "exit 0", ["Git config returned invalid submodule policy records"])
               _ -> (inspection, "printf ':invalid-raw-postcommit\\0raw-path\\0'; echo 'error: unable to inspect commit' >&2; exit 0",
                 ["git diff: unexpected record", "stderr | error: unable to inspect commit"])
         _ <- fixtureGit sandbox path ["config", "remote.origin.pushurl", address]
+        _ <- fixtureGit sandbox path ["config", "submodule.recurse", "true"]
         write path "a" "modified\n"
         installGitWrapper sandbox
           [ selector
@@ -2837,14 +2989,38 @@ publishTransportTests = testGroup "publication transport"
           settled terminal ["queried | Commit & Push | err", "NOT pushed"]
           fixtureGit sandbox path ["rev-parse", "HEAD~1"] >>= (@?= headBefore)
           committed sandbox path >>= (@?= [("a", Modified)])
+          fixtureGit sandbox path ["diff", "--cached", "--name-only"] >>= (@?= "")
+          fixtureGit sandbox path ["status", "--porcelain"] >>= (@?= "")
           fixtureGit sandbox (repoRemote repo) ["show-ref"] >>= (@?= remoteBefore)
           calls <- recordedCalls sandbox
           publishWrites calls @?= [["commit", "-a", "-m", "commit with failure after validation"]]
+          let selected = if fault == "inspection" then "diff-tree" else "config"
+              actual = [args | Call from args@(command : _) <- calls, from == path, command == selected,
+                selected == "diff-tree" || take 3 args == ["config", "-z", "--get-regexp"]]
+          length actual @?= 1
           readDetails terminal reasons
           assertQueryCanariesHidden terminal
           raw <- transcript terminal
           assertBool "invalid config or inspection data reached the report" $
-            not (any (`B.isInfixOf` raw) ["raw-config-value", "invalid-raw-postcommit", "raw-path"])
+            not (any (`B.isInfixOf` raw) ["raw-config-value", "invalid-raw-postcommit", "raw-path", "unrelated.key"])
+  , testCase "actual submodule policy preserves absent enabled and repeated last settings" $
+      forM_ [( [], "no"), (["true"], "check"), (["true", "false"], "no"), (["false", "true"], "check")] $
+        \(values, recurse) -> withSandbox $ \sandbox -> do
+          repo <- newRepo sandbox "queried"
+          let path = repoPath repo
+          forM_ values $ \value -> void (fixtureGit sandbox path ["config", "--add", "submodule.recurse", value])
+          write path "a" "changed before publishing\n"
+          withProductWindow 40 120 sandbox [] $ \terminal -> do
+            menu terminal
+            _ <- ask terminal "valid submodule policy"
+            forgetCalls sandbox
+            _ <- confirmed terminal
+            assertPublished sandbox repo [("a", Modified)]
+            calls <- recordedCalls sandbox
+            let writes = publishWrites calls
+            map head writes @?= ["commit", "push"]
+            [argument | ("push" : args) <- writes, argument <- args, "--recurse-submodules=" `B.isPrefixOf` argument]
+              @?= ["--recurse-submodules=" <> recurse]
   , testCase "diagnostic loss after successful push leaves a truthful published outcome" $
       withSandbox $ \sandbox -> do
         repo <- newRepo sandbox "pushed"
