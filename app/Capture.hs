@@ -18,7 +18,7 @@ import qualified Data.ByteString.Char8 as C
 import Data.Char (isAlphaNum, isSpace)
 import Data.IORef (IORef, modifyIORef', newIORef, readIORef, writeIORef)
 import qualified Data.Map.Strict as Map
-import DiagnosticEvidence (SamplePriority(DiagnosticSample), diagnosticCue, explicitDiagnostic, samplePriority)
+import DiagnosticEvidence (SamplePriority(DiagnosticSample), conventionalCue, diagnosticCue, evidenceText, explicitDiagnostic, samplePriority)
 import System.Exit (ExitCode(..))
 import Publish.Diagnostic (Redactor, redact, redactor)
 import System.IO (BufferMode(NoBuffering), Handle, IOMode(ReadMode), hClose, hSetBuffering, openBinaryFile)
@@ -60,6 +60,7 @@ data LineSample = LineSample
   { sampleOffset :: !Int
   , sampleText :: !ByteString
   , sampleHasGap :: !Bool
+  , sampleConventionalCue :: !Bool
   } deriving (Eq, Show)
 
 streamImportant :: Stream -> [ByteString]
@@ -79,8 +80,8 @@ withoutMachineStdout result = case result of
   _ -> result
 
 -- | Nonzero Git readbacks can report human errors on stdout. Check the
--- original reply for record boundaries, but display only already masked,
--- whole diagnostic lines selected by the capture sampler.
+-- original reply for record boundaries, but display only recognizable
+-- diagnostics from complete masked lines or authentic bounded samples.
 failedReadbackDiagnostics :: CommandResult -> CommandResult
 failedReadbackDiagnostics result = case result of
   Exited code@(ExitFailure _) output ->
@@ -111,9 +112,11 @@ stdoutDiagnostics output =
     eligible line
       | sampleHasGap line =
           let text = sampleText line
-          in explicitDiagnostic (C.unpack (B.take lineHeadBytes text))
+          in sampleConventionalCue line || explicitDiagnostic (C.unpack (B.take lineHeadBytes text))
                (C.unpack (B.drop (lineHeadBytes + B.length lineGap) text))
-      | otherwise = explicitDiagnostic (C.unpack (sampleText line)) ""
+      | otherwise =
+          let text = C.unpack (sampleText line)
+          in explicitDiagnostic text "" || conventionalCue (evidenceText text)
     byOffset = Map.fromList . map (\line -> (sampleOffset line, line))
     edgeLines = case streamPieces output of
       [complete] -> completeLines True 0 complete
@@ -130,8 +133,8 @@ stdoutDiagnostics output =
 completeLines :: Bool -> Int -> ByteString -> [LineSample]
 completeLines final offset bytes = case C.break (== '\n') bytes of
   (line, rest)
-    | B.null rest -> [LineSample offset line False | final && not (B.null line)]
-    | otherwise -> LineSample offset line False : completeLines final (offset + B.length line + 1) (B.drop 1 rest)
+    | B.null rest -> [LineSample offset line False False | final && not (B.null line)]
+    | otherwise -> LineSample offset line False False : completeLines final (offset + B.length line + 1) (B.drop 1 rest)
 
 -- | Time for both pipes together once the direct exit has been observed, in microseconds.
 drainGrace :: Int
@@ -334,22 +337,24 @@ extendLine fragment (PendingLine offset beginning ending omitted) =
     (first, rest) = B.splitAt (lineHeadBytes - B.length beginning) fragment
     lastBytes = ending <> rest
 
-lineEvidence :: PendingLine -> (ByteString, Maybe SamplePriority)
+lineEvidence :: PendingLine -> (ByteString, Maybe SamplePriority, Bool)
 lineEvidence (PendingLine _ beginning ending omitted)
-  | not omitted = (whole, samplePriority (C.unpack whole))
-  | otherwise = (beginning <> lineGap <> lastBytes, max leadingCue endingCue)
+  | not omitted = (whole, samplePriority (C.unpack whole), False)
+  | otherwise = (beginning <> lineGap <> lastBytes, max leadingCue endingCue, conventional)
   where
     whole = beginning <> ending
     offset = B.length ending - (lineBytes - lineHeadBytes - B.length lineGap)
     lastBytes = B.drop offset ending
     wordByte char = isAlphaNum char || char == '_'
-    leadingCue = samplePriority (C.unpack (C.dropWhileEnd wordByte beginning))
+    safeBeginning = C.unpack (C.dropWhileEnd wordByte beginning)
+    leadingCue = samplePriority safeBeginning
     safeEnd
       | wordByte (C.index ending (offset - 1)) = C.dropWhile wordByte lastBytes
       | otherwise = lastBytes
     endingCue
       | diagnosticCue (Nothing, C.unpack safeEnd) = Just DiagnosticSample
       | otherwise = Nothing
+    conventional = conventionalCue (evidenceText safeBeginning) || conventionalCue (evidenceText (C.unpack safeEnd))
 
 -- Protect stronger evidence from later progress. Samples stay newest first
 -- so eviction can prefer the oldest peer without changing saved order.
@@ -361,9 +366,9 @@ remember pending@(PendingLine offset _ _ omitted) seen = case rank of
     | priority >= weakest -> keep priority (reverse (evict (reverse seen)))
   _ -> seen
   where
-    (line, rank) = lineEvidence pending
+    (line, rank, conventional) = lineEvidence pending
     weakest = minimum (map fst seen)
-    keep priority samples = let !sample = LineSample offset (B.copy line) omitted in (priority, sample) : samples
+    keep priority samples = let !sample = LineSample offset (B.copy line) omitted conventional in (priority, sample) : samples
     evict [] = []
     evict (sample : older)
       | fst sample == weakest = older

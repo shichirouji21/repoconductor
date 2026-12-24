@@ -2282,10 +2282,11 @@ publishTransportTests = testGroup "publication transport"
           , "  (" ++ holder ++ ") & echo $! > \"$root/holder.pid\"; exit 0; fi"
           , "if [ -f \"$root/committed\" ] && [ \"$1 $2\" = 'diff-index --cached' ]; then"
           , "  printf '%s\\0' \"$PWD\" \"$@\" > \"$root/calls/$$\""
+          , "  cat ./missing-for-index 2>&1"
           , "  echo 'index-inspection-witness BEGIN-QUERY-CREDENTIAL-END' >&2; exit 58; fi" ]
         baseline <- fixtureGit sandbox path ["rev-parse", "HEAD"]
         remoteBefore <- fixtureGit sandbox (repoRemote repo) ["show-ref"]
-        withProduct sandbox [] $ \terminal -> withHolderCleanup sandbox $ do
+        withProductWindow 40 120 sandbox [] $ \terminal -> withHolderCleanup sandbox $ do
           menu terminal
           _ <- ask terminal "made before read loss"
           _ <- send terminal "u" >> question terminal
@@ -2299,10 +2300,11 @@ publishTransportTests = testGroup "publication transport"
           assertBool (show calls) (any (\(Call _ args) -> args == ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"]) calls)
           length [() | Call from ("diff-index" : "--cached" : _) <- calls, from == path] @?= 1
           assertBool (show calls) (not (any (\(Call _ args) -> any (`elem` args) ["push", "--force-remove"]) calls))
-          readDetails terminal ["Index inspection (git diff-index): stderr | index-inspection-witness ***", "they may still be staged: new"]
+          readDetails terminal ["Index inspection (git diff-index): stdout | cat: ./missing-for-index: No such file or directory",
+            "stderr | index-inspection-witness ***", "they may still be staged: new"]
           assertQueryCanariesHidden terminal
   , testCase "failed push retains safe distance diagnostics from either stream without retrying" $
-      forM_ ["stdout", "stderr", "both", "long", "raw", "mixed", "incomplete", "malformed" :: String] $ \source -> withSandbox $ \sandbox -> do
+      forM_ ["stdout", "stderr", "both", "long", "tool", "system", "raw", "mixed", "incomplete", "malformed" :: String] $ \source -> withSandbox $ \sandbox -> do
         repo <- newRepo sandbox "distanced"
         let path = repoPath repo
             diagnosis = "echo 'fatal: DISTANCE-WITNESS BEGIN-QUERY-CREDENTIAL-END'"
@@ -2316,6 +2318,9 @@ publishTransportTests = testGroup "publication transport"
               "long" -> ("echo 'fatal: long-readback-witness BEGIN-QUERY-CREDENTIAL-END [line middle omitted] "
                 ++ longOperand ++ ": Permission denied'; exit 42",
                 ["stdout | fatal: long-readback-witness *** [line middle omitted]", "Permission denied"])
+              "tool" -> ("exec cat ./missing-index 2>&1", ["stdout | cat: ./missing-index: No such file or directory"])
+              "system" -> ("echo 'worker: connection reset BEGIN-QUERY-CREDENTIAL-END'; exit 42",
+                ["stdout | worker: connection reset ***"])
               "raw" -> ("echo 'unclassified-machine-value'; exit 42", ["stdout | Unclassified stdout was withheld"])
               "mixed" -> ("printf 'machine-path\\0fatal: false-record-witness BEGIN-QUERY-CREDENTIAL-END\\n'; " ++ second ++ "; exit 42",
                 ["stderr | warning: secondary distance witness ***"])
@@ -2574,7 +2579,7 @@ publishTransportTests = testGroup "publication transport"
           settled terminal ["failing | Commit & Push | err", "rejected | Commit & Push | err", "green | Status | err"]
   , testCase "compact publish reports the incomplete feed stage and its real index effects" $
       forM_ [(False, "none"), (True, "none"), (True, "stderr"), (True, "stdout"),
-        (True, "long"), (True, "record"), (True, "malformed" :: String)] $ \(cleanup, readbackFault) ->
+        (True, "long"), (True, "tool"), (True, "record"), (True, "malformed" :: String)] $ \(cleanup, readbackFault) ->
         withSandbox $ \sandbox -> do
           repo <- newRepo sandbox "alpha"
           let path = repoPath repo
@@ -2590,6 +2595,7 @@ publishTransportTests = testGroup "publication transport"
                   "stdout | error: index-readback-witness ***")
                 "long" -> ("echo 'error: long-index-witness BEGIN-QUERY-CREDENTIAL-END " ++ longOperand ++ ": Permission denied'; exit 67; fi",
                   "stdout | error: long-index-witness ***")
+                "tool" -> ("exec cat .git 2>&1; fi", "stdout | cat: .git: Is a directory")
                 "record" -> ("printf 'false-index-path\\0error: false-index-note\\n'; exit 67; fi",
                   "stdout | Unclassified stdout was withheld")
                 _ -> ("printf 'invalid-index-record BEGIN-QUERY-CREDENTIAL-END'; exit 0; fi",

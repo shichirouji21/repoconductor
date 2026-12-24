@@ -1,7 +1,7 @@
 -- | Recognize conventional diagnostic evidence without changing stored output.
 module DiagnosticEvidence
   ( SamplePriority(..), samplePriority, specificGitCause, explicitDiagnostic
-  , diagnosticCue, diagnosticFields, evidenceText
+  , diagnosticCue, conventionalCue, diagnosticFields, evidenceText
   ) where
 
 import Data.Char (isAlphaNum, isHexDigit, isSpace, toLower)
@@ -52,23 +52,34 @@ diagnosticCue :: (Maybe String, String) -> Bool
 diagnosticCue (context, payload) =
   maybe False (severity . map toLower) context
   || any severityPrefix (message : map (dropWhile isSpace . drop 1) (filter startsField (tails message)))
-  || any (\rest -> any (`isPrefixOf` rest) diagnosticPhrases) (tails (words (map separate message)))
+  || conventionalCue output
   where
-    message = map toLower (evidenceText payload)
+    output = evidenceText payload
+    message = map toLower output
     severity word = word `elem` ["error", "fatal", "failed", "failure"]
     severityPrefix text = case break (== ':') text of
       (level, ':' : ' ' : _ : _) -> severity level
       _ -> False
     startsField (':' : ' ' : _) = True
     startsField _ = False
+
+conventionalCue :: String -> Bool
+conventionalCue text =
+  any (\rest -> any (`isPrefixOf` rest) diagnosticPhrases) (tails (diagnosticTokens text))
+
+diagnosticTokens :: String -> [String]
+diagnosticTokens = words . map separate
+  where
     separate char
-      | isAlphaNum char = char
+      | isAlphaNum char = toLower char
       | otherwise = ' '
 
 diagnosticPhrases :: [[String]]
-diagnosticPhrases = map words
+diagnosticPhrases = map diagnosticTokens
   [ "permission denied", "operation not permitted", "access denied", "no such file or directory"
-  , "not a directory", "read-only file system", "no space left on device", "device or resource busy"
+  , "not a directory", "is a directory", "directory not empty", "file exists", "file name too long"
+  , "invalid argument", "operation not supported", "too many open files"
+  , "read-only file system", "no space left on device", "device or resource busy"
   , "resource temporarily unavailable", "input/output error", "broken pipe", "command not found"
   , "connection refused", "connection reset", "connection timed out", "operation timed out"
   , "failed to", "unable to", "cannot open"

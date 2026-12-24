@@ -80,7 +80,7 @@ dashboardTests = testGroup "dashboard decisions"
       reports (recordActions (onAlpha (Just refused)) known) @?=
         [(alpha, Recent False refused), (alpha, Recent False failedRefresh)]
   , testCase "reports keep stream labels, escape raw bytes, and disclose both limits" $ do
-      let out = Stream ["fetch noise\n", "\ESC[2J\255\n"] [LineSample 12 "CONFLICT (content): in file" False] True PipeStillOpen (8192, True)
+      let out = Stream ["fetch noise\n", "\ESC[2J\255\n"] [LineSample 12 "CONFLICT (content): in file" False False] True PipeStillOpen (8192, True)
           err = Stream ["stderr witness\n"] [] False Complete (0, True)
           report = commandReport Utf8 "Pull" (Exited (ExitFailure 9) (Captured out err Nothing NoFeed))
       summary report @?=
@@ -119,7 +119,7 @@ dashboardTests = testGroup "dashboard decisions"
           stdoutReport = commandReport Utf8 "Manual" (Exited (ExitFailure 1) (Captured stdoutStream blank Nothing NoFeed))
           specific = "fatal: missing fixture remote is not a git repository"
           gitStream = Stream ["fatal: Could not read from remote repository.\n", specific <> "\n"]
-            [LineSample 0 "fatal: Could not read from remote repository." False, LineSample 4096 specific False] True Complete (4096, True)
+            [LineSample 0 "fatal: Could not read from remote repository." False False, LineSample 4096 specific False False] True Complete (4096, True)
           gitReport = commandReport Utf8 "Fetch" (Exited (ExitFailure 128) (Captured blank gitStream Nothing NoFeed))
       take 1 (rankCauses (explanations stdoutReport))
         @?= [Cause StdoutCause DiagnosticForm "cat: settings: No such file or directory"]

@@ -114,8 +114,11 @@ captureTests = testGroup "capture"
   , testCase "failed machine readback preserves only recognizable stdout diagnostic lines" $
       withSandbox $ \sandbox -> do
         let prefix = B.replicate 20000 120
-            dataOnly = "unclassified-output\n" <> prefix <> ": fatal: false-sample-boundary\n"
-            safe = "fatal: genuine diagnostic\nwarning: independent warning\n"
+            dataOnly = "unclassified-output: unrelated colon\nchecked input/output errorless state\n"
+              <> prefix <> ": fatal: false-sample-boundary\n"
+            safe = C.unlines ["fatal: genuine diagnostic", "warning: independent warning",
+              "cat: ./missing: No such file or directory", "worker: resource temporarily unavailable",
+              "tool: input/output error", "mkdir: file exists", "worker: invalid argument"]
             rejected = ":100644 100644 synthetic-index-raw\nfatal: false-record-witness\n"
         B.writeFile (sandboxRoot sandbox </> "labelled-stdout") (dataOnly <> safe)
         B.writeFile (sandboxRoot sandbox </> "index-stdout") rejected
@@ -123,9 +126,11 @@ captureTests = testGroup "capture"
           (runShell sandbox MachineStdout "cat labelled-stdout; echo 'actual stderr' >&2; exit 42")
         let projected = readbackComplaint good
         assertBool "the original stdout labels and stderr survived" $ all (`B.isInfixOf` projected)
-          ["stdout | fatal: genuine diagnostic\nwarning: independent warning", "stderr | actual stderr"]
+          [ "stdout | fatal: genuine diagnostic\nwarning: independent warning\ncat: ./missing: No such file or directory"
+          , "worker: resource temporarily unavailable", "tool: input/output error", "mkdir: file exists"
+          , "worker: invalid argument", "stderr | actual stderr" ]
         assertBool "ordinary output and a split line did not become diagnostics" $
-          not (any (`B.isInfixOf` projected) ["unclassified-output", "false-sample-boundary"])
+          not (any (`B.isInfixOf` projected) ["unclassified-output", "false-sample-boundary", "errorless"])
         raw <- within "raw diff-style reply" (runShell sandbox MachineStdout "cat index-stdout; exit 42")
         readbackComplaint raw @?= "stdout | Unclassified stdout was withheld"
   , testCase "readback diagnostics use genuine complete edges and ordered middle samples" $
@@ -134,13 +139,14 @@ captureTests = testGroup "capture"
             repeated = "warning: an actual repeated line"
             crossing = "error: crosses the prefix cut " <> B.replicate 6000 98 <> " first ending"
             middle = "fatal: " <> B.replicate 700 32 <> "genuine middle diagnostic with its own ending"
+            conventional = "worker: phase 6: " <> B.replicate 700 99 <> ": Connection refused"
             tailLong = "error: complete long tail " <> B.replicate 700 100 <> " third ending"
             tailBoundaryWitness = "fatal: tail-boundary witness"
             finalLine = "warning: final unterminated line"
             tailEnd = C.unlines [tailLong, repeated] <> finalLine
             tailStart = tailBoundaryWitness <> "\n"
             fill = B.replicate (8192 - B.length tailStart - B.length tailEnd - 1) 122 <> "\n"
-            original = C.unlines [literal, repeated, crossing, middle]
+            original = C.unlines [literal, repeated, crossing, middle, conventional]
             short = C.unlines (literal : replicate 8 repeated) <> finalLine
             path = sandboxRoot sandbox </> "retained-readback"
             collect = within "ordered readback" (runShell sandbox MachineStdout "cat retained-readback; exit 42")
@@ -150,7 +156,7 @@ captureTests = testGroup "capture"
         forM_ [False, True] $ \atBoundary -> do
           let gap = B.replicate 20000 120 <> if atBoundary then "\n" else ""
               raw = original <> gap <> tailStart <> fill <> tailEnd
-              expected = ["stdout | " <> literal, repeated, sampledLine crossing, sampledLine middle]
+              expected = ["stdout | " <> literal, repeated, sampledLine crossing, sampledLine middle, sampledLine conventional]
                 ++ [tailBoundaryWitness | atBoundary] ++ [tailLong, repeated, finalLine, "output truncated"]
           B.writeFile path raw
           cut <- collect
