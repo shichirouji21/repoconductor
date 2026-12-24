@@ -1562,9 +1562,12 @@ dashboardIntegrationTests = testGroup "settled dashboard"
       withSandbox $ \sandbox -> do
         repo <- newRepo sandbox "alpha"
         let path = repoPath repo
+            destination = sandboxRoot sandbox </> "remotes" </> replicate 80 'r' ++ ".git"
+        renameDirectory (repoRemote repo) destination
+        _ <- fixtureGit sandbox path ["remote", "set-url", "origin", destination]
         write path "a" "change\n"
-        writeHook (repoRemote repo) "pre-receive" ["echo rejected-at-remote-witness >&2; exit 1"]
-        assertBool "the Git destination will wrap in the fixture viewport" (length (repoRemote repo) > 68)
+        writeHook destination "pre-receive" ["echo rejected-at-remote-witness >&2; exit 1"]
+        assertBool "the Git destination will wrap in the fixture viewport" (length destination > 68)
         withProductWindow 36 68 sandbox [] $ \terminal -> do
           menu terminal
           _ <- ask terminal "kept locally"

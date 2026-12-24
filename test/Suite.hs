@@ -4,6 +4,7 @@ import CaptureTests (captureHost, captureTests, isolationWorker)
 import DashboardTests (dashboardTests)
 import GHC.IO.Encoding (mkTextEncoding, setFileSystemEncoding, setForeignEncoding, setLocaleEncoding)
 import System.Environment (getArgs, lookupEnv)
+import System.Posix.Types (Fd(..))
 import Sandbox (withSharedTools)
 import SandboxTests (commitHost, sandboxTests)
 import Terminal (execOnTerminal)
@@ -26,6 +27,7 @@ main = do
     ["--fresh-key-host", directory]     -> freshKeyHost directory
     ["--commit-host", directory]        -> commitHost directory
     ["--capture-host", mode]             -> captureHost mode
-    ["--capture-isolation-worker"]      -> isolationWorker
+    ["--capture-isolation-worker", mode, descriptor, terminal] ->
+      isolationWorker mode (Fd (read descriptor)) terminal
     _ -> withSharedTools $ defaultMain (testGroup "repoconductor"
       [unitTests, dashboardTests, sandboxTests, captureTests, terminalTests])

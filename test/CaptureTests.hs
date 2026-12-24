@@ -4,7 +4,7 @@ module CaptureTests (captureTests, captureHost, isolationWorker) where
 
 import Capture
 import Control.Concurrent.Async (wait, withAsync)
-import Control.Exception (IOException, finally, try)
+import Control.Exception (IOException, bracket, finally, try)
 import Control.Monad (unless, void, when)
 import qualified Data.ByteString as B
 import qualified Data.ByteString.Char8 as C
@@ -16,10 +16,10 @@ import System.Directory (doesFileExist)
 import System.Environment (getExecutablePath)
 import System.Exit (ExitCode(..))
 import System.FilePath ((</>))
-import System.IO (stdin, stderr)
-import System.Posix.IO (OpenMode(ReadWrite), closeFd, defaultFileFlags, dupTo, openFd, stdInput)
+import System.IO (hFlush, stdin, stderr, stdout)
+import System.Posix.IO (FdOption(CloseOnExec), OpenMode(ReadWrite), closeFd, defaultFileFlags, openFd, queryFdOption, setFdOption, stdInput)
 import System.Posix.Signals (nullSignal, signalProcess)
-import System.Posix.Terminal (getTerminalAttributes)
+import System.Posix.Terminal (getTerminalAttributes, getTerminalName)
 import System.Posix.Types (Fd(..), ProcessID)
 import System.Process (CreateProcess(..), proc)
 import System.Timeout (timeout)
@@ -180,16 +180,25 @@ onCaptureTerminal sandbox mode action = do
 captureHost :: String -> IO ()
 captureHost "isolation" = do
   self <- getExecutablePath
-  control <- openFd "/dev/tty" ReadWrite defaultFileFlags
-  void (dupTo control (Fd 56))
-  void (getTerminalAttributes (Fd 56))
-  closeFd control
-  output <- capture IsolatedInput Diagnostics (proc self ["--capture-isolation-worker"]) `finally` closeFd (Fd 56)
-  case output of
-    Exited code streams -> putStrLn ("isolated: " ++ show code ++ "; stdout="
-      ++ C.unpack (C.strip (B.concat (streamPieces (capturedOut streams)))) ++ "; stderr="
-      ++ C.unpack (C.strip (B.concat (streamPieces (capturedErr streams)))))
-    LaunchFailed message -> fail message
+  terminal <- getTerminalName stdInput
+  bracket (openFd terminal ReadWrite defaultFileFlags) closeFd $ \extra@(Fd number) -> do
+    setFdOption extra CloseOnExec False
+    cloexec <- queryFdOption extra CloseOnExec
+    opened <- getTerminalName extra
+    unless (not cloexec && opened == terminal) (fail "the extra terminal descriptor is not inheritable")
+    let launch mode = proc self ["--capture-isolation-worker", mode, show number, terminal]
+    positive <- capture TerminalInput Diagnostics (launch "inherited")
+    checkOutput positive "extra terminal inherited\n" "positive stderr\n"
+    output <- capture IsolatedInput Diagnostics (launch "isolated")
+    checkOutput output "EOF, no tty, no extra fd\n" "separate\n"
+    putStrLn "isolated: ExitSuccess; stdout=EOF, no tty, no extra fd; stderr=separate"
+  where
+    checkOutput result expectedOut expectedErr = case result of
+      Exited ExitSuccess streams
+        | Stream [out] _ False Complete <- capturedOut streams
+        , Stream [err] _ False Complete <- capturedErr streams
+        , out == expectedOut, err == expectedErr -> return ()
+      _ -> fail ("isolation fixture capture " ++ show result)
 captureHost "interrupt" = do
   putStrLn "capture host"
   let command = unlines
@@ -201,16 +210,26 @@ captureHost "interrupt" = do
   print resultOfCommand
 captureHost invalid = fail ("unknown capture fixture " ++ invalid)
 
-isolationWorker :: IO ()
-isolationWorker = do
+isolationWorker :: String -> Fd -> FilePath -> IO ()
+isolationWorker "inherited" descriptor expected = do
+  actual <- getTerminalName descriptor
+  unless (actual == expected) (fail "the positive control did not inherit the same terminal")
+  putStrLn "extra terminal inherited"
+  C.hPutStrLn stderr "positive stderr"
+  hFlush stdout
+  hFlush stderr
+isolationWorker "isolated" descriptor _ = do
   eof <- B.null <$> B.hGetSome stdin 1
   terminal <- tryIO (openFd "/dev/tty" ReadWrite defaultFileFlags)
   mapM_ closeFd terminal
-  fd <- tryIO (getTerminalAttributes (Fd 56))
+  fd <- tryIO (getTerminalAttributes descriptor)
   ttyInput <- tryIO (getTerminalAttributes stdInput)
   unless (eof && isLeft terminal && isLeft fd && isLeft ttyInput) (fail "isolation failed")
   putStrLn "EOF, no tty, no extra fd"
   C.hPutStrLn stderr "separate"
+  hFlush stdout
+  hFlush stderr
+isolationWorker invalid _ _ = fail ("unknown isolation fixture " ++ invalid)
 
 waitForFile :: Sandbox -> FilePath -> Assertion
 waitForFile sandbox name = void $ within name $
