@@ -15,7 +15,7 @@ import Data.ByteString (ByteString)
 import qualified Data.ByteString as B
 import qualified Data.ByteString.Char8 as C
 import Data.Char (isHexDigit)
-import Data.List (foldl', partition)
+import qualified Data.List as List
 import qualified Data.Map.Strict as Map
 import Data.Map.Strict (Map)
 import Publish.Model
@@ -39,7 +39,7 @@ data StatusEntry = StatusEntry
 parseStatus :: ByteString -> Either Trouble Status
 parseStatus output = do
   (_, oid, distance, files) <- parsePorcelain StatusPaths output
-  let status = foldl' addFile (Status oid distance Map.empty [] []) files
+  let status = List.foldl' addFile (Status oid distance Map.empty [] []) files
   return status { statusUnmerged = reverse (statusUnmerged status), statusUntracked = reverse (statusUntracked status) }
   where
     addFile status file = case file of
@@ -70,7 +70,7 @@ parsePorcelain format output
       return (branch, oid, distance, files)
   where
     delimiter = if format == StatusLines then 10 else 0
-    (headers, entries) = partition (B.isPrefixOf "# ") (B.split delimiter (B.init output))
+    (headers, entries) = List.partition (B.isPrefixOf "# ") (B.split delimiter (B.init output))
 
 statusBranchHeaders :: [ByteString] -> Either Trouble (ByteString, ByteString, Maybe Distance)
 statusBranchHeaders records = case (values "branch.head", values "branch.oid", values "branch.upstream", values "branch.ab") of
