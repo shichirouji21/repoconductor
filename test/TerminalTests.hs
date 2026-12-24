@@ -1322,6 +1322,17 @@ dashboardIntegrationTests = testGroup "settled dashboard"
           checkRow terminal "detached" "release"
           frame <- screen terminal
           assertBool (C.unpack frame) (not ("tag probe failed witness" `B.isInfixOf` frame))
+          _ <- fixtureGit sandbox path ["-c", "advice.nestedTag=false", "tag", "-am", "outer marker", "outer", "release"]
+          _ <- fixtureGit sandbox path ["tag", "-d", "release", "first"]
+          fixtureGit sandbox path ["tag", "--points-at", "HEAD"] >>= (@?= "outer")
+          fixtureGit sandbox path ["describe", "--tags", "--exact-match", "HEAD"] >>= (@?= "outer")
+          send terminal "u" >> menu terminal
+          checkRow terminal "detached" "outer"
+          manualByMenu terminal "true"
+          checkRow terminal "detached" "outer"
+        withProduct sandbox [] $ \terminal -> do
+          menu terminal
+          checkRow terminal "detached" "outer"
   , testCase "a non-Git script refreshes frozen targets, and tags and empty selection do not" $
       withSandbox $ \sandbox -> do
         one <- newRepo sandbox "target-one"
@@ -1585,6 +1596,15 @@ dashboardIntegrationTests = testGroup "settled dashboard"
             cases = [denial : progress, take 6 varied ++ [denial] ++ drop 6 varied, progress ++ [denial],
                      progress ++ [closing], varied ++ [closing], progress ++ [denialPhase, footer],
                      progress ++ [footer, denialPhase]]
+            cleanup =
+              [ "sync: phase " <> C.pack (show n) <> ": " <> activity
+              | (n, activity) <- zip [2 :: Int ..]
+                  ["Closing database", "Releasing the lock", "Removing temporary files", "Closing logs",
+                   "Saving state", "Releasing memory", "Returning to shell"] ]
+            colored = "sync: phase 0: Connection refused"
+            commandError = "cat: ./missing-cue-file: No such file or directory"
+            printLines output = "printf '%s\\n' " <> C.unwords ["'" <> text <> "'" | text <- output]
+            withMiddle middle lines' = take 3 lines' ++ [middle] ++ drop 3 lines'
         installGitWrapper sandbox
           [ "if [ \"$3\" = status ] && [ -f \"$root/status-failure\" ]; then"
           , "printf '%s\\0' \"$PWD\" \"$@\" > \"$root/calls/$$\""
@@ -1594,20 +1614,36 @@ dashboardIntegrationTests = testGroup "settled dashboard"
             withProductWindow height 80 sandbox ["--debug" | debug] $ \terminal -> do
               menu terminal
               writeFile marker ""
-              forM_ ["stdout", "stderr"] $ \source ->
-                forM_ cases $ \output -> do
-                  let command = "printf '%s\\n' " <> C.unwords ["'" <> text <> "'" | text <- output]
-                        <> (if source == "stderr" then " >&2" else "") <> "; exit 31"
-                      ordered = B.intercalate "\n" ["  " <> source <> " | " <> text | text <- output]
-                  manualByMenu terminal command
-                  settled terminal ["alpha | Manual | err", denial, "alpha | Status | err", "status competition"]
-                  frame <- screen terminal
-                  when (height == 13) $ assertBool (C.unpack frame) $
-                    any (\row -> all (`B.isInfixOf` row) ["alpha | Manual | err", denial]) (C.lines frame)
-                  when (height == 50) (settled terminal [ordered])
-                  assertBool (C.unpack frame) (screenLineCount 80 frame <= height)
-                  readDetails terminal [ordered, "Exited with status 31"]
-                  send terminal "d" >> menu terminal
+              forM_ ["stdout", "stderr"] $ \source -> do
+                let exercise expected script output = do
+                      let command = "{ " <> script <> "; }" <> (if source == "stderr" then " >&2" else "") <> "; exit 31"
+                          ordered = B.intercalate "\n" ["  " <> source <> " | " <> text | text <- output]
+                      manualByMenu terminal command
+                      settled terminal ["alpha | Manual | err", expected, "alpha | Status | err", "status competition"]
+                      frame <- screen terminal
+                      when (height == 13) $ do
+                        let evidence = ["alpha | Manual | err", expected] ++ ["Closing database" | footer `elem` output]
+                        assertBool (C.unpack frame) (any (\row -> all (`B.isInfixOf` row) evidence) (C.lines frame))
+                      when (height == 50) (settled terminal [ordered])
+                      assertBool (C.unpack frame) (screenLineCount 80 frame <= height)
+                      readDetails terminal [ordered, "Exited with status 31"]
+                      send terminal "d" >> menu terminal
+                    early = "sync: phase 1: Permission denied" : cleanup
+                forM_ (cases ++ [early, withMiddle denialPhase cleanup, cleanup ++ [denialPhase]]) $ \output ->
+                  exercise denial (printLines output) output
+                exercise "Connection refused"
+                  (printLines (take 3 cleanup) <> "; printf '\\377\\033[31m%s\\033[0m\\n' '" <> colored
+                    <> "'; " <> printLines (drop 3 cleanup))
+                  (withMiddle ("\\xff\\x1b[31m" <> colored <> "\\x1b[0m") cleanup)
+                exercise "No such file or directory"
+                  (printLines (take 3 cleanup) <> "; cat ./missing-cue-file 2>&1; " <> printLines (drop 3 cleanup))
+                  (withMiddle commandError cleanup)
+              manualByMenu terminal "printf 'Permission denied\\n' >&2; exit 0"
+              settled terminal ["alpha | Status | err", "status competition"]
+              successful <- screen terminal
+              assertBool (C.unpack successful) (not ("alpha | Manual | err" `B.isInfixOf` successful))
+              readDetails terminal ["alpha | Manual", "stderr | Permission denied"]
+              send terminal "d" >> menu terminal
               removeFile marker
   , testCase "finite table padding follows displayed paths and long selected names have references" $
       withSandbox $ \sandbox -> do

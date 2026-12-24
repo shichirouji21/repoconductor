@@ -136,7 +136,7 @@ rankCauses causes = [cause | (cause, _, _, _) <- strong] ++ snd (mapAccumL facto
         Nothing -> (seen, markRepeat family content cause)
     factor seen (cause, _, family, content) = (seen, markRepeat family content cause)
     markRepeat family content cause
-      | descriptionCount family content > 1 = cause { importance = RepeatedLine }
+      | descriptionCount family content > 1 && not (diagnosticCue content) = cause { importance = RepeatedLine }
       | otherwise = cause
     stronger one other = if priority one < priority other then one else other
     priority (cause, n, family, content) =
@@ -145,7 +145,8 @@ rankCauses causes = [cause | (cause, _, _, _) <- strong] ++ snd (mapAccumL facto
             OperationFact -> 0 :: Int
             Salient | "conflict" `isPrefixOf` map toLower text -> 1
             Salient -> 2
-            _ -> 3
+            _ | diagnosticCue content -> 3
+            _ -> 4
           readable = evidenceText text
           diversity = Set.size (Set.fromList (map toLower (filter isAlphaNum readable)))
           duplicates = descriptionCount family content > 1
@@ -164,6 +165,34 @@ rankCauses causes = [cause | (cause, _, _, _) <- strong] ++ snd (mapAccumL facto
     withoutCounters (char : more)
       | isDigit char = '#' : withoutCounters (dropWhile isDigit more)
       | otherwise = char : withoutCounters more
+
+-- Conventional diagnostics help choose a compact preview. These cues say
+-- nothing about the exit result, and the original stream text stays ordered.
+diagnosticCue :: (Maybe String, String) -> Bool
+diagnosticCue (context, payload) =
+  maybe False (severity . map toLower) context
+  || any severityPrefix (message : map (dropWhile isSpace . drop 1) (filter startsField (List.tails message)))
+  || any (\rest -> any (`isPrefixOf` rest) diagnosticPhrases) (List.tails (words (map separate message)))
+  where
+    message = map toLower (evidenceText payload)
+    severity word = word `elem` ["error", "fatal", "failed", "failure"]
+    severityPrefix text = case break (== ':') text of
+      (level, ':' : ' ' : _ : _) -> severity level
+      _ -> False
+    startsField (':' : ' ' : _) = True
+    startsField _ = False
+    separate char
+      | isAlphaNum char = char
+      | otherwise = ' '
+
+diagnosticPhrases :: [[String]]
+diagnosticPhrases = map words
+  [ "permission denied", "operation not permitted", "access denied", "no such file or directory"
+  , "not a directory", "read-only file system", "no space left on device", "device or resource busy"
+  , "resource temporarily unavailable", "input/output error", "broken pipe", "command not found"
+  , "connection refused", "connection reset", "connection timed out", "operation timed out"
+  , "failed to", "unable to", "cannot open"
+  ]
 
 diagnosticFields :: String -> Maybe (String, String, String)
 diagnosticFields text = case break (== ':') text of

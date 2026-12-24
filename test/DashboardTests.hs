@@ -118,6 +118,16 @@ dashboardTests = testGroup "dashboard decisions"
           ranked = rankCauses [cause "sync: phase 1: status 11", cause "sync: phase 2: status 12",
                                 cause "sync: phase 3: status 12"]
       map causeText ranked @?= ["status 11 (sync phase 1)", "status 12 (3)"]
+  , testCase "compact diagnostic cues use word boundaries and rank below known facts" $ do
+      let cause = Cause StderrCause DiagnosticForm
+          actual = cause "sync: phase 1: error: could not read state"
+          later = map cause ["sync: phase 2: closing state", "sync: phase 3: errorless checks",
+                             "sync: phase 4: permission deniedness", "sync: phase 5: saving state"]
+          gitConflict = Cause StdoutCause Salient "CONFLICT (content): in file"
+          fact = operationCause "Commit failed; the index may contain some staged paths"
+          evidence = actual : later ++ [actual]
+      map causeText (take 1 (rankCauses evidence)) @?= ["error: could not read state (sync phase 1)"]
+      take 2 (rankCauses (evidence ++ [gitConflict, fact])) @?= [fact, gitConflict]
   ]
   where
     alpha = "left/alpha"
