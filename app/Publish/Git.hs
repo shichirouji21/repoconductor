@@ -79,8 +79,17 @@ openGit = getEnvironment >>= openGitIn "git"
 openGitIn :: FilePath -> [(String, String)] -> IO (Either Trouble Git)
 openGitIn program inherited = do
   result <- asking (Git program inherited) "." ["rev-parse", "--local-env-vars"]
-  return $ fmap (\text -> Git program [variable | variable@(name, _) <- inherited, name `notElem` selecting text]) result
+  case result of
+    Left trouble -> return (Left trouble)
+    Right text -> do
+      -- Materialize the machine reply and its selected environment at this
+      -- acquisition. Parallel candidates and later previews share the result.
+      inventory <- evaluate text
+      let variables = [variable | variable@(name, _) <- inherited, name `notElem` selecting inventory]
+      _ <- evaluate (foldr forceVariable () variables)
+      return (Right (Git program variables))
   where
+    forceVariable (name, value) rest = foldr seq (foldr seq rest value) name
     selecting names = filter (`notElem` carryConfiguration) (map C.unpack (C.lines names))
     carryConfiguration = ["GIT_CONFIG", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT"]
 

@@ -403,7 +403,7 @@ scenarioTests = testGroup "scenarios"
       (one, two, clean) <- scope sandbox
       withProduct sandbox [] $ \terminal -> do
         menu terminal
-        text <- untouched sandbox (map repoPath [one, two, clean]) (ask terminal "Fix both")
+        text <- checkedPreview sandbox (untouched sandbox (map repoPath [one, two, clean]) (ask terminal "Fix both"))
         calls <- recordedCalls sandbox
         let expected =
               [ "Commit message: Fix both"
@@ -449,9 +449,9 @@ scenarioTests = testGroup "scenarios"
       (one, two, _) <- scope sandbox
       withProduct sandbox [] $ \terminal -> do
         menu terminal
-        _ <- ask terminal "message"
+        _ <- checkedPreview sandbox (ask terminal "message")
         send terminal "u"
-        text <- question terminal
+        text <- checkedPreview sandbox (question terminal)
         assertBool (show text) (any ("Untracked files are INCLUDED" `B.isInfixOf`) text)
         last text @?= "Publish 2 repositories, untracked files included? y = yes, u = leave untracked files out, any other key = cancel: "
         about "one" text @?= ["main -> origin/main", "new commit, 3 paths:", "  modified      a", "  modified      b", "  added         new  (untracked)"]
@@ -461,7 +461,7 @@ scenarioTests = testGroup "scenarios"
         fixtureGit sandbox (repoPath one) ["status", "--porcelain", "--ignored"] >>= (@?= "!! ignored")
         write (repoPath one) "a" "again\n"
         write (repoPath one) "newer" "x"
-        next <- ask terminal "message"
+        next <- checkedPreview sandbox (ask terminal "message")
         about "one" next @?= ["main -> origin/main", "new commit, 1 path:", "  modified      a", "1 untracked file, not included"]
   , testCase "a2-ahead-clean" $ withSandbox $ \sandbox -> do
       ahead <- newRepo sandbox "ahead"
@@ -535,14 +535,14 @@ scenarioTests = testGroup "scenarios"
         menu terminal
         let all' = [merging, picking, popping, done]
             unresolved = "refused: 1 path with unresolved conflicts: a"
-        text <- untouched sandbox all' (ask terminal "message")
+        text <- checkedPreview sandbox (untouched sandbox all' (ask terminal "message"))
         about "merging" text @?= [unresolved, "merge in progress (MERGE_HEAD)"]
         about "picking" text @?= [unresolved, "cherry-pick in progress (CHERRY_PICK_HEAD)"]
         about "popping" text @?= [unresolved]
         about "done" text @?= ["refused: merge in progress (MERGE_HEAD)"]
         send terminal "n" >> menu terminal
         mapM_ (resolve sandbox) [merging, picking, popping]
-        next <- untouched sandbox all' (ask terminal "message")
+        next <- checkedPreview sandbox (untouched sandbox all' (ask terminal "message"))
         about "merging" next @?= ["refused: merge in progress (MERGE_HEAD)"]
         about "picking" next @?= ["refused: cherry-pick in progress (CHERRY_PICK_HEAD)"]
         -- Git keeps no record of a stash pop: resolved, it is a change like any other.
@@ -604,6 +604,16 @@ conflictAhead sandbox name settings = do
   commitAll sandbox (repoPath repo) "ours"
   forM_ settings $ \setting -> fixtureGit sandbox (repoPath repo) ("config" : setting)
   return repo
+
+-- | Include every candidate and its recorded invocations if the acquisition
+-- exception recurs, even when the scenario would stop at its first assertion.
+checkedPreview :: Sandbox -> IO [ByteString] -> IO [ByteString]
+checkedPreview sandbox readPreview = do
+  text <- readPreview
+  when (any ("<<loop>>" `B.isInfixOf`) text) $ do
+    calls <- recordedCalls sandbox
+    assertFailure ("Preview:\n" ++ C.unpack (C.unlines text) ++ "Recorded Git calls:\n" ++ show calls)
+  return text
 
 -- | An action of the menu that asks nothing.
 act :: Terminal -> ByteString -> IO ()
@@ -1406,7 +1416,7 @@ dashboardIntegrationTests = testGroup "settled dashboard"
           filterBy terminal "n" "!scope-10"
           forgetCalls sandbox
           manualByMenu terminal "echo action > selected"
-          refreshes sandbox >>= (@?= sort (map repoPath (tail repos)))
+          refreshes sandbox >>= (@?= sort (map repoPath (drop 1 repos)))
           mapM (doesFileExist . (</> "selected") . repoPath) repos >>= (@?= False : replicate 19 True)
   , testCase "a fresh cause on either stream outranks old failures and a long noise line" $
       withSandbox $ \sandbox -> do
