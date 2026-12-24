@@ -3,8 +3,8 @@
 module TerminalTests (terminalTests, freshKeyHost) where
 
 import Control.Concurrent (threadDelay)
-import Control.Exception (finally)
-import Control.Monad (forM, forM_, unless, when)
+import Control.Exception (SomeException, onException, try)
+import Control.Monad (forM, forM_, unless, void, when)
 import Data.ByteString (ByteString)
 import qualified Data.ByteString as B
 import qualified Data.ByteString.Char8 as C
@@ -17,7 +17,7 @@ import System.FilePath (isAbsolute, takeDirectory, takeFileName, (</>))
 import System.IO (hFlush, stdout)
 import System.Process (CreateProcess(..), proc, readCreateProcessWithExitCode)
 import System.Posix.Files (createSymbolicLink, setFileMode)
-import System.Posix.Signals (sigKILL, signalProcess)
+import System.Posix.Signals (nullSignal, sigKILL, signalProcess)
 import Fixtures
 import OS (getFreshKey, getSingleChar)
 import Publish.Model
@@ -401,30 +401,32 @@ scenarioTests = testGroup "scenarios"
       withProduct sandbox [] $ \terminal -> do
         menu terminal
         text <- untouched sandbox (map repoPath [one, two, clean]) (ask terminal "Fix both")
-        text @?=
-          [ "Commit message: Fix both"
-          , "Includes: all staged and unstaged changes to tracked files. Untracked files are NOT included."
-          , ""
-          , "Nothing to do (1):"
-          , "  clean"
-          , "      in sync with its upstream as last fetched"
-          , ""
-          , "Will be changed (2):"
-          , "  one"
-          , "      main -> origin/main"
-          , "      new commit, 2 paths:"
-          , "        modified      a"
-          , "        modified      b"
-          , "      1 untracked file, not included"
-          , "  two"
-          , "      main -> origin/main"
-          , "      new commit, 3 paths:"
-          , "        modified      a"
-          , "        modified      b"
-          , "        deleted       c"
-          , "      1 untracked file, not included"
-          , ""
-          , "Publish 2 repositories, tracked files only? y = yes, u = include untracked files, any other key = cancel: " ]
+        calls <- recordedCalls sandbox
+        let expected =
+              [ "Commit message: Fix both"
+              , "Includes: all staged and unstaged changes to tracked files. Untracked files are NOT included."
+              , ""
+              , "Nothing to do (1):"
+              , "  clean"
+              , "      in sync with its upstream as last fetched"
+              , ""
+              , "Will be changed (2):"
+              , "  one"
+              , "      main -> origin/main"
+              , "      new commit, 2 paths:"
+              , "        modified      a"
+              , "        modified      b"
+              , "      1 untracked file, not included"
+              , "  two"
+              , "      main -> origin/main"
+              , "      new commit, 3 paths:"
+              , "        modified      a"
+              , "        modified      b"
+              , "        deleted       c"
+              , "      1 untracked file, not included"
+              , ""
+              , "Publish 2 repositories, tracked files only? y = yes, u = include untracked files, any other key = cancel: " ]
+        assertEqual ("tracked preview Git calls: " ++ show calls) expected text
         before <- snapshot sandbox (repoPath clean)
         report <- confirmed terminal
         about "clean" report @?= ["nothing to do"]
@@ -1565,15 +1567,16 @@ publishTransportTests = testGroup "publication transport"
           , "  \"$root/bin/git-recorder\" \"$@\" || exit \"$?\"; : > \"$root/committed\"; exit 0; fi"
           , "if [ -f \"$root/committed\" ] && [ \"$1 $2 $3 $4\" = 'rev-parse --verify --quiet HEAD^{commit}' ]; then"
           , "  \"$root/bin/git-recorder\" \"$@\" || exit \"$?\""
-          , "  (" ++ holder ++ ") & exit 0; fi" ]
+          , "  (" ++ holder ++ ") & echo $! > \"$root/holder.pid\"; exit 0; fi" ]
         baseline <- fixtureGit sandbox path ["rev-parse", "HEAD"]
         remoteBefore <- fixtureGit sandbox (repoRemote repo) ["show-ref"]
-        withHolderCleanup sandbox $ withProduct sandbox [] $ \terminal -> do
+        withProduct sandbox [] $ \terminal -> withHolderCleanup sandbox $ do
           menu terminal
           _ <- ask terminal "made before read loss"
-          send terminal "u" >> question terminal
+          _ <- send terminal "u" >> question terminal
           _ <- confirmed terminal
           settled terminal ["head-unclear | Commit & Push | err", "nothing was pushed"]
+          holderLive sandbox
           fixtureGit sandbox path ["rev-parse", "HEAD~1"] >>= (@?= baseline)
           committed sandbox path >>= (@?= [("a", Modified), ("new", Added)])
           fixtureGit sandbox (repoRemote repo) ["show-ref"] >>= (@?= remoteBefore)
@@ -1589,12 +1592,13 @@ publishTransportTests = testGroup "publication transport"
           [ "if [ \"$1\" = push ]; then"
           , "  \"$root/bin/git-recorder\" \"$@\" || exit \"$?\""
           , "  printf 'second stream after push witness\\n' >&2"
-          , "  (" ++ holder ++ ") & exit 0; fi" ]
-        withHolderCleanup sandbox $ withProduct sandbox [] $ \terminal -> do
+          , "  (" ++ holder ++ ") & echo $! > \"$root/holder.pid\"; exit 0; fi" ]
+        withProduct sandbox [] $ \terminal -> withHolderCleanup sandbox $ do
           menu terminal
           _ <- ask terminal "published"
           _ <- confirmed terminal
           settled terminal ["pushed | Commit & Push", "and pushed to origin/main", "capture incomplete"]
+          holderLive sandbox
           assertPublished sandbox repo [("a", Modified)]
           calls <- recordedCalls sandbox
           length [() | Call from ("push" : _) <- calls, from == path] @?= 1
@@ -1605,14 +1609,15 @@ publishTransportTests = testGroup "publication transport"
         installGitWrapper sandbox
           [ "if [ \"$1 $2 $3 $4 $5\" = 'rev-parse --verify --quiet --symbolic-full-name MERGE_HEAD' ]; then"
           , "  printf '%s\\0' \"$PWD\" \"$@\" > \"$root/calls/$$\""
-          , "  printf 'machine query witness\\n' >&2; (" ++ holder ++ ") & exit 1; fi" ]
+          , "  printf 'machine query witness\\n' >&2; (" ++ holder ++ ") & echo $! > \"$root/holder.pid\"; exit 1; fi" ]
         before <- snapshot sandbox (repoPath repo)
-        withHolderCleanup sandbox $ withProduct sandbox [] $ \terminal -> do
+        withProduct sandbox [] $ \terminal -> withHolderCleanup sandbox $ do
           menu terminal
           text <- ask terminal "no update allowed"
           assertBool (show text) (any ("machine query witness" `B.isInfixOf`) text
             && "Nothing to publish." `B.isPrefixOf` last text)
           send terminal "y" >> menu terminal
+          holderLive sandbox
           snapshot sandbox (repoPath repo) >>= assertUnchanged "repository and remote" before
           calls <- recordedCalls sandbox
           assertBool (show calls) (any (\(Call _ args) -> "MERGE_HEAD" `elem` args) calls)
@@ -1634,7 +1639,7 @@ publishTransportTests = testGroup "publication transport"
         withProduct sandbox [] $ \terminal -> do
           menu terminal
           _ <- ask terminal "four candidates"
-          send terminal "u" >> question terminal
+          _ <- send terminal "u" >> question terminal
           write (repoPath refused) "late-untracked" "changed since preview\n"
           refusedBefore <- snapshot sandbox (repoPath refused)
           writeFile (sandboxRoot sandbox </> "followup-fails") ""
@@ -1657,34 +1662,65 @@ publishTransportTests = testGroup "publication transport"
         _ <- fixtureGit sandbox path
           ["config", "remote.origin.pushurl", "file://owner:" ++ secret ++ "@localhost" ++ repoRemote repo]
         write path "a" "modified\n"
-        writeHook (path </> ".git") "pre-commit"
-          [ "emit() { head -c 4091 /dev/zero | tr '\\000' '.'; printf ' " ++ secret ++ " \\n';"
-              ++ "echo 'fatal: masked diagnostic witness';"
-              ++ "head -c 50000 /dev/zero | tr '\\000' '.'; printf '\\n file://owner:UNKNOWN-AUTHORITY@localhost/path \\n';"
-              ++ "printf ' " ++ secret ++ " '; head -c 8184 /dev/zero | tr '\\000' '.'; printf '\\n'; }"
-          , "emit & emit >&2 & wait; exit 1" ]
+        let secretBytes = C.pack secret
+            padding size = B.take size (B.concat (replicate (size `div` 12 + 1) " safe bytes\n"))
+            channel name =
+              let front = "head marker " <> name <> "\nfile://owner:UNKNOWN-AUTHORITY@localhost/path\n"
+                  frontFill = padding (4091 - B.length front)
+                  tailMarker = "tail marker " <> name <> "\n"
+              in front <> frontFill <> " " <> secretBytes <> "\n"
+                 <> padding 18000 <> "\nfatal: middle marker " <> name <> " " <> secretBytes <> "\n"
+                 <> "file://owner:UNKNOWN-AUTHORITY@localhost/path\n"
+                 <> " " <> secretBytes <> "\n" <> tailMarker
+                 <> padding (8184 - 1 - B.length tailMarker)
+        forM_ ["stdout", "stderr"] $ \channelName -> do
+          let bytes = channel channelName
+              crosses cut = any (\position -> position < cut && cut < position + B.length secretBytes)
+                [offset | offset <- [cut - B.length secretBytes .. cut]
+                 , secretBytes `B.isPrefixOf` B.drop offset bytes]
+          assertBool "the prefix cut intersects the unredacted secret" (crosses 4096)
+          assertBool "the tail cut intersects the unredacted secret" (crosses (B.length bytes - 8192))
+          B.writeFile (sandboxRoot sandbox </> C.unpack channelName) bytes
+        installGitWrapper sandbox
+          [ "if [ \"$1\" = commit ]; then"
+          , "  printf '%s\\0' \"$PWD\" \"$@\" > \"$root/calls/$$\""
+          , "  cat \"$root/stdout\" & cat \"$root/stderr\" >&2 & wait; exit 1; fi" ]
         before <- snapshot sandbox path
         forM_ [[], ["--debug"]] $ \arguments -> withProduct sandbox arguments $ \terminal -> do
           menu terminal
           _ <- ask terminal "never pushed"
           send terminal "y" >> menu terminal
           settled terminal ["masked | Commit & Push | err"]
-          readDetails terminal ["masked diagnostic witness", "output truncated"]
+          readDetails terminal ["stdout | head marker stdout", "stdout | tail marker stdout", "stdout | file://owner:***@localhost/path"
+            , "stdout | fatal: middle marker stdout ***"
+            , "stderr | head marker stderr", "stderr | tail marker stderr", "stderr | file://owner:***@localhost/path"
+            , "stderr | fatal: middle marker stderr ***", "output truncated"]
           everything <- transcript terminal
           assertBool "sensitive bytes reached the terminal" $
             not (any (`B.isInfixOf` everything) ["BEGIN-CRED", "ENTIAL-END", "UNKNOWN-AUTHORITY"])
           snapshot sandbox path >>= assertUnchanged "index, worktree and refs" before
+          calls <- recordedCalls sandbox
+          assertBool (show calls) (any (\(Call _ args) -> args == ["commit", "-a", "-m", "never pushed"]) calls)
   ]
   where
     holder = ": > \"$root/holder-started\"; n=0;"
       ++ " while [ ! -f \"$root/release-holder\" ] && [ \"$n\" -lt 600 ]; do n=$((n+1)); sleep 0.02; done;"
       ++ " : > \"$root/holder-finished\""
-    withHolderCleanup sandbox action = action `finally` do
-      writeFile (sandboxRoot sandbox </> "release-holder") ""
+    withHolderCleanup sandbox action = do
+      let settleHolder = do
+            writeFile (sandboxRoot sandbox </> "release-holder") ""
+            started <- doesFileExist (sandboxRoot sandbox </> "holder.pid")
+            when started $ void $
+              eventually "the fixture holder to finish" (appeared (sandboxRoot sandbox </> "holder-finished"))
+      answer <- action `onException` void (try settleHolder :: IO (Either SomeException ()))
+      settleHolder
+      return answer
+    holderLive sandbox = do
       started <- doesFileExist (sandboxRoot sandbox </> "holder-started")
-      when started $ do
-        _ <- eventually "the fixture holder to finish" (appeared (sandboxRoot sandbox </> "holder-finished"))
-        return ()
+      finished <- doesFileExist (sandboxRoot sandbox </> "holder-finished")
+      assertBool "the holder must still be running at the dashboard" (started && not finished)
+      pid <- read <$> readFile (sandboxRoot sandbox </> "holder.pid")
+      signalProcess nullSignal pid
     incompleteAdd keepReadEnd interruptFeed = withSandbox $ \sandbox -> do
       repo <- newRepo sandbox "short-feed"
       let path = repoPath repo
@@ -1697,12 +1733,12 @@ publishTransportTests = testGroup "publication transport"
         , "  dd bs=1 count=6 2>/dev/null | \"$root/bin/real-git\" update-index --add -z --stdin || exit \"$?\""
         , "  : > \"$root/prefix-applied\""
         ] ++
-        [ "  exec 3<&0; (" ++ holder ++ ") <&3 >/dev/null 2>&1 &" | keepReadEnd ] ++
+        [ "  exec 3<&0; (" ++ holder ++ ") <&3 >/dev/null 2>&1 & echo $! > \"$root/holder.pid\"" | keepReadEnd ] ++
         [ "  exec sleep 15" | interruptFeed ] ++ [ "  exit 0; fi" ]
       headBefore <- fixtureGit sandbox path ["rev-parse", "HEAD"]
       remoteBefore <- fixtureGit sandbox (repoRemote repo) ["show-ref"]
       let start = if interruptFeed then underShell sandbox else withProduct sandbox []
-      withHolderCleanup sandbox $ start $ \terminal -> do
+      start $ \terminal -> withHolderCleanup sandbox $ do
         menu terminal
         _ <- ask terminal "must not commit a prefix"
         _ <- send terminal "u" >> question terminal
@@ -1714,6 +1750,7 @@ publishTransportTests = testGroup "publication transport"
         else do
           _ <- confirmed terminal
           settled terminal ["short-feed | Commit & Push | err", "incomplete index input", "affected paths still staged: alpha"]
+        when keepReadEnd (holderLive sandbox)
         doesFileExist (sandboxRoot sandbox </> "prefix-applied") >>= (@?= True)
         fixtureGit sandbox path ["diff", "--cached", "--name-only"] >>= (@?= "alpha")
         fixtureGit sandbox path ["rev-parse", "HEAD"] >>= (@?= headBefore)

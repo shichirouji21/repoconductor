@@ -9,7 +9,7 @@ module Dashboard
 import Capture (Captured(..), CommandResult(..), Stream(..), StreamEnd(..))
 import qualified Data.ByteString as B
 import Data.Char (isSpace)
-import Data.List (find, partition)
+import Data.List (find, isPrefixOf, partition)
 import qualified Data.Map.Strict as Map
 import Data.Map.Strict (Map)
 import Data.Maybe (catMaybes)
@@ -149,8 +149,11 @@ renderStream charset problem label output =
     selected = concatMap (showText charset) (streamImportant output)
     nonempty = find (not . all isSpace)
     specific text = text /= "fatal: Could not read from remote repository."
+    readable text = not (any (`isPrefixOf` dropWhile isSpace text) ["\\x", "\\u{"])
+
     chosen = if problem
-      then nonempty (reverse (filter specific selected) ++ reverse selected ++ reverse rendered)
+      then nonempty (reverse (filter specific selected) ++ reverse selected
+        ++ filter readable (reverse rendered) ++ reverse rendered)
       else nonempty rendered
     line text = label ++ " | " ++ text
     render = map line . showText charset
