@@ -779,7 +779,7 @@ commitTests = testGroup "the commit" $
       now <- fixtureGit sandbox path ["rev-parse", "HEAD"]
       assertBool "HEAD did not move" (now /= planHead plan)
       case outcome of
-        CommitUnclear False headNow _ [] -> headNow @?= Just now
+        CommitUnclear False headNow _ (Staged []) -> headNow @?= Just now
         other                            -> assertFailure (show other)
       fixtureGit sandbox path ["status", "--porcelain"] >>= (@?= "")
       remoteReferences sandbox (repoRemote repo) >>= (@?= before)
@@ -794,7 +794,7 @@ commitTests = testGroup "the commit" $
         between <- git ["commit-tree", "-p", "HEAD", "-m", "between", C.unpack tree]
         () <$ git ["update-ref", "refs/heads/main", C.unpack between]
       now <- git ["rev-parse", "HEAD"]
-      outcome @?= CommitUnclear False (Just now) "no" ["new"]
+      outcome @?= CommitUnclear False (Just now) "no" (Staged ["new"])
       git ["diff", "--cached", "--name-status", "--", "new"] >>= (@?= "A\tnew")
   , testCase "a commit command that succeeds and leaves HEAD where it was is undone and claims no commit" $ withSandbox $ \sandbox -> do
       repo <- mixed sandbox "repo"
@@ -804,7 +804,7 @@ commitTests = testGroup "the commit" $
       before <- remoteReferences sandbox (repoRemote repo)
       outcome <- publishNow sandbox WithUntracked path plan
       case outcome of
-        CommitUnclear True headNow _ [] -> headNow @?= Just (planHead plan)
+        CommitUnclear True headNow _ (Staged []) -> headNow @?= Just (planHead plan)
         other                           -> assertFailure (show other)
       -- The preparation is gone; that the tracked changes are now staged is the hook's doing.
       fixtureGit sandbox path ["status", "--porcelain"] >>= (@?= "M  a\nM  b\n?? new")
@@ -987,7 +987,7 @@ heldBackTests = testGroup "the check before the push"
         commitAll sandbox path "one more"
         releaseCommand sandbox "symbolic-ref"
       now <- fixtureGit sandbox path ["rev-parse", "HEAD"]
-      outcome @?= NotPushed Nothing (HeldBack [BranchPointsElsewhere now]) (Just 2)
+      outcome @?= NotPushed Nothing (HeldBack [BranchPointsElsewhere now]) (Right 2)
       remoteReferences sandbox (repoRemote repo) >>= (@?= before)
   ]
   where
@@ -1001,7 +1001,7 @@ heldBackTests = testGroup "the check before the push"
       outcome <- whileCommitting sandbox TrackedOnly path plan (during sandbox repo)
       now <- fixtureGit sandbox path ["rev-parse", "HEAD"]
       case outcome of
-        NotPushed (Just new) (HeldBack found) (Just _) | expected plan found -> new @?= now
+        NotPushed (Just new) (HeldBack found) (Right _) | expected plan found -> new @?= now
         other -> assertFailure ("unexpected: " ++ show other)
       remoteReferences sandbox (repoRemote repo) >>= (@?= before)
       others <- listDirectory (sandboxRoot sandbox </> "remotes")
@@ -1147,7 +1147,7 @@ pushTests = testGroup "the push moves one branch to one commit"
             Published (Just commit) 0 | goes -> commit @?= new
             -- The commit id in place of a branch name already keeps Git from pushing the submodule, with a message
             -- nobody understands. That the push stopped at Git's check for unpublished submodule commits is the flag.
-            NotPushed (Just commit) (PushFailed reason) (Just 1) | not goes -> do
+            NotPushed (Just commit) (PushFailed reason) (Right 1) | not goes -> do
               commit @?= new
               assertBool (show reason) ("The following submodule paths contain changes" `B.isInfixOf` reason)
             other -> assertFailure (show other)
@@ -1175,7 +1175,7 @@ pushTests = testGroup "the push moves one branch to one commit"
           new <- fixtureGit sandbox path ["rev-parse", "HEAD"]
           when fresh $ committed sandbox path >>= (@?= [("b", Modified)])
           case outcome of
-            NotPushed made (PushFailed reason) (Just 1) -> do
+            NotPushed made (PushFailed reason) (Right 1) -> do
               made @?= (if fresh then Just new else Nothing)
               assertBool (show reason) (wanted `B.isInfixOf` reason)
             other -> assertFailure (show other)
@@ -1195,7 +1195,7 @@ pushTests = testGroup "the push moves one branch to one commit"
       outcome <- dirty sandbox repo >>= publishNow sandbox TrackedOnly (repoPath repo)
       new <- git ["rev-parse", "HEAD"]
       case outcome of
-        NotPushed made (PushFailed _) (Just 0) -> made @?= Just new
+        NotPushed made (PushFailed _) (Right 0) -> made @?= Just new
         other                                  -> assertFailure (show other)
       Map.lookup "refs/heads/main" <$> remoteReferences sandbox one >>= (@?= Just new)
       remoteReferences sandbox two >>= (@?= Map.empty)

@@ -8,7 +8,7 @@ import qualified Data.ByteString as B
 import qualified Data.ByteString.Char8 as C
 import Data.Char (toLower)
 import qualified Data.Set as Set
-import Capture (CommandResult(..), Captured(..), InputStatus(..))
+import Capture (CommandResult(..), Captured(..), InputStatus(..), withoutMachineStdout)
 import System.Exit (ExitCode(..))
 import Publish.Decide
 import Publish.Git
@@ -49,42 +49,47 @@ commit mutate how message directory plan = do
       result <- mutate "Commit" ["commit", "-a", "-m", message] ""
       after <- commitAt how directory "HEAD"
       let headNow = either (const Nothing) Just after
-          outcome left = case commitResult (succeeded result) (planHead plan) headNow of
+          outcome staging = case commitResult (succeeded result) (planHead plan) headNow of
             CommitCreated new   -> push mutate how directory plan (Just new)
-            CommitNotCreated    -> return (NotCommitted (complaint result) left)
+            CommitNotCreated    -> return (NotCommitted (complaint result) (stagingCandidates staging))
             CommitContradicts _ ->
               let why = either (\problem -> complaint result <> "\nCould not read HEAD: " <> problem)
                                (const (complaint result)) after
-              in return (CommitUnclear (succeeded result) headNow why left)
+              in return (CommitUnclear (succeeded result) headNow why staging)
       -- Only while HEAD is where it was: otherwise the files may be in a commit, and taking them out of the index
       -- would stage their deletion. Then the outcome names those that are staged.
       case headNow of
         Just now | now == planHead plan && not (null added) -> do
           reverted <- mutate "Index cleanup" ["update-index", "--force-remove", "-z", "--stdin"] (nulTerminated added)
           if incompleteFeed reverted then do
-            previous <- outcome []
+            previous <- outcome (Staged [])
             IncompleteIndexInput (Just previous) (complaint reverted) <$> readStaging
-          else outcome (if succeeded reverted then [] else added)
+          else outcome (Staged (if succeeded reverted then [] else added))
         _ -> stillStaged >>= outcome
   where
     added = [changePath change | change <- planChanges plan, changeOrigin change == FromUntracked]
     readStaging = do
-      listing <- asking how directory ["ls-files", "-z", "--cached"]
+      listing <- readback how directory ["ls-files", "-z", "--cached"]
       return $ case listing of
+        Left reason -> PossiblyStaged added reason
         Right bytes | B.null bytes -> Staged []
         Right bytes
           | B.last bytes == 0
           , let paths = init (B.split 0 bytes)
           , all (not . B.null) paths -> Staged (filter (`Set.member` Set.fromList paths) added)
-        _ -> PossiblyStaged added
+        _ -> PossiblyStaged added "Git ls-files returned incomplete or invalid index data"
     stillStaged
-      | null added = return []
+      | null added = return (Staged [])
       | otherwise = do
-          listing <- asking how directory
+          listing <- readback how directory
             ["diff-index", "--cached", "--raw", "-z", "--no-abbrev", "--no-renames", "--ignore-submodules=none", "HEAD", "--"]
-          return $ case parseRawChanges =<< listing of
-            Right changes -> filter (`elem` map treePath changes) added
-            Left _        -> added
+          return $ case listing of
+            Left reason -> PossiblyStaged added reason
+            Right bytes
+              | B.null bytes -> Staged []
+              | B.last bytes == 0, Right changes <- parseRawChanges bytes
+              , all (not . B.null . treePath) changes -> Staged (filter (`elem` map treePath changes) added)
+              | otherwise -> PossiblyStaged added "Git diff-index returned invalid index data"
 
 -- A launch failure could not have consumed a prefix. A running process, even
 -- one that reported exit 0, may have applied part of an unfinished feed.
@@ -115,11 +120,17 @@ push mutate how directory plan new = do
     found -> NotPushed new (HeldBack found) <$> ahead
   where
     ahead = do
-      result <- git how directory ["rev-list", "--count", planUpstream plan <> ".." <> planBranch plan]
-      return $ case machineResponse result of
-        Right (ExitSuccess, text)
-          | Just (count, rest) <- C.readInt (C.strip text), B.null rest, count >= 0 -> Just count
-        _ -> Nothing
+      response <- readback how directory ["rev-list", "--count", planUpstream plan <> ".." <> planBranch plan]
+      return $ response >>= \text -> case C.readInt (C.strip text) of
+        Just (count, rest) | B.null rest, count >= 0 -> Right count
+        _ -> Left "Git rev-list returned an invalid ahead count"
+
+readback :: Git -> FilePath -> [ByteString] -> IO (Either Trouble ByteString)
+readback how directory arguments = do
+  result <- git how directory arguments
+  return $ case machineResponse result of
+    Right (ExitSuccess, text) -> Right text
+    _ -> Left (complaint (withoutMachineStdout result))
 
 -- | The commit as it really is, compared with the HEAD it was meant to follow.
 inspect :: Git -> FilePath -> CommitId -> CommitId -> IO NewCommit

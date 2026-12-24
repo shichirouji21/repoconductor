@@ -11,7 +11,7 @@ module Publish.Model
   , Facts(..)
   , Reason(..), Decision(..), Plan(..), planAddresses
   , Difference(..), CommitResult(..), Obstacle(..), NewCommit(..), BeforePush(..)
-  , PushFailure(..), Outcome(..), StagedPaths(..)
+  , PushFailure(..), Outcome(..), StagedPaths(..), stagingCandidates
   ) where
 
 import Data.ByteString (ByteString)
@@ -215,18 +215,22 @@ data PushFailure
   deriving (Eq, Show)
 
 -- | What happened to one repository.
-data StagedPaths = Staged [Path] | PossiblyStaged [Path]
+data StagedPaths = Staged [Path] | PossiblyStaged [Path] Trouble
   deriving (Eq, Show)
+
+stagingCandidates :: StagedPaths -> [Path]
+stagingCandidates (Staged paths) = paths
+stagingCandidates (PossiblyStaged paths _) = paths
 
 data Outcome
   = AsPreviewed Decision            -- ^ nothing to do, skipped or refused, as the preview said
   | ChangedSince [Difference]       -- ^ refused when its turn came
   | Published (Maybe CommitId) Int  -- ^ the new commit, if any, and the number of existing ones
   | NotCommitted Trouble [Path]     -- ^ why, and which added files Git would not take out of the index again
-  | CommitUnclear Bool (Maybe CommitId) Trouble [Path]
+  | CommitUnclear Bool (Maybe CommitId) Trouble StagedPaths
       -- ^ whether the command reported success, HEAD afterwards, what Git said, and the added files that are still
       -- staged, or may be
-  | NotPushed (Maybe CommitId) PushFailure (Maybe Int)
+  | NotPushed (Maybe CommitId) PushFailure (Either Trouble Int)
       -- ^ the new commit, if any; why; how far the branch is ahead now, if that can be read
   | IncompleteIndexInput (Maybe Outcome) Trouble StagedPaths
       -- ^ any preceding commit result, feed failure and the observed or possible index effects

@@ -160,18 +160,21 @@ outcomeLines charset plan outcome = case outcome of
     ["committed " ++ short commit ++ " and pushed to " ++ upstream ++ (if count > 0 then ", with " ++ existing count else "")]
   Published Nothing count        -> ["pushed " ++ existing count ++ " to " ++ upstream]
   NotCommitted trouble left      -> labelled "commit not created: " (said trouble) ++ stillInIndex left
-  CommitUnclear success headNow trouble left ->
+  CommitUnclear success headNow trouble staging ->
     [ "unclear: the commit command " ++ (if success then "reported success" else "failed")
       ++ ", HEAD was " ++ maybe "unknown" (short . planHead) plan ++ " and is " ++ maybe "unreadable" short headNow
       ++ "; nothing was pushed" ] ++ map ("  " ++) (said trouble)
+    ++ stagingReadback "Index inspection (git diff-index): " staging
     ++ (if headNow == fmap planHead plan then stillInIndex left
           else ["  RepoConductor added these files to the index; they may still be staged: " ++ names left | not (null left)])
+    where left = stagingCandidates staging
   NotPushed new failure distance ->
     [ case new of
         Just commit -> "committed " ++ short commit ++ ", but NOT pushed; the commit is kept"
         Nothing     -> "existing commits NOT pushed" ]
     ++ map ("  " ++) (failureLines failure)
-    ++ ["  " ++ maybe "how far the branch is ahead could not be read" aheadText distance]
+    ++ either (\reason -> "  how far the branch is ahead could not be read" : readbackLines "Distance readback (git rev-list): " reason)
+              (\count -> ["  " ++ aheadText count]) distance
     ++ ["  a later Commit & Push would offer this commit as an existing one" | HeldBack _ <- [failure], Just _ <- [new]]
   IncompleteIndexInput preceding trouble staging ->
     maybe ["commit not attempted; nothing was pushed"] (outcomeLines charset plan) preceding
@@ -179,7 +182,9 @@ outcomeLines charset plan outcome = case outcome of
       ++ case staging of
            Staged [] -> ["  none of the affected paths is staged"]
            Staged paths -> ["  affected paths still staged: " ++ names paths]
-           PossiblyStaged paths -> ["  could not read the index; affected paths may be staged: " ++ names paths]
+           PossiblyStaged paths reason ->
+             readbackLines "Index readback (git ls-files): " reason
+               ++ ["  could not read the index; affected paths may be staged: " ++ names paths]
   Broken trouble                 -> labelled "RepoConductor failed here; check this repository yourself: " (said trouble)
   where
     addresses = maybe [] planAddresses plan
@@ -188,6 +193,11 @@ outcomeLines charset plan outcome = case outcome of
     existing count = counted count "existing commit"
     short = shortCommit
     said = gitLines charset addresses
+    readbackLines label reason = case said reason of
+      [] -> []
+      lines' -> map ("  " ++) (labelled label lines')
+    stagingReadback label (PossiblyStaged _ reason) = readbackLines label reason
+    stagingReadback _ (Staged _) = []
     reasonText = reasonLines charset addresses
 
     stillInIndex left =
@@ -229,7 +239,7 @@ compactOutcome charset plan outcome = case outcome of
         effect = case staging of
           Staged [] -> "none staged"
           Staged paths -> show (length paths) ++ " still staged"
-          PossiblyStaged paths -> show (length paths) ++ " may be staged"
+          PossiblyStaged paths _ -> show (length paths) ++ " may be staged"
     in (phase ++ " | " ++ effect, gitLines charset addresses trouble)
   Broken trouble -> ("RepoConductor failed here", gitLines charset addresses trouble)
   where addresses = maybe [] planAddresses plan

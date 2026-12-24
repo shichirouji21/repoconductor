@@ -406,15 +406,17 @@ reportTests = testGroup "report"
               , "  a later Commit & Push would offer this commit as an existing one" ]
             , ["RepoConductor failed here; check this repository yourself: oops"] ] ]
   , testCase "with several addresses the ahead count is said to prove nothing" $ do
-      let text = unlines (reportLines Utf8 [("r", Just plan { planPushAddresses = ["/a", "/b"] }, NotPushed (Just "c2") (PushFailed "no") (Just 0))])
+      let text = unlines (reportLines Utf8 [("r", Just plan { planPushAddresses = ["/a", "/b"] }, NotPushed (Just "c2") (PushFailed "no") (Right 0))])
       assertBool text ("at least one address was not updated" `isInfixOf` text)
       assertBool text ("that cannot tell which address was not updated" `isInfixOf` text)
   , testCase "what Git says loses secrets and power over the terminal" $
       reportLines Utf8 [("r", Just plan { planPushAddresses = ["https://me:pa%24s@host/r"] }
-                        , NotPushed Nothing (PushFailed "to https://me:pa%24s@host/r\n\ESC[2Jpa$s ssh://u:other@h/x") Nothing)]
+                        , NotPushed Nothing (PushFailed "to https://me:pa%24s@host/r\n\ESC[2Jpa$s ssh://u:other@h/x")
+                            (Left "read failed pa$s\n\ESC[2Jreadback"))]
         @?= [ "Commit & Push:", "  r", "      existing commits NOT pushed", "        the push was not completed"
             , "        to https://***@host/r", "        \\x1b[2J*** ssh://u:***@h/x"
-            , "        how far the branch is ahead could not be read" ]
+            , "        how far the branch is ahead could not be read", "        Distance readback (git rev-list): read failed ***"
+            , "        \\x1b[2Jreadback" ]
   , testCase "compact publish evidence belongs to the actual stage and observed result" $ do
       let prior = NotCommitted "earlier refusal\nreview the title" []
           render = compactOutcome Utf8 (Just plan)
@@ -422,14 +424,14 @@ reportTests = testGroup "report"
         @?= ("Incomplete cleanup feed | 2 still staged", ["cleanup failed"])
       render (IncompleteIndexInput Nothing "writer stopped" (Staged []))
         @?= ("Incomplete add feed | none staged", ["writer stopped"])
-      render (IncompleteIndexInput (Just prior) "cleanup failed" (PossiblyStaged ["new"]))
+      render (IncompleteIndexInput (Just prior) "cleanup failed" (PossiblyStaged ["new"] "index unavailable"))
         @?= ("Incomplete cleanup feed | 1 may be staged", ["cleanup failed"])
-      render (CommitUnclear True Nothing "Git succeeded\nHEAD unavailable" [])
+      render (CommitUnclear True Nothing "Git succeeded\nHEAD unavailable" (Staged []))
         @?= ("Commit unclear, no push", ["HEAD could not be read"])
-      render (NotPushed (Just "c2") (HeldBack [OtherBranchCheckedOut (Just "refs/heads/side")]) Nothing)
+      render (NotPushed (Just "c2") (HeldBack [OtherBranchCheckedOut (Just "refs/heads/side")]) (Left ""))
         @?= ("Committed but NOT pushed | held back", ["now checked out: side"])
       compactOutcome Utf8 (Just plan { planPushAddresses = ["https://me:secret@host/r"] })
-        (NotPushed (Just "c2") (PushFailed "rejected https://me:secret@host/r\n\ESC[2J") Nothing)
+        (NotPushed (Just "c2") (PushFailed "rejected https://me:secret@host/r\n\ESC[2J") (Left ""))
         @?= ("Committed but NOT pushed", ["rejected https://***@host/r", "\\x1b[2J"])
   ]
   where
@@ -438,9 +440,9 @@ reportTests = testGroup "report"
       , AsPreviewed (Refused [Unfinished (InProgress Merge "MERGE_HEAD")])
       , ChangedSince [HeadNowAt "c9", PathsNow [Change "b" Deleted InIndex] []]
       , Published (Just "0123456789abcdef") 2, Published Nothing 1
-      , NotCommitted "no\nwhy" [], NotCommitted "no" ["x", "y"], CommitUnclear False (Just "c2") "killed" []
-      , CommitUnclear True Nothing "odd" ["x"], CommitUnclear False (Just "c2") "no" ["secret.env"]
-      , CommitUnclear True (Just "c1") "odd" ["x"]
-      , NotPushed (Just "c2") (PushFailed "rejected") (Just 3), NotPushed Nothing (PushFailed "rejected") Nothing
-      , NotPushed (Just "c2") (HeldBack [UnconfirmedPaths [Change "extra" Added InIndex]]) (Just 1)
+      , NotCommitted "no\nwhy" [], NotCommitted "no" ["x", "y"], CommitUnclear False (Just "c2") "killed" (Staged [])
+      , CommitUnclear True Nothing "odd" (Staged ["x"]), CommitUnclear False (Just "c2") "no" (Staged ["secret.env"])
+      , CommitUnclear True (Just "c1") "odd" (Staged ["x"])
+      , NotPushed (Just "c2") (PushFailed "rejected") (Right 3), NotPushed Nothing (PushFailed "rejected") (Left "")
+      , NotPushed (Just "c2") (HeldBack [UnconfirmedPaths [Change "extra" Added InIndex]]) (Right 1)
       , Broken "oops" ]

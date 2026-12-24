@@ -248,8 +248,10 @@ readRepoStatus charset directory = do
         Exited ExitSuccess output
           | resultState report == SucceededWithWarning ->
               let reason = "Status data unavailable (capture incomplete)"
-              in Left report { resultState = Failed, summary = reason : summary report, detail = reason : detail report
-                             , explanations = [operationCause reason] }
+                  diagnostic = commandReport charset label (withoutMachineStdout result)
+                  stderrContext = filter ((== StderrCause) . causeSource) (explanations diagnostic)
+              in Left diagnostic { resultState = Failed, summary = reason : summary diagnostic, detail = reason : detail diagnostic
+                                 , explanations = operationCause "Unavailable (capture incomplete)" : stderrContext }
           | Just bytes <- completeStdout output -> Right bytes
           | otherwise -> Left (invalid label "Git returned no complete status data")
         _ -> Left report

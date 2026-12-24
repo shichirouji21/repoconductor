@@ -4,7 +4,7 @@
 -- | The direct child determines the exit status. Its pipes may belong to other processes by then.
 module Capture
   ( Input(..), InputStatus(..), StdoutMode(..), CommandResult(..), Captured(..), Stream(..), StreamEnd(..)
-  , capture, captureMasked, retainedBytes, drainGrace
+  , capture, captureMasked, withoutMachineStdout, retainedBytes, drainGrace
   ) where
 
 import Control.Concurrent (threadDelay)
@@ -55,6 +55,16 @@ data Stream = Stream
 
 data StreamEnd = Complete | PipeStillOpen | ReadFailed String
   deriving (Eq, Show)
+
+-- | Prepare an unavailable machine reply for display without showing its
+-- records. Keep capture state and the independent stderr diagnostics.
+withoutMachineStdout :: CommandResult -> CommandResult
+withoutMachineStdout result = case result of
+  Exited code output ->
+    let stdoutProjection = capturedOut output
+    in Exited code output { capturedOut = stdoutProjection { streamPieces = [], streamImportant = [] }
+                          , completeStdout = Nothing }
+  _ -> result
 
 -- | Time for both pipes together once the direct exit has been observed, in microseconds.
 drainGrace :: Int

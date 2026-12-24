@@ -2191,7 +2191,7 @@ publishTransportTests = testGroup "publication transport"
           writeFile statusMarker ""
           withHolderCleanup sandbox $ do
             send terminal "u" >> menu terminal
-            settled terminal ["alpha | Status | err | Status data unavailable (capture incomplete)"]
+            settled terminal ["alpha | Status | err | Unavailable (capture incomplete)"]
             holderLive sandbox
             checkRow terminal "alpha" "ok"
             checkRow terminal "alpha" "err"
@@ -2204,6 +2204,62 @@ publishTransportTests = testGroup "publication transport"
           promptBy terminal [("a", "(S)witch"), ("s", "Branch:")]
           send terminal "main\r" >> menu terminal
           checkActionSucceeded terminal "alpha" "Switch"
+  , testCase "incomplete required status keeps its stderr context and earlier counts" $
+      forM_ [False, True] $ \debug -> withSandbox $ \sandbox -> do
+        repo <- newRepo sandbox "alpha"
+        let path = repoPath repo
+            root = sandboxRoot sandbox
+            heldStatus = root </> "held-status"
+            heldTag = root </> "held-tag"
+        installGitWrapper sandbox
+          [ "if [ \"$3\" = status ] && [ -f \"$root/held-status\" ]; then"
+          , "  \"$root/bin/git-recorder\" \"$@\" || exit \"$?\""
+          , "  echo stale-index >&2"
+          , "  (" ++ holder ++ ") >/dev/null & echo $! > \"$root/holder.pid\"; exit 0; fi"
+          , "if [ \"$3\" = describe ] && [ -f \"$root/held-tag\" ]; then"
+          , "  \"$root/bin/git-recorder\" \"$@\" || exit \"$?\""
+          , "  (" ++ holder ++ ") 2>/dev/null & echo $! > \"$root/holder.pid\"; exit 0; fi" ]
+        withProductWindow 13 80 sandbox ["--debug" | debug] $ \terminal -> do
+          menu terminal
+          writeFile heldStatus ""
+          forgetCalls sandbox
+          withHolderCleanup sandbox $ do
+            manualByMenu terminal "printf 'tracked change\\n' > a; echo manual-failure >&2; exit 31"
+            settled terminal ["alpha | Manual | err | manual-failure", "alpha | Status | err | Unavailable (capture incomplete) | stderr stale-index"]
+            holderLive sandbox
+            ready <- screen terminal
+            assertBool (C.unpack ready) (screenLineCount 80 ready <= 13)
+            checkRow terminal "alpha" "ok"
+            checkRow terminal "alpha" "err"
+            refreshes sandbox >>= (@?= [path])
+            details <- B.intercalate "\n" <$> linesOfDetails terminal
+            assertBool (C.unpack details) (all (`B.isInfixOf` details)
+              [ "alpha | Manual | err", "stderr | manual-failure", "alpha | Status | err"
+              , "Status data unavailable (capture incomplete)", "stderr | stale-index"
+              , "stderr | capture incomplete: pipe still open after exit" ]
+              && not ("# branch.oid" `B.isInfixOf` details))
+            send terminal "d" >> menu terminal
+          removeFile heldStatus
+          send terminal "u" >> menu terminal
+          checkRow terminal "alpha" "1"
+          recovered <- screen terminal
+          assertBool (C.unpack recovered) (not ("alpha | Status | err" `B.isInfixOf` recovered))
+          _ <- fixtureGit sandbox path ["tag", "-am", "exact tag witness", "exact"]
+          _ <- fixtureGit sandbox path ["switch", "--detach"]
+          clearHolder sandbox
+          writeFile heldTag ""
+          withHolderCleanup sandbox $ do
+            send terminal "u" >> menu terminal
+            settled terminal ["alpha | Status exact tag | err | Unavailable (capture incomplete)"]
+            holderLive sandbox
+            checkRow terminal "alpha" "main"
+            details <- B.intercalate "\n" <$> linesOfDetails terminal
+            assertBool (C.unpack details) ("stdout | capture incomplete: pipe still open after exit" `B.isInfixOf` details
+              && not ("stdout | exact" `B.isInfixOf` details))
+            send terminal "d" >> menu terminal
+          removeFile heldTag
+          send terminal "u" >> menu terminal
+          checkRow terminal "alpha" "exact"
   , testCase "Git applies a full path prefix then closes an incomplete add feed" $
       incompleteAdd False False
   , testCase "a descendant holding stdin cannot delay a known partial add or permit a commit" $
@@ -2214,6 +2270,8 @@ publishTransportTests = testGroup "publication transport"
       withSandbox $ \sandbox -> do
         repo <- newRepo sandbox "head-unclear"
         let path = repoPath repo
+        _ <- fixtureGit sandbox path ["config", "remote.origin.pushurl",
+          "file://owner:BEGIN-QUERY-%43REDENTIAL-END@localhost" ++ repoRemote repo]
         write path "a" "modified\n"
         write path "new" "untracked\n"
         installGitWrapper sandbox
@@ -2221,7 +2279,10 @@ publishTransportTests = testGroup "publication transport"
           , "  \"$root/bin/git-recorder\" \"$@\" || exit \"$?\"; : > \"$root/committed\"; exit 0; fi"
           , "if [ -f \"$root/committed\" ] && [ \"$1 $2 $3 $4\" = 'rev-parse --verify --quiet HEAD^{commit}' ]; then"
           , "  \"$root/bin/git-recorder\" \"$@\" || exit \"$?\""
-          , "  (" ++ holder ++ ") & echo $! > \"$root/holder.pid\"; exit 0; fi" ]
+          , "  (" ++ holder ++ ") & echo $! > \"$root/holder.pid\"; exit 0; fi"
+          , "if [ -f \"$root/committed\" ] && [ \"$1 $2\" = 'diff-index --cached' ]; then"
+          , "  printf '%s\\0' \"$PWD\" \"$@\" > \"$root/calls/$$\""
+          , "  echo 'index-inspection-witness BEGIN-QUERY-CREDENTIAL-END' >&2; exit 58; fi" ]
         baseline <- fixtureGit sandbox path ["rev-parse", "HEAD"]
         remoteBefore <- fixtureGit sandbox (repoRemote repo) ["show-ref"]
         withProduct sandbox [] $ \terminal -> withHolderCleanup sandbox $ do
@@ -2236,7 +2297,44 @@ publishTransportTests = testGroup "publication transport"
           fixtureGit sandbox (repoRemote repo) ["show-ref"] >>= (@?= remoteBefore)
           calls <- recordedCalls sandbox
           assertBool (show calls) (any (\(Call _ args) -> args == ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"]) calls)
+          length [() | Call from ("diff-index" : "--cached" : _) <- calls, from == path] @?= 1
           assertBool (show calls) (not (any (\(Call _ args) -> any (`elem` args) ["push", "--force-remove"]) calls))
+          readDetails terminal ["Index inspection (git diff-index): index-inspection-witness ***", "they may still be staged: new"]
+          assertQueryCanariesHidden terminal
+  , testCase "failed push retains a safe distance readback reason without retrying" $
+      forM_ [False, True] $ \malformed -> withSandbox $ \sandbox -> do
+        repo <- newRepo sandbox "distanced"
+        let path = repoPath repo
+        _ <- fixtureGit sandbox path ["config", "remote.origin.pushurl",
+          "file://owner:BEGIN-QUERY-%43REDENTIAL-END@localhost" ++ repoRemote repo]
+        write path "a" "modified\n"
+        writeHook (repoRemote repo) "pre-receive" ["echo real-push-refusal >&2; exit 1"]
+        installGitWrapper sandbox
+          [ "if [ \"$1 $2\" = 'rev-list --count' ]; then"
+          , "  printf '%s\\0' \"$PWD\" \"$@\" > \"$root/calls/$$\""
+          , if malformed then "  echo 'invalid-count BEGIN-QUERY-CREDENTIAL-END'; exit 0; fi"
+              else "  echo 'unavailable-machine-count'; echo 'distance-witness BEGIN-QUERY-CREDENTIAL-END' >&2; exit 42; fi" ]
+        headBefore <- fixtureGit sandbox path ["rev-parse", "HEAD"]
+        remoteBefore <- fixtureGit sandbox (repoRemote repo) ["show-ref"]
+        withProductWindow 28 120 sandbox [] $ \terminal -> do
+          menu terminal
+          _ <- ask terminal "kept after refusal"
+          forgetCalls sandbox
+          _ <- confirmed terminal
+          settled terminal ["distanced | Commit & Push | err", "NOT pushed"]
+          fixtureGit sandbox path ["rev-parse", "HEAD~1"] >>= (@?= headBefore)
+          committed sandbox path >>= (@?= [("a", Modified)])
+          fixtureGit sandbox (repoRemote repo) ["show-ref"] >>= (@?= remoteBefore)
+          calls <- recordedCalls sandbox
+          length [() | Call from ("rev-list" : "--count" : _) <- calls, from == path] @?= 1
+          length [() | Call from ("push" : _) <- calls, from == path] @?= 1
+          let reason = if malformed then "Git rev-list returned an invalid ahead count" else "distance-witness ***"
+          readDetails terminal ["real-push-refusal", "how far the branch is ahead could not be read",
+            "Distance readback (git rev-list): " <> reason]
+          assertQueryCanariesHidden terminal
+          raw <- transcript terminal
+          assertBool "machine-only readback contents reached the terminal" $
+            not (any (`B.isInfixOf` raw) ["unavailable-machine-count", "invalid-count"])
   , testCase "confirmed HEAD queries mask raw and encoded secrets before both stream cuts" $
       forM_ [False, True] $ \debug -> forM_ ["stdout", "stderr" :: String] $ \source -> withSandbox $ \sandbox -> do
         repo <- newRepo sandbox "queried"
@@ -2457,18 +2555,19 @@ publishTransportTests = testGroup "publication transport"
           send terminal "x" >> menu terminal
           settled terminal ["failing | Commit & Push | err", "rejected | Commit & Push | err", "green | Status | err"]
   , testCase "compact publish reports the incomplete feed stage and its real index effects" $
-      forM_ [(False, False), (True, False), (True, True)] $ \(cleanup, unreadable) ->
+      forM_ [(False, Nothing), (True, Nothing), (True, Just False), (True, Just True)] $ \(cleanup, readbackFault) ->
         withSandbox $ \sandbox -> do
           repo <- newRepo sandbox "alpha"
           let path = repoPath repo
               files = sort ["many/" ++ show n ++ replicate 225 'a' | n <- [1 .. 1100 :: Int]]
               option = if cleanup then "--force-remove" else "--add"
               statusMarker = sandboxRoot sandbox </> "forced-status-failure"
+              unreadable = readbackFault /= Nothing
+              malformed = readbackFault == Just True
           when unreadable $ do
             _ <- fixtureGit sandbox path ["config", "remote.origin.pushurl",
               "file://owner:BEGIN-QUERY-%43REDENTIAL-END@localhost" ++ repoRemote repo]
-            B.writeFile (sandboxRoot sandbox </> "readback-diagnostic")
-              (queryCutMessage 0 "BEGIN-QUERY-%43REDENTIAL-END" "BEGIN-QUERY-CREDENTIAL-END")
+            return ()
           write path "a" "change\n"
           forM_ ("alpha" : files) $ \name -> write path name ""
           writeHook (path </> ".git") "pre-commit"
@@ -2480,9 +2579,12 @@ publishTransportTests = testGroup "publication transport"
             , "  : > \"$root/prefix-applied\"; echo index-feed-witness >&2; exit 0; fi"
             , "if [ \"$3\" = status ] && [ -f \"$root/forced-status-failure\" ]; then"
             , "  printf '%s\\0' \"$PWD\" \"$@\" > \"$root/calls/$$\"; echo 'fatal: status competition' >&2; exit 64; fi"
-            ] ++
-            [ "if [ \"$1 $2 $3\" = 'ls-files -z --cached' ] && [ -f \"$root/prefix-applied\" ]; then"
-              ++ " printf '%s\\0' \"$PWD\" \"$@\" > \"$root/calls/$$\"; cat \"$root/readback-diagnostic\" >&2; exit 67; fi" | unreadable ]
+            ] ++ if unreadable then
+              [ "if [ \"$1 $2 $3\" = 'ls-files -z --cached' ] && [ -f \"$root/prefix-applied\" ]; then"
+              , "printf '%s\\0' \"$PWD\" \"$@\" > \"$root/calls/$$\""
+              , if malformed then "printf 'invalid-index-record BEGIN-QUERY-CREDENTIAL-END'; exit 0; fi"
+                  else "echo 'index-readback-witness BEGIN-QUERY-%43REDENTIAL-END' >&2; exit 67; fi"
+              ] else []
           headBefore <- fixtureGit sandbox path ["rev-parse", "HEAD"]
           remoteBefore <- fixtureGit sandbox (repoRemote repo) ["show-ref"]
           withProductWindow 13 80 sandbox [] $ \terminal -> do
@@ -2518,7 +2620,12 @@ publishTransportTests = testGroup "publication transport"
             let evidence = B.intercalate "\n" (pages ++ [lastPage])
             assertBool (C.unpack evidence) ("Commit & Push:" `B.isInfixOf` evidence && "index-feed-witness" `B.isInfixOf` evidence)
             when cleanup $ assertBool (C.unpack evidence) (all (`B.isInfixOf` evidence) ["precommit-refusal", "review-the-title"])
-            when unreadable (assertQueryCanariesHidden terminal)
+            when unreadable $ do
+              let reason = if malformed then "Git ls-files returned incomplete or invalid index data" else "index-readback-witness ***"
+              assertBool (C.unpack evidence) (("Index readback (git ls-files): " <> reason) `B.isInfixOf` B.concat (C.lines evidence))
+              assertQueryCanariesHidden terminal
+              raw <- transcript terminal
+              assertBool "malformed index contents reached the terminal" (not ("invalid-index-record" `B.isInfixOf` raw))
   , testCase "partial index cleanup is reported and never retried" $
       withSandbox $ \sandbox -> do
         repo <- newRepo sandbox "cleanup-prefix"
