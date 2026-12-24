@@ -8,7 +8,7 @@ import qualified Data.ByteString as B
 import qualified Data.ByteString.Char8 as C
 import Data.Char (toLower)
 import qualified Data.Set as Set
-import Capture (CommandResult(..), Captured(..), InputStatus(..), withoutMachineStdout)
+import Capture (CommandResult(..), Captured(..), InputStatus(..))
 import System.Exit (ExitCode(..))
 import Publish.Decide
 import Publish.Git
@@ -130,7 +130,7 @@ readback how directory arguments = do
   result <- git how directory arguments
   return $ case machineResponse result of
     Right (ExitSuccess, text) -> Right text
-    _ -> Left (complaint (withoutMachineStdout result))
+    _ -> Left (readbackComplaint result)
 
 -- | The commit as it really is, compared with the HEAD it was meant to follow.
 inspect :: Git -> FilePath -> CommitId -> CommitId -> IO NewCommit

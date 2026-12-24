@@ -2,7 +2,7 @@
 
 -- | The Git calls of Commit & Push.
 module Publish.Git
-  ( Git, openGit, openGitIn, forPlan, succeeded, complaint, git, gitAction, machineResponse
+  ( Git, openGit, openGitIn, forPlan, succeeded, complaint, readbackComplaint, git, gitAction, machineResponse
   , asking, askingIfAny, askingConfig, line, asBytes
   , observe, readAddresses
   ) where
@@ -51,11 +51,17 @@ machineResponse result = case result of
 
 -- | Masked, bounded text for the operator. Keep both streams when both spoke.
 complaint :: CommandResult -> Trouble
-complaint (LaunchFailed reason) = pathBytes reason
-complaint (Exited code captured) =
+complaint = describeFailure False
+
+readbackComplaint :: CommandResult -> Trouble
+readbackComplaint = describeFailure True . failedReadbackDiagnostics
+
+describeFailure :: Bool -> CommandResult -> Trouble
+describeFailure _ (LaunchFailed reason) = pathBytes reason
+describeFailure labelSingle (Exited code captured) =
   case filter (not . B.null . snd) [("stdout", shown (capturedOut captured)), ("stderr", shown (capturedErr captured))] of
     [] -> status <> suffix
-    [(_, text)] -> text <> suffix
+    [(_, text)] | not labelSingle -> text <> suffix
     streams -> C.intercalate "\n" [label <> " | " <> text | (label, text) <- streams] <> suffix
   where
     status = case code of

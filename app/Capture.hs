@@ -4,7 +4,7 @@
 -- | The direct child determines the exit status. Its pipes may belong to other processes by then.
 module Capture
   ( Input(..), InputStatus(..), StdoutMode(..), CommandResult(..), Captured(..), Stream(..), StreamEnd(..)
-  , capture, captureMasked, withoutMachineStdout, retainedBytes, drainGrace
+  , capture, captureMasked, withoutMachineStdout, failedReadbackDiagnostics, retainedBytes, drainGrace
   ) where
 
 import Control.Concurrent (threadDelay)
@@ -14,10 +14,10 @@ import Control.Monad (unless, void)
 import Data.ByteString (ByteString)
 import qualified Data.ByteString as B
 import qualified Data.ByteString.Char8 as C
-import Data.Char (isAlphaNum)
+import Data.Char (isAlphaNum, isSpace)
 import Data.IORef (IORef, modifyIORef', newIORef, readIORef, writeIORef)
-import DiagnosticEvidence (SamplePriority(DiagnosticSample), diagnosticCue, samplePriority)
-import System.Exit (ExitCode)
+import DiagnosticEvidence (SamplePriority(DiagnosticSample), diagnosticCue, explicitDiagnostic, samplePriority)
+import System.Exit (ExitCode(..))
 import Publish.Diagnostic (Redactor, redact, redactor)
 import System.IO (BufferMode(NoBuffering), Handle, IOMode(ReadMode), hClose, hSetBuffering, openBinaryFile)
 import System.Posix.Signals (sigKILL, signalProcess, signalProcessGroup)
@@ -65,6 +65,30 @@ withoutMachineStdout result = case result of
     in Exited code output { capturedOut = stdoutProjection { streamPieces = [], streamImportant = [] }
                           , completeStdout = Nothing }
   _ -> result
+
+-- | Nonzero Git readbacks can report human errors on stdout. Check the
+-- original reply for record boundaries, but display only already masked,
+-- whole diagnostic lines selected by the capture sampler.
+failedReadbackDiagnostics :: CommandResult -> CommandResult
+failedReadbackDiagnostics result = case result of
+  Exited code@(ExitFailure _) output ->
+    let stdoutProjection = capturedOut output
+        stderrProjection = capturedErr output
+        raw = completeStdout output
+        candidates
+          | Just bytes <- raw, not (B.elem 0 bytes || ":" `B.isPrefixOf` bytes || "\n:" `B.isInfixOf` bytes) =
+              filter wholeDiagnostic (streamImportant stdoutProjection)
+          | otherwise = []
+        emitted = maybe (any (not . B.null) (streamPieces stdoutProjection)) (not . B.null) raw
+        noStderr = all (C.all isSpace) (streamPieces stderrProjection ++ streamImportant stderrProjection)
+        shown
+          | null candidates = ["Unclassified stdout was withheld" | emitted && noStderr]
+          | otherwise = candidates
+    in Exited code output { capturedOut = stdoutProjection { streamPieces = [C.unlines shown | not (null shown)]
+                                                           , streamImportant = [] }
+                          , completeStdout = Nothing }
+  _ -> withoutMachineStdout result
+  where wholeDiagnostic bytes = not (lineGap `B.isInfixOf` bytes) && explicitDiagnostic (C.unpack bytes)
 
 -- | Time for both pipes together once the direct exit has been observed, in microseconds.
 drainGrace :: Int

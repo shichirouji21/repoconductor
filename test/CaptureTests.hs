@@ -12,7 +12,7 @@ import qualified Dashboard as Dashboard
 import Data.Either (isLeft)
 import Data.List (isInfixOf)
 import GHC.Clock (getMonotonicTime)
-import Publish.Git (complaint)
+import Publish.Git (complaint, readbackComplaint)
 import Publish.Text (Charset(Utf8))
 import Sandbox (Sandbox(..), eventually, productEnvironment, withSandbox)
 import System.Directory (doesFileExist)
@@ -111,6 +111,23 @@ captureTests = testGroup "capture"
         Dashboard.detail full @?= ["Exited with status 29", "stdout | " ++ C.unpack fit]
         length (Dashboard.explanations full) @?= 1
         assertBool "no artificial row in a complete publication complaint" (not ("line middle omitted" `B.isInfixOf` complaint fitResult))
+  , testCase "failed machine readback preserves only recognizable stdout diagnostic lines" $
+      withSandbox $ \sandbox -> do
+        let prefix = B.replicate 20000 120
+            dataOnly = "unclassified-output\n" <> prefix <> ": fatal: false-sample-boundary\n"
+            safe = "fatal: genuine diagnostic\nwarning: independent warning\n"
+            rejected = ":100644 100644 synthetic-index-raw\nfatal: false-record-witness\n"
+        B.writeFile (sandboxRoot sandbox </> "labelled-stdout") (dataOnly <> safe)
+        B.writeFile (sandboxRoot sandbox </> "index-stdout") rejected
+        good <- within "settled diagnostic readback"
+          (runShell sandbox MachineStdout "cat labelled-stdout; echo 'actual stderr' >&2; exit 42")
+        let projected = readbackComplaint good
+        assertBool "the original stdout labels and stderr survived" $ all (`B.isInfixOf` projected)
+          ["stdout | fatal: genuine diagnostic\nwarning: independent warning", "stderr | actual stderr"]
+        assertBool "ordinary output and a split line did not become diagnostics" $
+          not (any (`B.isInfixOf` projected) ["unclassified-output", "false-sample-boundary"])
+        raw <- within "raw diff-style reply" (runShell sandbox MachineStdout "cat index-stdout; exit 42")
+        readbackComplaint raw @?= "stdout | Unclassified stdout was withheld"
   , testCase "complete machine stdout exceeds the diagnostic budget" $
       withSandbox $ \sandbox -> do
         let bytes = 40000

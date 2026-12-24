@@ -1,6 +1,6 @@
 -- | Recognize conventional diagnostic evidence without changing stored output.
 module DiagnosticEvidence
-  ( SamplePriority(..), samplePriority, specificGitCause
+  ( SamplePriority(..), samplePriority, specificGitCause, explicitDiagnostic
   , diagnosticCue, diagnosticFields, evidenceText
   ) where
 
@@ -38,6 +38,12 @@ gitPriority message
 
 specificGitCause :: String -> Bool
 specificGitCause = maybe False (>= GitSample) . gitPriority . map toLower . evidenceText
+
+explicitDiagnostic :: String -> Bool
+explicitDiagnostic text = case break (== ':') (evidenceText text) of
+  (level, ':' : space : message) ->
+    isSpace space && any (not . isSpace) message && map toLower level `elem` ["fatal", "error", "warning"]
+  _ -> False
 
 -- Conventional diagnostics help select retained evidence and compact previews. These cues say
 -- nothing about the exit result, and the original stream text stays ordered.
