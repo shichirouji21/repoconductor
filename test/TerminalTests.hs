@@ -1558,6 +1558,24 @@ dashboardIntegrationTests = testGroup "settled dashboard"
             frame <- screen terminal
             assertBool (C.unpack frame) (screenLineCount 80 frame <= 16)
             readDetails terminal ["stderr | cause-alpha", "stderr | cause-bravo", "Exited with status 33"]
+  , testCase "a fitting publish notice keeps long logical lines and the waiting prompt" $
+      withSandbox $ \sandbox -> do
+        repo <- newRepo sandbox "alpha"
+        let path = repoPath repo
+        write path "a" "change\n"
+        writeHook (repoRemote repo) "pre-receive" ["echo rejected-at-remote-witness >&2; exit 1"]
+        assertBool "the Git destination will wrap in the fixture viewport" (length (repoRemote repo) > 68)
+        withProductWindow 36 68 sandbox [] $ \terminal -> do
+          menu terminal
+          _ <- ask terminal "kept locally"
+          report <- confirmed terminal
+          let entry = about "alpha" report
+          assertBool (show entry) (any ("rejected-at-remote-witness" `B.isInfixOf`) entry)
+          assertBool (show entry) ("  the branch is 1 commit ahead of origin/main" `elem` entry)
+          frame <- screen terminal
+          assertBool (C.unpack frame) (screenLineCount 68 frame <= 36)
+          send terminal "a"
+          waitFor terminal "(C)ommit & Push"
   , testCase "a compact partial publish and independent failed status keep both explanations" $
       withSandbox $ \sandbox -> do
         repo <- newRepo sandbox "alpha"

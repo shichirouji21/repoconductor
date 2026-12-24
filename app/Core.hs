@@ -406,7 +406,10 @@ redraw charset fresh page = do
       (bad, good) = partition (failed . latestReport . snd) (sortOn (earlier . snd) entries)
       body = concatMap expanded bad ++ detailNotice ++ concatMap expanded good
       menu = lines mainOptions
-      mainRoom = max 1 (height - screenRows width menu - 8)
+      tableHeader = [header, "", columns charset allRepos, ""]
+      selectionLine = "Showing " ++ show (length rowLines) ++ " of " ++ show (length rowLines) ++ " selected repositories"
+      reserved = tableHeader ++ [selectionLine, "", "(D)etails"] ++ menu ++ [""]
+      mainRoom = max 1 (height - screenRows width reserved)
       (table, shownBody, overflow)
         | fits width mainRoom (rowLines ++ body) = (rowLines, body, False)
         | otherwise =
@@ -429,11 +432,11 @@ redraw charset fresh page = do
                   first : _ -> ([clipLine width first], False)
                   [] -> ([], False)
                 currentFacts = currentRows ++ noticeHead ++ concat otherCauses
-                tableReserve = if null rowLines then 0 else min (length rowLines) (max 1 (mainRoom `div` 3))
+                tableReserve = if null rowLines then 0 else min (screenRows width rowLines) (max 1 (mainRoom `div` 3))
                 reportCapacity = mainRoom - tableReserve
                 reportNotice
                   | not publicationNotice = []
-                  | fits width (reportCapacity - length currentFacts) detailNotice = concatMap (wrap width) detailNotice
+                  | fits width (reportCapacity - screenRows width currentFacts) detailNotice = detailNotice
                   | otherwise = ["Commit & Push:"]
                 facts (path, entry) = let report = latestReport entry
                                       in map (associated path) (captureWarnings report ++ outcomeFacts report)
@@ -444,11 +447,11 @@ redraw charset fresh page = do
                 previews = if optionDebug (options state) then concatMap extra (current ++ good) else []
                 reportRows = currentFacts ++ reportNotice ++ map (fst . compact) older
                   ++ concatMap facts current ++ previews ++ map (clipLine width) (concatMap brief good)
-                reportRoom = min (length reportRows) reportCapacity
+                reportRoom = min (screenRows width reportRows) reportCapacity
                 prioritized =
                   [getPrint charset (getMaxLength charset allRepos) path row | (path, row) <-
                     sortOn (\(path, _) -> not (failedAt path (outcomes state))) (Map.toAscList marked)]
-            in (fitLines width (mainRoom - reportRoom) prioritized, take reportRoom reportRows, True)
+            in (fitLines width (mainRoom - reportRoom) prioritized, fitLines width reportRoom reportRows, True)
       scope = ["Showing " ++ show (length table) ++ " of " ++ show (length rowLines)
         ++ " selected repositories" | length table < length rowLines]
       more = overflow || any (not . null . detail . latestReport . snd) entries
@@ -461,12 +464,12 @@ redraw charset fresh page = do
         | pageNumber > 0 = [header, "", "Details " ++ show pageNumber ++ "/" ++ show lastPage, ""]
             ++ take pageRoom (drop ((pageNumber - 1) * pageRoom) detailBody)
             ++ ["", "(N)ext, (P)revious, (D)ashboard"]
-        | otherwise = [header, "", columns charset allRepos, ""] ++ table
+        | otherwise = tableHeader ++ table
             ++ scope ++ [""] ++ shownBody ++ ["(D)etails" | more]
   liftIO $ do
     putStr clearScreen
     if mode state == "normal" then mapM_ putStrLn top
-      else mapM_ putStrLn ([header, "", columns charset allRepos, ""] ++ rowLines)
+      else mapM_ putStrLn (tableHeader ++ rowLines)
     hFlush stdout
   getFeedback more pageNumber (mode state)
   where
