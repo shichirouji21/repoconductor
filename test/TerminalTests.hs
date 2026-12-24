@@ -615,14 +615,36 @@ filterBy terminal key text = do
 
 typeAheadTests :: TestTree
 typeAheadTests = testGroup "h5-type-ahead"
-  [ testCase "keys typed while a manual command runs" $ typedAhead $ \sandbox terminal -> do
-      let hold = sandboxRoot sandbox </> "hold-manual"
-      writeFile hold ""
-      promptBy terminal [("a", "(M)anual"), ("m", "Command:")]
-      send terminal ("echo > ../../manual-runs; while [ -e " <> C.pack hold <> " ]; do sleep 0.02; done\r")
-      _ <- eventually "the manual command" $ appeared (sandboxRoot sandbox </> "manual-runs")
-      send terminal "acmessage\ry"
-      removeFile hold
+  [ testCase "busy Manual and its refresh stop at the main menu; fresh consent still works" $
+      withSandbox $ \sandbox -> do
+        repo <- mixed sandbox "repo"
+        withProduct sandbox [] $ \terminal -> do
+          menu terminal
+          before <- snapshot sandbox (repoPath repo)
+          let hold = sandboxRoot sandbox </> "hold-manual"
+          writeFile hold ""
+          holdCommand sandbox "status"
+          promptBy terminal [("a", "(M)anual"), ("m", "Command:")]
+          send terminal ("echo > ../../manual-runs; while [ -e " <> C.pack hold <> " ]; do sleep 0.02; done\r")
+          _ <- eventually "the manual command" $ appeared (sandboxRoot sandbox </> "manual-runs")
+          send terminal "qacmessage\ry"
+          removeFile hold
+          _ <- waitHeld sandbox "status" 1
+          send terminal "qacmessage\ry\r"
+          releaseCommand sandbox "status"
+          waitFor terminal "(Q)uit"
+          waitKeySign terminal
+          send terminal "a"
+          waitFor terminal "(C)ommit & Push"
+          waitKeyRead terminal
+          send terminal "c"
+          waitFor terminal "Message:"
+          waitLineRead terminal
+          send terminal "message\ry\r"
+          _ <- question terminal
+          snapshot sandbox (repoPath repo) >>= assertUnchanged "the repository before fresh consent" before
+          _ <- confirmed terminal
+          assertPublished sandbox repo [("a", Modified), ("b", Modified)]
   , testCase "the same keys in one burst before the program reads" $ typedAhead $ \_ terminal ->
       send terminal "acmessage\ry"
   , testCase "a key left over in the program's buffer does not reach the main menu after a cancel" $ withSandbox $ \sandbox -> do

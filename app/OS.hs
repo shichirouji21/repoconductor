@@ -1,12 +1,12 @@
 {-# LANGUAGE CPP #-}
+{-# LANGUAGE ForeignFunctionInterface #-}
 
 module OS
-  ( getSingleChar, getFreshKey, silenceOutput, getConfigPath
+  ( getSingleChar, getFreshKey, getConfigPath, terminalSize, withTerminalModes
   , Presence(..), pathPresence, sameDirectory
   ) where
 
 import Control.Exception (IOException, bracket, try)
-import Data.List (isPrefixOf)
 import System.FilePath ((</>))
 import System.IO (BufferMode(NoBuffering), hFlush, hGetBuffering, hSetBuffering, stdin, stdout)
 
@@ -37,6 +37,8 @@ import Control.Concurrent (threadWaitRead)
 import Control.Monad (replicateM_)
 import Data.Word (Word8)
 import Foreign.C.Error (eNOENT, eNOTDIR, Errno(..))
+import Foreign.C.Types (CInt(..))
+import Foreign.Ptr (Ptr)
 import Foreign.Marshal.Alloc (alloca, allocaBytes)
 import Foreign.Storable (peek)
 import GHC.IO.Exception (IOException(ioe_errno))
@@ -119,15 +121,30 @@ withNoBuffering action =
     (hSetBuffering stdin)
     (\_ -> hSetBuffering stdin NoBuffering >> action)
 
-silenceOutput :: String -> String
+-- | The viewport, if stdout is a terminal with an established window size.
+terminalSize :: IO (Maybe (Int, Int))
 #ifdef mingw32_HOST_OS
-silenceOutput command
-  | "git " `isPrefixOf` command = command ++ " > NUL 2>&1"
-  | otherwise = command
+terminalSize = return Nothing
 #else
-silenceOutput command
-  | "git " `isPrefixOf` command = command ++ " > /dev/null 2>&1"
-  | otherwise = command
+terminalSize = alloca $ \width -> alloca $ \height -> do
+  found <- c_terminalSize width height
+  if found == 0 then return Nothing
+    else Just <$> ((,) <$> (fromIntegral <$> peek width) <*> (fromIntegral <$> peek height))
+
+foreign import ccall unsafe "repoconductor_terminal_size"
+  c_terminalSize :: Ptr CInt -> Ptr CInt -> IO CInt
+#endif
+
+-- | An interactive child owns its terminal while it runs, but cannot leave its
+-- modes behind for the next child or the dashboard.
+withTerminalModes :: IO a -> IO a
+#ifdef mingw32_HOST_OS
+withTerminalModes = id
+#else
+withTerminalModes action =
+  bracket (try (getTerminalAttributes stdInput) :: IO (Either IOException TerminalAttributes))
+    (either (const (return ())) (\attrs -> setTerminalAttributes stdInput attrs Immediately))
+    (const action)
 #endif
 
 getConfigPath :: String -> IO FilePath

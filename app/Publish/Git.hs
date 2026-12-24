@@ -2,13 +2,12 @@
 
 -- | The Git calls of Commit & Push.
 module Publish.Git
-  ( Git, openGit, openGitIn, Result(..), succeeded, complaint, git, gitWith, asking, askingIfAny, askingConfig, line, asBytes
+  ( Git, openGit, openGitIn, succeeded, complaint, git, gitAction, machineResponse
+  , asking, askingIfAny, askingConfig, line, asBytes
   , observe, readAddresses
   ) where
 
-import Control.Concurrent.Async (concurrently)
-import Control.Exception (IOException, SomeException, evaluate, try)
-import Control.Monad (forM_, void)
+import Control.Exception (IOException, evaluate, try)
 import Data.ByteString (ByteString)
 import qualified Data.ByteString as B
 import qualified Data.ByteString.Char8 as C
@@ -21,33 +20,55 @@ import System.Directory (doesFileExist)
 import System.Environment (getEnvironment)
 import System.Exit (ExitCode(..))
 import System.FilePath ((</>))
-import System.IO (hClose)
-import System.Process (CreateProcess(..), StdStream(..), proc, waitForProcess, withCreateProcess)
+import System.Process (CreateProcess(..), proc)
+import Capture
 import OS (Presence(..), pathPresence, sameDirectory)
 import Publish.Decide
 import Publish.Model
 import Publish.Parse
+import Publish.Text (pathBytes)
 
 -- | How Git is started for one Commit & Push: always the same program with the same environment.
 data Git = Git FilePath [(String, String)]
 
-data Result = Result
-  { exitCode :: ExitCode
-  , output   :: ByteString
-  , errors   :: ByteString
-  } deriving (Eq, Show)
+succeeded :: CommandResult -> Bool
+succeeded (Exited ExitSuccess _) = True
+succeeded _                     = False
 
-succeeded :: Result -> Bool
-succeeded = (== ExitSuccess) . exitCode
+-- | Query-specific exit codes speak only when the feed and machine reply
+-- settled. A bounded diagnostic summary is never used as a machine answer.
+machineResponse :: CommandResult -> Either Trouble (ExitCode, ByteString)
+machineResponse result = case result of
+  Exited code captured
+    | Fed <- inputStatus captured
+    , Just bytes <- completeStdout captured
+    , Complete <- streamEnd (capturedErr captured) -> Right (code, bytes)
+  _ -> Left (complaint result)
 
--- | What Git said about a failure, wherever it said it.
-complaint :: Result -> Trouble
-complaint result
-  | not (B.null said)     = said
-  | otherwise = case exitCode result of
-      ExitSuccess      -> "Git reported success"
-      ExitFailure code -> "Git ended with status " <> C.pack (show code) <> " and said nothing"
-  where said = C.strip (if B.null (C.strip (errors result)) then output result else errors result)
+-- | Masked, bounded text for the operator. Keep both streams when both spoke.
+complaint :: CommandResult -> Trouble
+complaint (LaunchFailed reason) = pathBytes reason
+complaint (Exited code captured) =
+  case filter (not . B.null . snd) [("stdout", shown (capturedOut captured)), ("stderr", shown (capturedErr captured))] of
+    [] -> status <> suffix
+    [(_, text)] -> text <> suffix
+    streams -> C.intercalate "\n" [label <> " | " <> text | (label, text) <- streams] <> suffix
+  where
+    status = case code of
+      ExitSuccess -> "Git reported success"
+      ExitFailure n -> "Git ended with status " <> C.pack (show n) <> " and said nothing"
+    suffix = case inputStatus captured of
+      FeedIncomplete -> "\nGit's input feed did not finish"
+      FeedFailed why -> "\nGit's input feed failed: " <> pathBytes why
+      _ -> ""
+    shown stream = C.strip $ C.intercalate "\n"
+      (streamPieces stream ++ extra ++ notices)
+      where
+        extra = [line' | line' <- streamImportant stream, not (any (B.isInfixOf line') (streamPieces stream))]
+        notices = ["output truncated" | streamTruncated stream] ++ case streamEnd stream of
+          Complete -> []
+          PipeStillOpen -> ["capture incomplete: pipe still open after exit"]
+          ReadFailed why -> ["capture incomplete: " <> pathBytes why]
 
 -- | The environment for every Git process of a Commit & Push. Variables with which Git selects a repository are left
 -- out, so that each command works on the repository it is started in; Git itself names them. The ones that carry
@@ -57,40 +78,27 @@ openGit = getEnvironment >>= openGitIn "git"
 
 openGitIn :: FilePath -> [(String, String)] -> IO (Either Trouble Git)
 openGitIn program inherited = do
-  answer <- git (Git program inherited) "." ["rev-parse", "--local-env-vars"]
-  return $ if succeeded answer
-    then Right (Git program [variable | variable@(name, _) <- inherited, name `notElem` selecting (output answer)])
-    else Left (complaint answer)
+  result <- asking (Git program inherited) "." ["rev-parse", "--local-env-vars"]
+  return $ fmap (\text -> Git program [variable | variable@(name, _) <- inherited, name `notElem` selecting text]) result
   where
     selecting names = filter (`notElem` carryConfiguration) (map C.unpack (C.lines names))
     carryConfiguration = ["GIT_CONFIG", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT"]
 
-git :: Git -> FilePath -> [ByteString] -> IO Result
-git how directory arguments = gitWith how directory arguments ""
+git :: Git -> FilePath -> [ByteString] -> IO CommandResult
+git how directory arguments = runGit how [] directory arguments "" MachineStdout
 
--- | Runs Git without a shell. Its standard input is a pipe with the given bytes, never the terminal, so that a hook
--- that reads it comes to the end and takes no key meant for the dashboard. A Git that cannot be started is a failed
--- result like any other.
-gitWith :: Git -> FilePath -> [ByteString] -> ByteString -> IO Result
-gitWith (Git program variables) directory arguments input = do
+-- | Mutations need independent exit, input settlement and diagnostics, without
+-- retaining an unbounded copy of what a hook or remote wrote.
+gitAction :: Git -> [Address] -> FilePath -> [ByteString] -> ByteString -> IO CommandResult
+gitAction how addresses directory arguments input = runGit how addresses directory arguments input Diagnostics
+
+runGit :: Git -> [Address] -> FilePath -> [ByteString] -> ByteString -> StdoutMode -> IO CommandResult
+runGit (Git program variables) addresses directory arguments input mode = do
   words' <- mapM argument arguments
   case sequence words' of
-    Nothing -> return (failure "a name cannot be passed to Git exactly in this locale")
-    Just strings -> either (failure . C.pack . showIO) id <$> try (start strings)
-  where
-    failure = Result (ExitFailure 127) ""
-    showIO = show :: IOException -> String
-
-    start strings =
-      withCreateProcess (proc program strings)
-        { cwd = Just directory, env = Just variables, std_in = CreatePipe, std_out = CreatePipe
-        , std_err = CreatePipe } $ \stdinPipe stdoutPipe stderrPipe process -> do
-          let feed = forM_ stdinPipe $ \pipe ->
-                void (try (B.hPut pipe input >> hClose pipe) :: IO (Either IOException ()))
-              contents = maybe (return "") B.hGetContents
-          (_, (out, err)) <- concurrently feed (concurrently (contents stdoutPipe) (contents stderrPipe))
-          code <- waitForProcess process
-          return (Result code out err)
+    Nothing -> return (LaunchFailed "a name cannot be passed to Git exactly in this locale")
+    Just strings -> captureMasked addresses (Feed input) mode
+      (proc program strings) { cwd = Just directory, env = Just variables }
 
 -- | The string that becomes exactly these bytes as an argument of a process; none when there is no such string.
 -- Arguments are encoded with the foreign encoding, which leaves out what it cannot represent without a word: a branch
@@ -110,7 +118,7 @@ exactly bytes encoding
         string <- B.useAsCStringLen bytes (peekCStringLen encoding) >>= \s -> evaluate (length s) >> return s
         back <- withCStringLen encoding string B.packCStringLen
         return (string, back)
-      return $ case attempt :: Either SomeException (String, ByteString) of
+      return $ case attempt :: Either IOException (String, ByteString) of
         Right (string, back) | back == bytes -> Just string
         _                                    -> Nothing
 
@@ -172,14 +180,16 @@ observeHere how directory = do
     _ -> return base
   where ask = asking how directory
 
-readHead :: Result -> Status -> Either Trouble Head
-readHead branch status = case exitCode branch of
-  ExitFailure 1 -> Right Detached
-  ExitSuccess
-    | statusCommit status == "(initial)" -> Right (Unborn (line (output branch)))
-    | B.null (statusCommit status)       -> Left "git status: no commit"
-    | otherwise                          -> Right (OnBranch (line (output branch)) (statusCommit status))
-  _ -> Left (complaint branch)
+readHead :: CommandResult -> Status -> Either Trouble Head
+readHead branch status = do
+  (code, ref) <- machineResponse branch
+  case code of
+    ExitFailure 1 -> Right Detached
+    ExitSuccess
+      | statusCommit status == "(initial)" -> Right (Unborn (line ref))
+      | B.null (statusCommit status)       -> Left "git status: no commit"
+      | otherwise                          -> Right (OnBranch (line ref) (statusCommit status))
+    _ -> Left (complaint branch)
 
 -- | Operations are looked for where Git keeps them for this very working tree. Some of the markers are references,
 -- which a repository may store elsewhere than in files, so Git is asked for those as well.
@@ -205,10 +215,12 @@ readOperations how directory = do
     -- A branch may be called MERGE_HEAD, too: then Git resolves the name to that branch.
     resolves (marker, operation) = do
       result <- git how directory ["rev-parse", "--verify", "--quiet", "--symbolic-full-name", marker]
-      return $ case exitCode result of
-        ExitSuccess   -> Right [InProgress operation marker | line (output result) == marker]
-        ExitFailure 1 -> Right []
-        _             -> Left (complaint result)
+      return $ do
+        (code, text) <- machineResponse result
+        case code of
+          ExitSuccess   -> Right [InProgress operation marker | line text == marker]
+          ExitFailure 1 -> Right []
+          _             -> Left (complaint result)
 
     present ((marker, operation), path) = do
       there <- exists path
@@ -247,10 +259,12 @@ readUpstream how directory branch commit = do
         | not ("refs/heads/" `B.isPrefixOf` target) -> return (Right NoUpstream, Left "not read")
         | otherwise -> do
             theirs <- git how directory ["rev-parse", "--verify", "--quiet", tracking <> "^{commit}"]
-            let upstream = case exitCode theirs of
-                  ExitSuccess   -> Right (RemoteUpstream tracking (line (output theirs)) remote target)
-                  ExitFailure 1 -> Right (GoneUpstream tracking)
-                  _             -> Left (complaint theirs)
+            let upstream = do
+                  (code, text) <- machineResponse theirs
+                  case code of
+                    ExitSuccess   -> Right (RemoteUpstream tracking (line text) remote target)
+                    ExitFailure 1 -> Right (GoneUpstream tracking)
+                    _             -> Left (complaint theirs)
             mirror <- askingConfig how directory ["--type=bool", "--get", "remote." <> remote <> ".mirror"]
             return (upstream, Route push pushRemote . (== "true") . line <$> mirror)
       _ -> both "git for-each-ref: unexpected answer for the branch"
@@ -282,11 +296,14 @@ readChanges how directory status = do
   where
     sameContent [] = return (Right Set.empty)
     sameContent open = do
-      result <- gitWith how directory ["hash-object", "--stdin-paths"] (C.unlines (map (quotedPath . fst) open))
-      let objects = C.lines (output result)
-      return $ if succeeded result && length objects == length open
-        then Right (Set.fromList [path | ((path, old), new) <- zip open objects, old == new])
-        else Left (complaint result)
+      result <- runGit how [] directory ["hash-object", "--stdin-paths"]
+        (C.unlines (map (quotedPath . fst) open)) MachineStdout
+      return $ do
+        (code, text) <- machineResponse result
+        let objects = C.lines text
+        if code == ExitSuccess && length objects == length open
+          then Right (Set.fromList [path | ((path, old), new) <- zip open objects, old == new])
+          else Left (complaint result)
 
 -- | The changed submodules whose new commits @git commit -a@ passes over: those with @ignore = all@ in
 -- @.gitmodules@, and all of them with @diff.ignoreSubmodules = all@. The same setting for a submodule in the
@@ -315,16 +332,20 @@ ignoredSubmodules how directory status
 asking :: Git -> FilePath -> [ByteString] -> IO (Either Trouble ByteString)
 asking how directory arguments = do
   result <- git how directory arguments
-  return (if succeeded result then Right (output result) else Left (complaint result))
+  return $ do
+    (code, text) <- machineResponse result
+    if code == ExitSuccess then Right text else Left (complaint result)
 
 -- | For questions that Git answers with status 1 and silence when there is nothing to say.
 askingIfAny :: Git -> FilePath -> [ByteString] -> IO (Either Trouble ByteString)
 askingIfAny how directory arguments = do
   result <- git how directory arguments
-  return $ case exitCode result of
-    ExitSuccess   -> Right (output result)
-    ExitFailure 1 -> Right ""
-    _             -> Left (complaint result)
+  return $ do
+    (code, text) <- machineResponse result
+    case code of
+      ExitSuccess   -> Right text
+      ExitFailure 1 -> Right ""
+      _             -> Left (complaint result)
 
 -- | What the configuration says, as the commit and the push will see it. @git config@ alone obeys @GIT_CONFIG@ and
 -- would answer from the file it names, so that variable is kept from it.

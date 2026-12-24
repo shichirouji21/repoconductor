@@ -2,7 +2,7 @@
 
 module DashboardTests (dashboardTests) where
 
-import Capture (Captured(..), CommandResult(..), Stream(..), StreamEnd(..))
+import Capture (Captured(..), CommandResult(..), InputStatus(..), Stream(..), StreamEnd(..))
 import Dashboard
 import Data.List (isInfixOf)
 import qualified Data.Map.Strict as Map
@@ -81,7 +81,7 @@ dashboardTests = testGroup "dashboard decisions"
   , testCase "reports keep stream labels, escape raw bytes, and disclose both limits" $ do
       let out = Stream ["fetch noise\n", "\ESC[2J\255\n"] ["CONFLICT (content): in file"] True PipeStillOpen
           err = Stream ["stderr witness\n"] [] False Complete
-          report = commandReport Utf8 "Pull" (Exited (ExitFailure 9) (Captured out err Nothing))
+          report = commandReport Utf8 "Pull" (Exited (ExitFailure 9) (Captured out err Nothing NoFeed))
       summary report @?=
         [ "Exited with status 9", "stdout | CONFLICT (content): in file", "stdout | output truncated"
         , "stdout | capture incomplete: pipe still open after exit", "stderr | stderr witness" ]
@@ -89,7 +89,7 @@ dashboardTests = testGroup "dashboard decisions"
         "stdout | \\x1b[2J\\xff" `elem` detail report && not (any (isInfixOf "\ESC") (detail report))
       map (failed . commandReport Utf8 "Manual")
         [ LaunchFailed "missing", Exited (ExitFailure 7) emptyCapture
-        , Exited ExitSuccess (Captured (out { streamTruncated = False }) err Nothing)
+        , Exited ExitSuccess (Captured (out { streamTruncated = False }) err Nothing NoFeed)
         , Exited ExitSuccess emptyCapture ] @?= [True, True, True, False]
   ]
   where
@@ -98,4 +98,4 @@ dashboardTests = testGroup "dashboard decisions"
     failedAction = Report "Pull" True ["conflict"] []
     cleanAction = Report "Pull" False [] []
     failedRefresh = Report "Status" True ["Git did not start"] []
-    emptyCapture = let silent = Stream [] [] False Complete in Captured silent silent Nothing
+    emptyCapture = let silent = Stream [] [] False Complete in Captured silent silent Nothing NoFeed

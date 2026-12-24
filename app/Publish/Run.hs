@@ -1,12 +1,15 @@
 {-# LANGUAGE OverloadedStrings #-}
 
 -- | Carrying out a confirmed plan in one repository. This is the only place where Commit & Push changes anything.
-module Publish.Run (publish) where
+module Publish.Run (publish, publishReporting) where
 
 import Data.ByteString (ByteString)
 import qualified Data.ByteString as B
 import qualified Data.ByteString.Char8 as C
 import Data.Char (toLower)
+import qualified Data.Set as Set
+import Capture (CommandResult(..), Captured(..), InputStatus(..))
+import System.Exit (ExitCode(..))
 import Publish.Decide
 import Publish.Git
 import Publish.Model
@@ -15,40 +18,65 @@ import Publish.Parse
 -- | Looks at the repository again, and only if it is still as confirmed commits, checks the commit and pushes it.
 -- Nothing is ever taken back but the files this function itself has put into the index.
 publish :: Git -> Inclusion -> ByteString -> FilePath -> Plan -> IO Outcome
-publish how inclusion message directory plan = do
+publish = publishReporting (\_ _ -> return ())
+
+type Mutation = String -> [ByteString] -> ByteString -> IO CommandResult
+
+publishReporting :: (String -> CommandResult -> IO ()) -> Git -> Inclusion -> ByteString -> FilePath -> Plan -> IO Outcome
+publishReporting report how inclusion message directory plan = do
   fresh <- decide inclusion <$> observe how directory
   case changedSince plan fresh of
     []
-      | null (planChanges plan) -> push how directory plan Nothing
-      | otherwise               -> commit how message directory plan
+      | null (planChanges plan) -> push mutate how directory plan Nothing
+      | otherwise               -> commit mutate how message directory plan
     differences -> return (ChangedSince differences)
+  where
+    addresses = planFetchAddress plan : planPushAddresses plan
+    mutate label arguments input = do
+      command <- gitAction how addresses directory arguments input
+      report label command
+      return command
 
-commit :: Git -> ByteString -> FilePath -> Plan -> IO Outcome
-commit how message directory plan = do
+commit :: Mutation -> Git -> ByteString -> FilePath -> Plan -> IO Outcome
+commit mutate how message directory plan = do
   prepared <- if null added then return Nothing else
-    Just <$> gitWith how directory ["update-index", "--add", "-z", "--stdin"] (nulTerminated added)
+    Just <$> mutate "Index add" ["update-index", "--add", "-z", "--stdin"] (nulTerminated added)
   case prepared of
-    Just result | not (succeeded result) -> return (NotCommitted (complaint result) [])  -- it adds all files or none
+    Just result
+      | incompleteFeed result -> IncompleteIndexInput Nothing (complaint result) <$> readStaging
+      | not (succeeded result) -> return (NotCommitted (complaint result) [])
     _ -> do
-      result <- git how directory ["commit", "-a", "-m", message]
+      result <- mutate "Commit" ["commit", "-a", "-m", message] ""
       after <- commitAt how directory "HEAD"
       let headNow = either (const Nothing) Just after
+          outcome left = case commitResult (succeeded result) (planHead plan) headNow of
+            CommitCreated new   -> push mutate how directory plan (Just new)
+            CommitNotCreated    -> return (NotCommitted (complaint result) left)
+            CommitContradicts _ ->
+              let why = either (\problem -> complaint result <> "\nCould not read HEAD: " <> problem)
+                               (const (complaint result)) after
+              in return (CommitUnclear (succeeded result) headNow why left)
       -- Only while HEAD is where it was: otherwise the files may be in a commit, and taking them out of the index
       -- would stage their deletion. Then the outcome names those that are staged.
-      left <- case headNow of
-        Just now | now == planHead plan -> takeBack
-        _                               -> stillStaged
-      case commitResult (succeeded result) (planHead plan) headNow of
-        CommitCreated new   -> push how directory plan (Just new)
-        CommitNotCreated    -> return (NotCommitted (complaint result) left)
-        CommitContradicts _ -> return (CommitUnclear (succeeded result) headNow (complaint result) left)
+      case headNow of
+        Just now | now == planHead plan && not (null added) -> do
+          reverted <- mutate "Index cleanup" ["update-index", "--force-remove", "-z", "--stdin"] (nulTerminated added)
+          if incompleteFeed reverted then do
+            previous <- outcome []
+            IncompleteIndexInput (Just previous) (complaint reverted) <$> readStaging
+          else outcome (if succeeded reverted then [] else added)
+        _ -> stillStaged >>= outcome
   where
     added = [changePath change | change <- planChanges plan, changeOrigin change == FromUntracked]
-    takeBack
-      | null added = return []
-      | otherwise = do
-          result <- gitWith how directory ["update-index", "--force-remove", "-z", "--stdin"] (nulTerminated added)
-          return (if succeeded result then [] else added)
+    readStaging = do
+      listing <- asking how directory ["ls-files", "-z", "--cached"]
+      return $ case listing of
+        Right bytes | B.null bytes -> Staged []
+        Right bytes
+          | B.last bytes == 0
+          , let paths = init (B.split 0 bytes)
+          , all (not . B.null) paths -> Staged (filter (`Set.member` Set.fromList paths) added)
+        _ -> PossiblyStaged added
     stillStaged
       | null added = return []
       | otherwise = do
@@ -56,11 +84,17 @@ commit how message directory plan = do
             ["diff-index", "--cached", "--raw", "-z", "--no-abbrev", "--no-renames", "--ignore-submodules=none", "HEAD", "--"]
           return $ case parseRawChanges =<< listing of
             Right changes -> filter (`elem` map treePath changes) added
-            Left _        -> added                                     -- unknown, so none is left unmentioned
+            Left _        -> added
+
+-- A launch failure could not have consumed a prefix. A running process, even
+-- one that reported exit 0, may have applied part of an unfinished feed.
+incompleteFeed :: CommandResult -> Bool
+incompleteFeed (Exited _ captured) = inputStatus captured /= Fed
+incompleteFeed _                  = False
 
 -- | Pushes the new commit, or else the confirmed HEAD, as the one thing that moves: one commit to one branch.
-push :: Git -> FilePath -> Plan -> Maybe CommitId -> IO Outcome
-push how directory plan new = do
+push :: Mutation -> Git -> FilePath -> Plan -> Maybe CommitId -> IO Outcome
+push mutate how directory plan new = do
   made <- traverse (inspect how directory (planHead plan)) new
   addresses <- readAddresses how directory (planRemote plan)
   submodules <- submodulePolicy how directory
@@ -72,9 +106,9 @@ push how directory plan new = do
       target = maybe (planHead plan) id new
   case obstacles plan target made now ++ either ((: []) . CannotCheck) (const []) submodules of
     [] -> do
-      result <- git how directory
+      result <- mutate "Push"
         [ "push", "--no-follow-tags", "--recurse-submodules=" <> either (const "check") id submodules, "--"
-        , planRemote plan, target <> ":" <> planRemoteBranch plan ]
+        , planRemote plan, target <> ":" <> planRemoteBranch plan ] ""
       if succeeded result
         then return (Published new (planExisting plan))
         else NotPushed new (PushFailed (complaint result)) <$> ahead
@@ -82,9 +116,10 @@ push how directory plan new = do
   where
     ahead = do
       result <- git how directory ["rev-list", "--count", planUpstream plan <> ".." <> planBranch plan]
-      return $ case C.readInt (output result) of
-        Just (count, _) | succeeded result -> Just count
-        _                                  -> Nothing
+      return $ case machineResponse result of
+        Right (ExitSuccess, text)
+          | Just (count, rest) <- C.readInt (C.strip text), B.null rest, count >= 0 -> Just count
+        _ -> Nothing
 
 -- | The commit as it really is, compared with the HEAD it was meant to follow.
 inspect :: Git -> FilePath -> CommitId -> CommitId -> IO NewCommit

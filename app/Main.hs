@@ -3,6 +3,7 @@
 module Main where
 
 import Control.Monad.State (evalStateT)
+import Dashboard (emptyResults)
 import Core (runConductor, ConductorState(..))
 import Data.Version (showVersion)
 import Options.Applicative
@@ -35,13 +36,13 @@ optionsParser = ConductorOptions
         ( long "jobs"
        <> short 'j'
        <> metavar "N"
-       <> help "Maximum concurrent git jobs (default: max(4, capabilities * 2))" ))
+       <> help "Maximum concurrent repository jobs (default: max(4, capabilities * 2))" ))
   <*> flag True False
         ( long "no-startup-refresh"
-       <> help "Skip the initial status refresh; rows stay empty until U is pressed" )
+       <> help "Skip the initial status refresh" )
   <*> switch
         ( long "debug"
-       <> help "Verbose failure output (full captured stderr per failure)" )
+       <> help "Show all retained stdout and stderr, with capture limits marked" )
 
 conductorCommandParser :: Parser ConductorCommand
 conductorCommandParser = RunConductor <$> optionsParser
@@ -64,10 +65,10 @@ main = do
         filterBranch = mempty,
         filterTag = mempty
       },
-      execute      = "update",
       mode         = "normal",
       scanRoot     = mempty,
       notice       = Nothing,
+      outcomes     = emptyResults,
       options      = mergeOptions userOptions
     }
     -- Allow --no-recurse / --no-startup-refresh to coexist with the flag-based

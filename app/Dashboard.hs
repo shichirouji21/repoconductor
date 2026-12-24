@@ -128,7 +128,8 @@ commandReport charset label resultOfCommand = case resultOfCommand of
   LaunchFailed message -> Report label True
     ["Could not start: " ++ unwords (showText charset (pathBytes message))] []
   Exited code output -> Report label problem
-    (statusText code ++ outBrief ++ errBrief) (outDetail ++ errDetail)
+    ([ "Exited successfully" | code == ExitSuccess && problem ]
+      ++ statusText code ++ outBrief ++ errBrief) (outDetail ++ errDetail)
     where
       problem = code /= ExitSuccess || any ((/= Complete) . streamEnd) [capturedOut output, capturedErr output]
       (outBrief, outDetail) = renderStream charset problem "stdout" (capturedOut output)
@@ -147,8 +148,9 @@ renderStream charset problem label output =
     rendered = concatMap (showText charset) pieces
     selected = concatMap (showText charset) (streamImportant output)
     nonempty = find (not . all isSpace)
+    specific text = text /= "fatal: Could not read from remote repository."
     chosen = if problem
-      then nonempty (reverse selected ++ reverse rendered)
+      then nonempty (reverse (filter specific selected) ++ reverse selected ++ reverse rendered)
       else nonempty rendered
     line text = label ++ " | " ++ text
     render = map line . showText charset

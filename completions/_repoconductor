@@ -9,9 +9,9 @@ _repoconductor() {
     '(-V --version)'{-V,--version}'[Show version and exit]'
     '(-p --path)'{-p,--path}'[Scan DIR instead of the current working directory]:directory:_directories'
     '--no-recurse[Do not recurse: only treat immediate children of the path as candidates]'
-    '(-j --jobs)'{-j,--jobs}'[Maximum concurrent git jobs]:jobs (number):(1 2 4 8 16)'
+    '(-j --jobs)'{-j,--jobs}'[Maximum concurrent repository jobs]:jobs (number):(1 2 4 8 16)'
     '--no-startup-refresh[Skip the initial status refresh]'
-    '--debug[Verbose failure output (full captured stderr per failure)]'
+    '--debug[Show all retained stdout and stderr, with capture limits marked]'
   )
   _arguments -s -S $args
 }

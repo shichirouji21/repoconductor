@@ -14,9 +14,11 @@ common warnings
 -- The modules of the dashboard, compiled into the executable and into its test suite.
 common dashboard
     hs-source-dirs:   app
+    if !os(windows)
+        c-sources:    app/terminal-size.c
     other-modules:    Core, Purity, OS, Taggy, Static, Types, Concurrency, Capture, Dashboard,
                       Publish.Model, Publish.Parse, Publish.Decide, Publish.Text, Publish.Git,
-                      Publish.Run, Publish.Screen, Publish.Confirm
+                      Publish.Run, Publish.Screen, Publish.Confirm, Publish.Diagnostic
     -- Win32 >=2.14.0.0,
     -- unix >=2.7.3,
     build-depends: 

@@ -186,9 +186,9 @@ When a repository itself is found, RepoConductor treats that directory as the re
 | `-h`, `--help` | Show built-in help and exit. |
 | `-p DIR`, `--path DIR` | Scan `DIR` instead of the current working directory. |
 | `--no-recurse` | Only treat immediate children of the path as candidates. |
-| `-j N`, `--jobs N` | Maximum concurrent git jobs. Default: `max(4, capabilities * 2)`. |
-| `--no-startup-refresh` | Skip the initial status refresh; rows stay empty until `U` is pressed. |
-| `--debug` | Verbose failure output (full captured stderr per failure). |
+| `-j N`, `--jobs N` | Maximum concurrent repository jobs. Default: `max(4, capabilities * 2)`. |
+| `--no-startup-refresh` | Skip the initial status refresh. |
+| `--debug` | Show all retained stdout and stderr, with capture limits marked. |
 
 Examples:
 
@@ -222,10 +222,14 @@ sudo install -Dm644 completions/repoconductor.fish /usr/share/fish/vendor_comple
 | `<-` | Commits behind upstream. |
 | `->` | Commits ahead of upstream. |
 | `M` | Modified, added, deleted, or otherwise changed files. |
-| `Job` | Per-repo state of the most recent operation: `wait` (queued), `run` (in progress), `ok` (succeeded), `err` (failed). Empty when idle. |
+| `Job` | During work, shows `wait`, `run`, `ok`, or `err`. At the menu, `err` marks a retained action or status failure. |
 | `Tag` | Local RepoConductor tags assigned to the repository. |
 
-If a repository has a tag checked out, RepoConductor shows the tag name instead of plain `HEAD`.
+A failed action stays marked after status refresh. The report names the repository, operation and cause even if the repository is filtered out. A failed refresh has its own report and leaves the previous counts in place. A later action that runs for the same repository replaces its previous action result. Update replaces status results only.
+
+Short results appear above the main menu. Use `D` when Details is offered to read retained output, with `N` and `P` to move between pages. Output is labelled by stream and terminal controls are escaped. A truncation message marks omitted output. An incomplete capture warning means a pipe could not be read to the end. A command can exit successfully with that warning.
+
+After startup or other work, wait for the next menu before pressing a key. RepoConductor discards earlier input at the menu boundary. Commit & Push also requires a fresh confirmation at every preview.
 
 ## Controls
 
@@ -266,12 +270,16 @@ api !old   show entries containing "api" but not "old"
 |---|---|
 | `F` | Run `git fetch`. |
 | `P` | Run `git pull`. |
-| `S` | Prompt for a branch and run `git switch <branch>`. |
+| `S` | Prompt for a branch and run `git switch -- <branch>`. |
 | `C` | Prompt for a commit message, show what would be committed and pushed, and do it after you press `y`. See [Commit & Push](#commit--push). |
 | `L` | Open `lazygit` for each filtered repository, one at a time. |
 | `M` | Prompt for a manual shell command and run it in each filtered repository. |
 
-Built-in actions are executed with the repository as the process working directory. Manual commands intentionally use the shell so you can run complex commands when you need to.
+Actions run in each repository selected when the action begins. RepoConductor refreshes those same repositories after Fetch, Pull, Switch, Manual and lazygit, including when an action fails. A confirmed Commit & Push refreshes its preview candidates. Startup and Update refresh the initial or currently filtered set. Filter changes, tag edits and cancellations do not run a status refresh.
+
+Manual passes the whole line to the shell, so quoting, pipes, redirections and operators work as they do in a shell. Even commands named `update` or `lazygit` use the shell in Manual. An empty line cancels. Commands run concurrently within the job limit with EOF on stdin and without a controlling terminal. Use a shell outside RepoConductor for password prompts or editors, or choose the explicit lazygit action for its interactive UI. A background process can outlive the command that started it. It cannot rely on its output pipes staying open or a later status refresh.
+
+Successful Manual output and failure diagnostics are available from the dashboard. Commands can print sensitive data, so review what a command prints before sharing its output.
 
 ### Commit & Push
 
@@ -364,7 +372,7 @@ RepoConductor does not use a repository list config file. The current working di
 
 RepoConductor does not fetch on startup. Startup performs a local status refresh only. Use `A` then `F` when you want to fetch from remotes.
 
-`lazygit` support is optional. If `lazygit` is not installed, the action simply fails for that command.
+`lazygit` support is optional. Missing lazygit, launch errors and unsuccessful exits are reported for the affected repository.
 
 ## Development
 

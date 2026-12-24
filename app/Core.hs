@@ -3,56 +3,52 @@
 module Core (runConductor, ConductorState(..), ConductorStateT) where
 
 import Control.Concurrent (threadDelay)
-import Control.Concurrent.Async (async, cancel)
-import Control.Concurrent.STM (TVar, atomically, newTVarIO, readTVar, readTVarIO, writeTVar)
-import Control.Exception (SomeException, throwIO, try)
-import Control.Monad (filterM, unless, when)
+import Control.Concurrent.Async (withAsync)
+import Control.Concurrent.STM (TVar, atomically, newTVarIO, readTVarIO, modifyTVar')
+import Control.Exception (IOException, SomeException, try)
+import Control.Monad (filterM, when)
 import Control.Monad.State (StateT, get, liftIO, put)
 import Data.ByteString (ByteString)
-import Data.IORef (atomicModifyIORef', newIORef, readIORef)
-import Data.List (isInfixOf, isPrefixOf, stripPrefix)
-import qualified Data.Map as Map
+import qualified Data.ByteString as B
+import qualified Data.ByteString.Char8 as C
+import Data.Char (isHexDigit)
+import Data.IORef (modifyIORef', newIORef, readIORef)
+import Data.List (isInfixOf, partition, sortOn)
+import qualified Data.Map.Strict as Map
 import System.Directory (doesDirectoryExist, doesPathExist, getCurrentDirectory, listDirectory, makeAbsolute, pathIsSymbolicLink)
 import System.Exit (ExitCode(..))
 import System.FilePath ((</>))
 import System.IO (hFlush, stdout)
 import System.IO.Error (eofErrorType, mkIOError)
-import System.Process (CreateProcess(..), StdStream(NoStream, CreatePipe), createProcess, proc, readProcess, shell, waitForProcess)
-import qualified System.IO as IO
+import System.Process (CreateProcess(..), proc, shell, waitForProcess, withCreateProcess)
 import Text.Printf (printf)
-import Text.Read (readMaybe)
+import Capture
 import Concurrency (jobLimit, runBounded)
+import Dashboard
 import Taggy (readTags, addTagFiltered, removeTagFiltered, clearTagsFiltered)
-import OS (getFreshKey, getSingleChar, silenceOutput)
+import OS (getFreshKey, getSingleChar, terminalSize, withTerminalModes)
 import Publish.Confirm (Confirmed(..), confirm, terminalCharset)
 import Publish.Decide (usableMessage)
 import Publish.Git (Git, asBytes, openGit)
 import Publish.Model (Decision(..), Outcome(..))
-import Publish.Run (publish)
-import Publish.Screen (identities, reportLines)
-import Publish.Text (Charset, showText)
-import Purity (filterMap, getPrint, getMaxLength, safeInit, getRepoName)
+import Publish.Run (publishReporting)
+import Publish.Screen (identities, outcomeLines, reportLines)
+import Publish.Text (Charset, pathBytes, showName, showText)
+import Purity (filterMap, getPrint, getMaxLength, safeInit)
 import Static
 import Types (RepoFilters(..), RepoMap, RepoStatus(..), JobState(..), ConductorOptions(..), Notice(..))
 
 data ConductorState = ConductorState {
   repoMap      :: RepoMap,
   filters      :: RepoFilters,
-  execute      :: String,
   mode         :: String,
   scanRoot     :: FilePath,
   notice       :: Maybe Notice,
+  outcomes     :: Results,
   options      :: ConductorOptions
 }
 
 type ConductorStateT = StateT ConductorState IO
-
-data RepoCommand
-  = GitFetch
-  | GitPull
-  | GitSwitch String
-  | Lazygit
-  | Manual String
 
 runConductor :: ConductorStateT ()
 runConductor = do
@@ -74,12 +70,7 @@ fire root = do
     [] -> liftIO $ putStrLn $ "No Git repositories found under " ++ root
     _  -> do
       initialize gitFolders
-      conductorStateAfterInit <- get
-      let initialExecute = if optionStartupRefresh (options conductorStateAfterInit)
-                              then "update"
-                              else mempty
-      put conductorStateAfterInit { execute = initialExecute }
-      process
+      process (startupChoice (optionStartupRefresh opts))
 
 initialize :: [FilePath] -> ConductorStateT ()
 initialize gitFolders = do
@@ -129,361 +120,310 @@ discoverGitRepos recurse root = makeAbsolute root >>= go
           isLink <- pathIsSymbolicLink path
           return (not isLink)
 
-parseRepoCommand :: String -> RepoCommand
-parseRepoCommand command
-  | command == "git fetch" = GitFetch
-  | command == "git pull" = GitPull
-  | "git switch " `isPrefixOf` command = GitSwitch (drop (length ("git switch " :: String)) command)
-  | command == "lazygit" = Lazygit
-  | otherwise = Manual command
-
--- | Run a per-repo command. Captures stderr and returns it on failure.
-runRepoCommand :: String -> FilePath -> IO ()
-runRepoCommand command dir =
-  case parseRepoCommand command of
-    GitFetch -> runGit ["fetch"]
-    GitPull -> runGit ["pull"]
-    GitSwitch branch -> runGit ["switch", branch]
-    Lazygit -> runProcessChecked $ (proc "lazygit" []) { cwd = Just dir }
-    Manual manualCommand -> runProcessChecked $ (shell (silenceOutput manualCommand)) { cwd = Just dir }
+runRepoAction :: Charset -> RepoAction -> FilePath -> IO Report
+runRepoAction charset action directory = commandReport charset (actionName action) <$> case action of
+  Fetch -> git ["fetch"]
+  Pull -> git ["pull"]
+  Switch branch -> git (switchArguments branch)
+  Manual text -> capture IsolatedInput Diagnostics (inDirectory (shell text))
+  Lazygit -> do
+    invoked <- tryIO $ withTerminalModes $ withCreateProcess (inDirectory (proc "lazygit" [])) $ \_ _ _ child ->
+      waitForProcess child
+    return $ either (LaunchFailed . show) (\code -> Exited code noOutput) invoked
   where
-    runGit args = runWithCapturedStderr (proc "git" args) { cwd = Just dir, std_out = NoStream, std_err = CreatePipe }
+    inDirectory processSpec = processSpec { cwd = Just directory }
+    git arguments = capture TerminalInput Diagnostics (inDirectory (proc "git" arguments))
+    noOutput = let empty = Stream [] [] False Complete in Captured empty empty Nothing NoFeed
 
-    runProcessChecked processSpec = do
-      (_, _, _, handle) <- createProcess processSpec
-      exitCode <- waitForProcess handle
-      case exitCode of
-        ExitSuccess -> return ()
-        ExitFailure code -> ioError $ userError $ "Command failed with exit code " ++ show code
-
-    runWithCapturedStderr processSpec = do
-      (_, _, errHandleMaybe, handle) <- createProcess processSpec
-      stderrText <- maybe (return "") IO.hGetContents errHandleMaybe
-      _ <- length stderrText `seq` return ()
-      exitCode <- waitForProcess handle
-      case exitCode of
-        ExitSuccess -> return ()
-        ExitFailure code ->
-          ioError $ userError $
-            "exit " ++ show code ++ (if null stderrText then "" else ": " ++ trimTrailingNewline stderrText)
-
-trimTrailingNewline :: String -> String
-trimTrailingNewline s = reverse (dropWhile (`elem` ("\r\n" :: String)) (reverse s))
+tryIO :: IO a -> IO (Either IOException a)
+tryIO = try
 
 isEnter :: Char -> Bool
 isEnter char = char == '\r' || char == '\n'
 
--- ---------------------------------------------------------------------------
--- Live progress runner
-
--- | Run one async pass over the filtered repos, redrawing the dashboard live.
--- The per-repo IO action should leave job state untouched; the runner will
--- transition Pending -> Running -> Ok/Err and (optionally) update RepoStatus
--- via the provided result handler.
+-- | The live map and renderer belong to this pass. Settled rows use the saved results.
 runWithProgress
-  :: String                                   -- header label, e.g. "Updating"
-  -> RepoMap                                  -- working map (already filtered semantics applied)
-  -> [FilePath]                               -- repos to process
-  -> (FilePath -> IO (RepoStatus -> RepoStatus))   -- per-repo job, returns status updater
-  -> ConductorStateT ()
-runWithProgress label workingMap targets perRepoJob = do
-  conductorState <- get
-  let baselineMap = markPending (repoMap conductorState) targets
-      opts = options conductorState
-  liveVar <- liftIO $ newTVarIO baselineMap
-  put conductorState { repoMap = baselineMap }
-  limit <- liftIO $ jobCap opts
-
-  rendererHandle <- liftIO $ async (renderLoop label liveVar)
-
-  let onStart key = atomically $ do
-        currentMap <- readTVar liveVar
-        writeTVar liveVar (Map.adjust (\status -> status { statusJob = JobRunning }) key currentMap)
-
-      onFinish key result = atomically $ do
-        currentMap <- readTVar liveVar
-        let updater = case result of
-              Right statusUpdater -> \status -> (statusUpdater status) { statusJob = JobOk }
-              Left  errorMessage  -> \status -> status { statusJob = JobErr errorMessage }
-        writeTVar liveVar (Map.adjust updater key currentMap)
-
-      jobs = [(target, perRepoJob target) | target <- targets, Map.member target workingMap]
-
-  results <- liftIO $ runBounded limit jobs onStart onFinish
-  liftIO $ cancel rendererHandle
-
-  finalMap <- liftIO $ readTVarIO liveVar
-  let clearedMap = Map.map clearJobIfDone finalMap
-  updatedState <- get
-  put updatedState { repoMap = clearedMap }
-
-  liftIO $ printFailures (optionDebug opts) results
+  :: String -> [FilePath] -> (a -> JobState) -> (FilePath -> IO a)
+  -> ConductorStateT [(FilePath, Either String a)]
+runWithProgress label targets jobState work
+  | null targets = return []
+  | otherwise = do
+      state <- get
+      liftIO $ do
+        let mark key value = Map.adjust (\status -> status { statusJob = value }) key
+        live <- newTVarIO (foldr (\key -> mark key JobPending) (repoMap state) targets)
+        limit <- jobCap (options state)
+        let set key = atomically . modifyTVar' live . mark key
+        withAsync (renderLoop label live) $ \_ ->
+          runBounded limit [(directory, work directory) | directory <- targets]
+            (\path -> set path JobRunning) (\path -> set path . either JobErr jobState)
 
 jobCap :: ConductorOptions -> IO Int
 jobCap opts = case optionJobs opts of
   Just userLimit | userLimit > 0 -> return userLimit
-  _                              -> jobLimit
-
-markPending :: RepoMap -> [FilePath] -> RepoMap
-markPending repos targets =
-  foldr (Map.adjust (\status -> status { statusJob = JobPending })) repos targets
-
-clearJobIfDone :: RepoStatus -> RepoStatus
-clearJobIfDone status = case statusJob status of
-  JobOk      -> status { statusJob = JobIdle }
-  JobPending -> status { statusJob = JobIdle }
-  JobRunning -> status { statusJob = JobIdle }
-  JobErr _   -> status      -- keep err visible until next pass
-  JobIdle    -> status
+  _ -> jobLimit
 
 renderLoop :: String -> TVar RepoMap -> IO ()
-renderLoop label liveVar = loop Nothing
+renderLoop label live = loop Nothing
   where
     loop previous = do
-      snapshot <- readTVarIO liveVar
-      when (Just snapshot /= previous) $ paintFrame label snapshot
+      snapshot <- readTVarIO live
+      when (Just snapshot /= previous) $ do
+        putStr clearScreen
+        mapM_ putStrLn ([header, "", label ++ " ...", "", columns snapshot, ""] ++ rows snapshot snapshot)
+        hFlush stdout
       threadDelay 100000
       loop (Just snapshot)
 
-paintFrame :: String -> RepoMap -> IO ()
-paintFrame label repos = do
-  putStr clearScreen
-  putStrLn header
-  putStrLn ""
-  putStrLn (label ++ " ...")
-  putStrLn ""
-  putStrLn $ printf ("%s%-*s %-15s %-4s %-4s %-4s %-5s %-12s%s")
-    (cursive :: String)
-    (getMaxLength repos) ("Name" :: String)
-    ("Branch" :: String)
-    ("<-" :: String)
-    ("->" :: String)
-    ("M" :: String)
-    ("Job" :: String)
-    ("Tag" :: String)
-    (reset :: String)
-  putStrLn ""
-  let maxNameLength = getMaxLength repos
-  mapM_ putStrLn [getPrint maxNameLength key value | (key, value) <- Map.toList repos]
-  hFlush stdout
+columns :: RepoMap -> String
+columns repos = printf "%s%-*s %-15s %-4s %-4s %-4s %-5s %-12s%s"
+  cursive (getMaxLength repos) ("Name" :: String) ("Branch" :: String)
+  ("<-" :: String) ("->" :: String) ("M" :: String) ("Job" :: String) ("Tag" :: String) reset
 
-printFailures :: Bool -> [(FilePath, Either String a)] -> IO ()
-printFailures debug results = do
-  let failures = [(key, message) | (key, Left message) <- results]
-  unless (null failures) $ do
-    putStrLn ""
-    putStrLn (red ++ "Failures:" ++ reset)
-    mapM_ (printOne debug) failures
+rows :: RepoMap -> RepoMap -> [String]
+rows allRepos visible = [getPrint (getMaxLength allRepos) key value | (key, value) <- Map.toAscList visible]
+
+-- | Required data always comes from a successfully read machine stream.
+readRepoStatus :: Charset -> FilePath -> IO (Either Report (RepoStatus -> RepoStatus))
+readRepoStatus charset directory = do
+  porcelain <- query "Status" ["status", "--porcelain=v2", "--branch", "--ahead-behind"]
+  case porcelain >>= parseStatus of
+    Left report -> return (Left report)
+    Right (branch, oid, behind, ahead, modified) -> do
+      displayed <- if branch == "(detached)" || branch == "HEAD"
+        then readExactTag oid
+        else return (Right branch)
+      return $ fmap (\name existing -> existing
+        { statusBranch = showName charset name
+        , statusPulls = behind
+        , statusPushes = ahead
+        , statusModified = modified }) displayed
   where
-    printOne verbose (key, message) =
-      let displayed
-            | verbose   = message
-            | otherwise = take 200 message
-      in putStrLn (" - " ++ red ++ getRepoName key ++ reset ++ ": " ++ displayed)
+    query label args = do
+      result <- capture (Feed "") MachineStdout (proc "git" ("-C" : directory : args))
+      let report = commandReport charset label result
+      return $ case result of
+        Exited ExitSuccess output | not (failed report), Just bytes <- completeStdout output -> Right bytes
+        _ -> Left report
+    readExactTag oid = do
+      let label = "Status exact tag"
+          object = C.unpack oid
+      tags <- query label ["tag", "--points-at", object]
+      case tags of
+        Left problem -> return (Left problem)
+        Right names | B.null names -> return (Right "HEAD")
+        Right _ -> do
+          selected <- query label ["describe", "--tags", "--exact-match", object]
+          return $ selected >>= \text -> case C.lines text of
+            [name] | not (B.null name) -> Right name
+            _ -> Left (invalid label "Git did not name the exact tag")
+    parseStatus bytes =
+      let statusLines = C.lines bytes
+          field prefix = [value | line <- statusLines, Just value <- [B.stripPrefix prefix line]]
+          modified = length [line | line <- statusLines, not (B.null line), C.head line /= '#']
+          number sign token = case C.uncons token of
+            Just (marker, digits) | marker == sign, Just (n, remaining) <- C.readInt digits
+              , n >= 0, B.null remaining -> Just n
+            _ -> Nothing
+          distance = case field "# branch.ab " of
+            [] -> Just (0, 0)
+            [value] | [ahead, behind] <- C.words value -> (,) <$> number '+' ahead <*> number '-' behind
+            _ -> Nothing
+          validOid oid = B.length oid `elem` [40, 64] && C.all isHexDigit oid
+      in case (field "# branch.head ", field "# branch.oid ", distance) of
+           ([branch], [oid], Just (ahead, behind))
+             | not (B.null branch), validOid oid || oid == "(initial)" && branch /= "(detached)" && branch /= "HEAD"
+             -> Right (branch, oid, behind, ahead, modified)
+           _ -> Left (invalid "Status" "Git returned incomplete or invalid branch status")
 
--- ---------------------------------------------------------------------------
--- Status refresh
+invalid :: String -> String -> Report
+invalid label message = Report label True [message] []
 
-readRepoStatus :: FilePath -> IO (RepoStatus -> RepoStatus)
-readRepoStatus dir = do
-  statusOutput <- readProcess "git" ["-C", dir, "status", "--porcelain=v2", "--branch"] mempty
-  let statusLines = lines statusOutput
-      rawHead = headerValue "branch.head" statusLines
-      (ahead, behind) = parseAheadBehind (headerValue "branch.ab" statusLines)
-      modified = length [line | line <- statusLines, not (null line), not ("#" `isPrefixOf` line)]
-  displayHead <- readDisplayHeadName dir rawHead
-  return $ \existing -> existing
-    { statusBranch = displayHead
-    , statusPulls = behind
-    , statusPushes = ahead
-    , statusModified = modified
-    }
-  where
-    readDisplayHeadName d rawHead
-      | rawHead == "(detached)" || rawHead == "HEAD" = readExactTagOrHead d
-      | otherwise = return rawHead
-    readExactTagOrHead d = do
-      tagAttempt <- try (readProcess "git" ["-C", d, "describe", "--tags", "--exact-match", "HEAD"] mempty) :: IO (Either SomeException String)
-      return $ either (const "HEAD") tagNameOrHead tagAttempt
-    headerValue headerName statusLines =
-      case [value | line <- statusLines, Just value <- [stripPrefix ("# " ++ headerName ++ " ") line]] of
-        value : _ -> value
-        []        -> ""
-    parseAheadBehind value = (parseCount "+" value, parseCount "-" value)
-    parseCount prefix value =
-      case [count | token <- words value, Just raw <- [stripPrefix prefix token], Just count <- [readMaybe raw]] of
-        count : _ -> count
-        []        -> 0
-    firstOutputLine output = case lines output of
-      []       -> ""
-      line : _ -> line
-    tagNameOrHead output = case firstOutputLine output of
-      ""      -> "HEAD"
-      tagName -> tagName
-
--- | After an action, the status itself doesn't change here; we just report success.
-identityUpdater :: RepoStatus -> RepoStatus
-identityUpdater = id
+internalFailure :: Charset -> String -> String -> Report
+internalFailure charset label reason = Report label True (showText charset (pathBytes reason)) []
 
 -- ---------------------------------------------------------------------------
 -- Commit & Push
 
 -- | Asks for a message, shows what would happen and does it only after a fresh yes. The confirmed plan is handed on
 -- as a value; no text that is typed or stored anywhere else leads to 'publish'.
-commitAndPush :: ConductorStateT ()
-commitAndPush = do
+commitAndPush :: [FilePath] -> ConductorStateT (Maybe [FilePath])
+commitAndPush candidates = do
   liftIO $ putStrLn "Message: "
   message <- liftIO getLine
-  conductorState <- get
-  let filteredRepos = filterMap (repoMap conductorState) (filters conductorState)
-      candidates = Map.keys filteredRepos
-
-      notify :: [String] -> ConductorStateT ()
-      notify text = put conductorState { notice = Just (Notice text False) }
-
-      talk :: Charset -> Git -> ConductorStateT ()
-      talk charset how = do
-        let names = identities charset (scanRoot conductorState) candidates
-        messageBytes <- liftIO $ asBytes message
-        limit <- liftIO $ jobCap (options conductorState)
-        answer <- liftIO $ confirm how limit charset names messageBytes
-        case answer of
-          Nothing        -> notify ["Commit & Push cancelled. Nothing was changed."]
-          Just confirmed -> carryOut charset how messageBytes filteredRepos names confirmed
-  if not (usableMessage message) then notify ["Commit & Push cancelled: no message. Nothing was changed."]
+  state <- get
+  let notify :: [String] -> ConductorStateT (Maybe [FilePath])
+      notify text = do
+        put state { notice = Just (Notice text True) }
+        return Nothing
+  if not (usableMessage message) then notify ["Commit & Push cancelled. Nothing was changed."]
     else if null candidates then notify ["Commit & Push: no repository is shown. Nothing was changed."]
     else do
       charset <- liftIO terminalCharset
       opened <- liftIO openGit
-      either (notify . ("Commit & Push: Git cannot be used. Nothing was changed." :) . showText charset) (talk charset) opened
+      case opened of
+        Left trouble -> notify ("Commit & Push: Git cannot be used. Nothing was changed." : showText charset trouble)
+        Right how -> do
+          let names = identities charset (scanRoot state) candidates
+          messageBytes <- liftIO $ asBytes message
+          limit <- liftIO $ jobCap (options state)
+          answer <- liftIO $ confirm how limit charset names messageBytes
+          case answer of
+            Nothing -> notify ["Commit & Push cancelled. Nothing was changed."]
+            Just confirmed -> do
+              carryOut charset how messageBytes names confirmed
+              return (Just candidates)
 
--- | Publishes the repositories the confirmed preview planned to change, and no other, and leaves one line of report
--- for every candidate.
-carryOut :: Charset -> Git -> ByteString -> RepoMap -> [(FilePath, String)] -> Confirmed -> ConductorStateT ()
-carryOut charset how message shownRepos names (Confirmed inclusion decisions) = do
-  finished <- liftIO $ newIORef Map.empty
-  runWithProgress "Committing and pushing" shownRepos (Map.keys plans) $ \directory -> do
-    outcome <- maybe (return (Broken "no plan")) (publish how inclusion message directory) (Map.lookup directory plans)
-    atomicModifyIORef' finished (\known -> (Map.insert directory outcome known, ()))
-    unless (published outcome) $ throwIO (userError "see the report")
-    return identityUpdater
-  outcomes <- liftIO $ readIORef finished
-  let outcomeOf directory decision
-        | Map.member directory plans = Map.findWithDefault (Broken "it did not finish") directory outcomes
-        | otherwise                  = AsPreviewed decision
-      report = reportLines charset
-        [ (name, Map.lookup directory plans, outcomeOf directory decision)
-        | ((directory, name), (_, decision)) <- zip names decisions ]
-  updatedState <- get
-  put updatedState { execute = "update", notice = Just (Notice report True) }
+carryOut :: Charset -> Git -> ByteString -> [(FilePath, String)] -> Confirmed -> ConductorStateT ()
+carryOut charset how message names (Confirmed inclusion decisions) = do
+  finished <- runWithProgress "Committing and pushing" (Map.keys plans) (stateOf . fst) $ \directory -> do
+    captured <- newIORef []
+    let report label command = modifyIORef' captured (commandReport charset label command :)
+    outcome <- maybe (return (Broken "no plan")) (publishReporting report how inclusion message directory)
+      (Map.lookup directory plans)
+    diagnostics <- reverse <$> readIORef captured
+    return (outcome, diagnostics)
+  state <- get
+  let attempted = Map.fromList [(directory, either (\why -> (Broken (pathBytes why), [])) id item)
+                               | (directory, item) <- finished]
+      byPath = Map.fromList decisions
+      entries =
+        [ (directory, name, plan, outcome, diagnostics)
+        | (directory, name) <- names
+        , Just decision <- [Map.lookup directory byPath]
+        , let plan = Map.lookup directory plans
+              (outcome, diagnostics) = Map.findWithDefault (AsPreviewed decision, []) directory attempted ]
+      report = reportLines charset [(name, plan, outcome) | (_, name, plan, outcome, _) <- entries]
+      recorded = Map.fromList
+        [ (directory, fmap (\success -> let body = outcomeLines charset plan outcome
+                                            warnings = concatMap diagnosticWarnings diagnostics
+                                            retained = concatMap diagnosticDetails diagnostics
+                                        in Report "Commit & Push" (not success) (take 3 body ++ warnings) (body ++ retained))
+                           (publicationResult outcome))
+        | (directory, _, plan, outcome, diagnostics) <- entries ]
+  put state { outcomes = recordActions recorded (outcomes state), notice = Just (Notice report True) }
   where
     plans = Map.fromList [(directory, plan) | (directory, Publish plan) <- decisions]
-    published outcome = case outcome of
-      Published _ _ -> True
-      _             -> False
+    stateOf outcome = if publicationResult outcome == Just True then JobOk else JobErr "publish"
+    diagnosticWarnings report =
+      [operation report ++ " | " ++ line | line <- summary report, any (`isInfixOf` line) ["truncated", "capture incomplete"]]
+    diagnosticDetails report =
+      [operation report ++ " | " ++ line | line <- summary report ++ detail report]
 
 -- ---------------------------------------------------------------------------
 -- Main loop
 
-process :: ConductorStateT ()
-process = do
-  runCommand
-  refreshIfNeeded
-  displayHeader
-  displayColumnNames
-  displayResults
-  clearCommand
-  conductorState <- get
-  getFeedback (mode conductorState)
+process :: Choice -> ConductorStateT ()
+process choice = do
+  state <- get
+  let shown = filterMap (repoMap state) (filters state)
+      targets = Map.keys shown
+  charset <- liftIO terminalCharset
+  confirmed <- case choice of
+    NoWork -> return Nothing
+    Update -> return Nothing
+    EditTags edit -> do
+      updated <- liftIO $ case edit of
+        AddTag name -> addTagFiltered name shown (repoMap state)
+        RemoveTag name -> removeTagFiltered name shown (repoMap state)
+        ClearTags -> clearTagsFiltered shown (repoMap state)
+      put state { repoMap = updated }
+      return Nothing
+    Run action -> do
+      result <- case action of
+        Lazygit -> liftIO $ mapM (\path -> (,) path . Right <$> runRepoAction charset action path) targets
+        _ -> runWithProgress (progressLabel action) targets reportState (runRepoAction charset action)
+      let recorded = Map.fromList
+            [(path, Just (either (internalFailure charset (actionName action)) id outcome)) | (path, outcome) <- result]
+      put state { outcomes = recordActions recorded (outcomes state) }
+      return Nothing
+    CommitAndPush -> commitAndPush targets
+  refresh charset (refreshTargets choice targets confirmed)
+  redraw charset (choice /= NoWork) 0
   where
-    displayHeader :: ConductorStateT ()
-    displayHeader = liftIO $ do
-      putStr clearScreen
-      hFlush stdout
-      putStrLn Static.header
-      putStrLn mempty
+    progressLabel action = case action of
+      Fetch -> "Fetching"
+      Pull -> "Pulling"
+      Switch _ -> "Switching"
+      _ -> "Running"
+    reportState report = if failed report then JobErr (operation report) else JobOk
 
-    runCommand :: ConductorStateT ()
-    runCommand = do
-      conductorState <- get
-      let filteredRepos = filterMap (repoMap conductorState) (filters conductorState)
-          targets = Map.keys filteredRepos
-          cmd = execute conductorState
-      case cmd of
-          ""       -> return ()
-          "update" -> return ()
-          c | "tag add " `isPrefixOf` c -> do
-                let tagName = drop (length ("tag add " :: String)) c
-                updatedRepoMap <- liftIO $ addTagFiltered tagName filteredRepos (repoMap conductorState)
-                put conductorState { repoMap = updatedRepoMap }
-            | "tag remove " `isPrefixOf` c -> do
-                let tagName = drop (length ("tag remove " :: String)) c
-                updatedRepoMap <- liftIO $ removeTagFiltered tagName filteredRepos (repoMap conductorState)
-                put conductorState { repoMap = updatedRepoMap }
-            | "tag clear" == c -> do
-                updatedRepoMap <- liftIO $ clearTagsFiltered filteredRepos (repoMap conductorState)
-                put conductorState { repoMap = updatedRepoMap }
-          "lazygit" -> liftIO $ mapM_ (runLazygitOne (execute conductorState)) targets
-          _         -> runWithProgress (actionLabel cmd) filteredRepos targets $ \dir -> do
-                          runRepoCommand cmd dir
-                          return identityUpdater
+refresh :: Charset -> [FilePath] -> ConductorStateT ()
+refresh charset targets = do
+  result <- runWithProgress "Refreshing" targets (either (JobErr . operation) (const JobOk)) (readRepoStatus charset)
+  state <- get
+  let (updated, reportsByPath) = foldr apply (repoMap state, Map.empty) result
+      apply (path, item) (repos, recent) = case either (Left . internalFailure charset "Status") id item of
+        Left problem -> (repos, Map.insert path (Just problem) recent)
+        Right update -> (Map.adjust update path repos, Map.insert path Nothing recent)
+  put state { repoMap = updated, outcomes = recordStatus reportsByPath (outcomes state) }
 
-    refreshIfNeeded :: ConductorStateT ()
-    refreshIfNeeded = do
-      conductorState <- get
-      let cmd = execute conductorState
-          isStatusRelevant = "git" `isInfixOf` cmd || cmd == "update"
-      when isStatusRelevant $ do
-        let filteredRepos = filterMap (repoMap conductorState) (filters conductorState)
-            targets = Map.keys filteredRepos
-        runWithProgress "Refreshing" filteredRepos targets readRepoStatus
+redraw :: Charset -> Bool -> Int -> ConductorStateT ()
+redraw charset fresh page = do
+  state <- get
+  size <- liftIO terminalSize
+  let (width, height) = maybe (100, 40) id size
+      allRepos = repoMap state
+      visible = filterMap allRepos (filters state)
+      marked = Map.mapWithKey (\key old ->
+        old { statusJob = if failedAt key (outcomes state) then JobErr "" else JobIdle }) visible
+      entries = reports (outcomes state)
+      names = Map.fromList (identities charset (scanRoot state) (map fst entries))
+      rowLines = rows allRepos marked
+      detailNotice = maybe [] noticeLines (notice state)
+      entryTitle path entry = Map.findWithDefault path path names ++ " | " ++ operation (result entry)
+        ++ (if earlier entry then " (earlier)" else "") ++ if failed (result entry) then " | err" else ""
+      brief (path, entry) = entryTitle path entry : map ("  " ++) (visibleSummary (result entry))
+      expanded (path, entry) = entryTitle path entry
+        : map ("  " ++) (visibleSummary (result entry) ++ detail (result entry))
+      (bad, good) = partition (failed . result . snd) entries
+      concise = concatMap brief bad ++ detailNotice ++ concatMap brief good
+      body = if optionDebug (options state) then concatMap expanded bad ++ detailNotice ++ concatMap expanded good
+                                           else concise
+      menu = lines mainOptions
+      mainRoom = max 1 (height - length menu - 8)
+      (table, shownBody, overflow)
+        | fits width mainRoom (rowLines ++ body) = (rowLines, body, False)
+        | otherwise =
+            let reportRoom = min (screenRows width body) (max 1 (mainRoom - 2))
+                tableRoom = mainRoom - reportRoom
+                (_, visibleRows) = partition (\(path, _) -> not (failedAt path (outcomes state))) (Map.toAscList marked)
+                prioritized = if null visibleRows then rowLines else
+                  [getPrint (getMaxLength allRepos) path row | (path, row) <-
+                    sortOn (\(path, _) -> not (failedAt path (outcomes state))) (Map.toAscList marked)]
+            in (fitLines width tableRoom prioritized, take reportRoom (concatMap (wrap width) concise), True)
+      more = overflow || any (not . null . detail . result . snd) entries
+      detailBody = concatMap (wrap width) (concatMap expanded bad ++ detailNotice ++ concatMap expanded good)
+      pageRoom = max 1 (height - length menu - 7)
+      lastPage = max 1 ((length detailBody + pageRoom - 1) `div` pageRoom)
+      pageNumber = min lastPage page
+      top
+        | pageNumber > 0 = [header, "", "Details " ++ show pageNumber ++ "/" ++ show lastPage, ""]
+            ++ take pageRoom (drop ((pageNumber - 1) * pageRoom) detailBody)
+            ++ ["", "(N)ext, (P)revious, (D)ashboard"]
+        | otherwise = [header, "", columns allRepos, ""] ++ table
+            ++ [""] ++ shownBody ++ ["(D)etails" | more]
+  liftIO $ do
+    putStr clearScreen
+    if mode state == "normal" then mapM_ putStrLn top
+      else mapM_ putStrLn ([header, "", columns allRepos, ""] ++ rowLines)
+    hFlush stdout
+  getFeedback more pageNumber (mode state)
+  where
+    visibleSummary report
+      | null (summary report) = ["Succeeded"]
+      | otherwise = summary report
+    fits width height text = screenRows width text <= height
+    screenRows width = sum . map (length . wrap width . stripColors)
+    fitLines _ remaining _ | remaining <= 0 = []
+    fitLines _ _ [] = []
+    fitLines width remaining (line : rest)
+      | used <= remaining = line : fitLines width (remaining - used) rest
+      | otherwise = []
+      where used = length (wrap width (stripColors line))
 
-    runLazygitOne :: String -> FilePath -> IO ()
-    runLazygitOne cmd dir = do
-      result <- try (runRepoCommand cmd dir) :: IO (Either SomeException ())
-      case result of
-        Right _ -> return ()
-        Left  _ -> return ()
-
-    actionLabel :: String -> String
-    actionLabel cmd
-      | cmd == "git fetch"                             = "Fetching"
-      | cmd == "git pull"                              = "Pulling"
-      | "git switch " `isPrefixOf` cmd                 = "Switching"
-      | otherwise                                      = "Running"
-
-    displayColumnNames :: ConductorStateT ()
-    displayColumnNames = do
-      conductorState <- get
-      liftIO $ do
-        putStr "\r \r"
-        hFlush stdout
-        putStrLn $ printf ("%s%-*s %-15s %-4s %-4s %-4s %-5s %-12s%s")
-          (cursive :: String)
-          (getMaxLength (repoMap conductorState)) ("Name" :: String)
-          ("Branch" :: String)
-          ("<-" :: String)
-          ("->" :: String)
-          ("M" :: String)
-          ("Job" :: String)
-          ("Tag" :: String)
-          (reset :: String)
-        putStrLn mempty
-
-    displayResults :: ConductorStateT ()
-    displayResults = do
-      conductorState <- get
-      let maxNameLength = getMaxLength (repoMap conductorState)
-          visibleRepos = filterMap (repoMap conductorState) (filters conductorState)
-      liftIO $ mapM_ putStrLn [getPrint maxNameLength key value | (key, value) <- Map.toList visibleRepos]
-
-    clearCommand :: ConductorStateT ()
-    clearCommand = do
-      conductorState <- get
-      put conductorState { execute = mempty }
-
-    getFeedback :: String -> ConductorStateT ()
-    getFeedback "fName" = do
+    getFeedback :: Bool -> Int -> String -> ConductorStateT ()
+    getFeedback _ _ "fName" = do
       conductorState <- get
       let currentFilters = filters conductorState
       liftIO $ putStrLn ("\nName: " ++ filterName currentFilters)
@@ -491,17 +431,17 @@ process = do
       case userAction of
         char | isEnter char -> do
           put conductorState { mode = "normal" }
-          process
+          process NoWork
         '\DEL' -> do
           put conductorState { filters = currentFilters { filterName = safeInit (filterName currentFilters) } }
-          process
+          process NoWork
         '\BS'  -> do
           put conductorState { filters = currentFilters { filterName = safeInit (filterName currentFilters) } }
-          process
+          process NoWork
         _ -> do
           put conductorState { filters = currentFilters { filterName = filterName currentFilters ++ [userAction] } }
-          process
-    getFeedback "fBranch" = do
+          process NoWork
+    getFeedback _ _ "fBranch" = do
       conductorState <- get
       let currentFilters = filters conductorState
       liftIO $ putStrLn ("\nBranch: " ++ filterBranch currentFilters)
@@ -509,17 +449,17 @@ process = do
       case userAction of
         char | isEnter char -> do
           put conductorState { mode = "normal" }
-          process
+          process NoWork
         '\DEL' -> do
           put conductorState { filters = currentFilters { filterBranch = safeInit (filterBranch currentFilters) } }
-          process
+          process NoWork
         '\BS'  -> do
           put conductorState { filters = currentFilters { filterBranch = safeInit (filterBranch currentFilters) } }
-          process
+          process NoWork
         _ -> do
           put conductorState { filters = currentFilters { filterBranch = filterBranch currentFilters ++ [userAction] } }
-          process
-    getFeedback "fTag" = do
+          process NoWork
+    getFeedback _ _ "fTag" = do
       conductorState <- get
       let currentFilters = filters conductorState
       liftIO $ putStrLn ("\nTag: " ++ filterTag currentFilters)
@@ -527,84 +467,89 @@ process = do
       case userAction of
         char | isEnter char -> do
           put conductorState { mode = "normal" }
-          process
+          process NoWork
         '\DEL' -> do
           put conductorState { filters = currentFilters { filterTag = safeInit (filterTag currentFilters) } }
-          process
+          process NoWork
         '\BS'  -> do
           put conductorState { filters = currentFilters { filterTag = safeInit (filterTag currentFilters) } }
-          process
+          process NoWork
         _ -> do
           put conductorState { filters = currentFilters { filterTag = filterTag currentFilters ++ [userAction] } }
-          process
-    getFeedback _ = do
+          process NoWork
+    getFeedback more pageNumber _ = do
       shown <- notice <$> get
-      liftIO $ mapM_ putStrLn (maybe [] (("" :) . noticeLines) shown)
       liftIO $ putStrLn mainOptions
-      userAction <- liftIO $ if maybe False noticeFreshKey shown
+      userAction <- liftIO $ if fresh || maybe False noticeFreshKey shown
         then getFreshKey >>= maybe (ioError (mkIOError eofErrorType "the main menu" Nothing Nothing)) return
         else getSingleChar
-      conductorState <- (\current -> current { notice = Nothing }) <$> get
-      put conductorState
-      let currentFilters = filters conductorState
+      if userAction == 'd' && (pageNumber > 0 || more)
+        then redraw charset False (if pageNumber > 0 then 0 else 1)
+        else case userAction of
+          'n' | pageNumber > 0 -> redraw charset False (pageNumber + 1)
+          'p' | pageNumber > 0 -> redraw charset False (max 1 (pageNumber - 1))
+          _ -> mainKey userAction
+
+    mainKey userAction = do
+      state <- (\current -> current { notice = Nothing }) <$> get
+      put state
+      let currentFilters = filters state
       case userAction of
         'f' -> do
           liftIO $ putStrLn filterOptions
-          userActionFilter <- liftIO getSingleChar
-          newFilters <- case userActionFilter of
-                          'a' -> return (RepoFilters False mempty mempty mempty)
-                          'd' -> return currentFilters { filterDirty = not (filterDirty currentFilters) }
-                          'n' -> do
-                            put conductorState { mode = "fName" }
-                            return currentFilters
-                          'b' -> do
-                            put conductorState { mode = "fBranch" }
-                            return currentFilters
-                          't' -> do
-                            put conductorState { mode = "fTag" }
-                            return currentFilters
-                          _   -> return currentFilters
-          updatedState <- get
-          put updatedState { filters = newFilters }
-          process
+          key <- liftIO getSingleChar
+          case key of
+            'a' -> put state { filters = RepoFilters False mempty mempty mempty }
+            'd' -> put state { filters = currentFilters { filterDirty = not (filterDirty currentFilters) } }
+            'n' -> put state { mode = "fName" }
+            'b' -> put state { mode = "fBranch" }
+            't' -> put state { mode = "fTag" }
+            _ -> return ()
+          process NoWork
         'a' -> do
           liftIO $ putStrLn actionOptions
-          userActionCommand <- liftIO getSingleChar
-          newCommand <- case userActionCommand of
-                      'f' -> return "git fetch"
-                      'p' -> return "git pull"
-                      's' -> do
-                        liftIO $ putStrLn "Branch: "
-                        branch <- liftIO getLine
-                        return ("git switch " ++ branch)
-                      'c' -> commitAndPush >> execute <$> get
-                      'l' -> return "lazygit"
-                      'm' -> do
-                        liftIO $ putStrLn "Command:"
-                        liftIO getLine
-                      _   -> return mempty
-          updatedState <- get
-          put updatedState { execute = newCommand }
-          process
-        'u' -> do
-          put conductorState { execute = "update" }
-          process
+          key <- liftIO getSingleChar
+          choice <- case actionSelection key of
+            Chosen chosen -> return chosen
+            EnterBranch -> do
+              liftIO $ putStrLn "Branch: "
+              Run . Switch <$> liftIO getLine
+            EnterManual -> do
+              liftIO $ putStrLn "Manual runs without terminal input. Use a shell or lazygit for interactive work."
+              liftIO $ putStrLn "Output can contain sensitive data. Command:"
+              manualChoice <$> liftIO getLine
+          process choice
+        'u' -> process Update
         't' -> do
           liftIO $ putStrLn "(A)dd, (R)emove, (C)lear"
-          userTagCommand <- liftIO getSingleChar
-          tagCommand <- case userTagCommand of
-                    'a' -> do
-                      liftIO $ putStrLn "Tag:"
-                      tagName <- liftIO getLine
-                      return ("tag add " ++ tagName)
-                    'r' -> do
-                      liftIO $ putStrLn "Tag:"
-                      tagName <- liftIO getLine
-                      return ("tag remove " ++ tagName)
-                    'c' -> return ("tag clear")
-                    _ -> return ""
-          put conductorState { execute = tagCommand }
-          process
-        'q' -> do
-          liftIO $ putStrLn goodbye
-        _   -> process
+          key <- liftIO getSingleChar
+          choice <- case key of
+            'a' -> tagInput AddTag
+            'r' -> tagInput RemoveTag
+            'c' -> return (EditTags ClearTags)
+            _ -> return NoWork
+          process choice
+        'q' -> liftIO $ putStrLn goodbye
+        _ -> process NoWork
+
+    tagInput edit = do
+      liftIO $ putStrLn "Tag:"
+      EditTags . edit <$> liftIO getLine
+
+-- | Conservative cell widths for viewport budgeting. ANSI colors in table rows
+-- are accounted for separately, while command output has already been escaped.
+wrap :: Int -> String -> [String]
+wrap width = split
+  where
+    split text = let (line, rest) = go 0 text
+                 in line : if null rest then [] else split rest
+    go _ [] = ([], [])
+    go used text@(char : rest)
+      | used > 0 && used + cells > width = ([], text)
+      | otherwise = let (before, after) = go (used + cells) rest in (char : before, after)
+      where cells = if char <= '\x7f' then 1 else 2
+
+stripColors :: String -> String
+stripColors ('\ESC' : '[' : rest) = stripColors (drop 1 (dropWhile (/= 'm') rest))
+stripColors (char : rest) = char : stripColors rest
+stripColors [] = []

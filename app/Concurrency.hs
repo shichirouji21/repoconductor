@@ -5,7 +5,7 @@ module Concurrency (jobLimit, runBounded) where
 import Control.Concurrent (getNumCapabilities)
 import Control.Concurrent.Async (mapConcurrently)
 import Control.Concurrent.QSem (QSem, newQSem, signalQSem, waitQSem)
-import Control.Exception (SomeException, bracket_, try)
+import Control.Exception (SomeAsyncException, SomeException, bracket_, fromException, tryJust)
 
 -- | CPU-relative job cap: max(4, capabilities * 2).
 jobLimit :: IO Int
@@ -29,7 +29,12 @@ runBounded limit jobs onStart onFinish = do
     runOne semaphore (key, action) =
       bracket_ (waitQSem semaphore) (signalQSem semaphore) $ do
         onStart key
-        outcome <- try action :: IO (Either SomeException a)
+        outcome <- tryJust synchronous action
         let result = either (Left . show) Right outcome
         onFinish key result
         return (key, result)
+
+    synchronous :: SomeException -> Maybe SomeException
+    synchronous problem = case fromException problem :: Maybe SomeAsyncException of
+      Just _  -> Nothing
+      Nothing -> Just problem

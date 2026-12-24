@@ -3,12 +3,12 @@
 
 -- | The direct child determines the exit status. Its pipes may belong to other processes by then.
 module Capture
-  ( Input(..), StdoutMode(..), CommandResult(..), Captured(..), Stream(..), StreamEnd(..)
-  , capture, retainedBytes, drainGrace
+  ( Input(..), InputStatus(..), StdoutMode(..), CommandResult(..), Captured(..), Stream(..), StreamEnd(..)
+  , capture, captureMasked, retainedBytes, drainGrace
   ) where
 
 import Control.Concurrent (threadDelay)
-import Control.Concurrent.Async (cancel, link, waitBoth, withAsync)
+import Control.Concurrent.Async (cancel, link, wait, waitBoth, withAsync)
 import Control.Exception (IOException, finally, mask, try)
 import Control.Monad (unless, void)
 import Data.ByteString (ByteString)
@@ -17,7 +17,8 @@ import qualified Data.ByteString.Char8 as C
 import Data.Char (toLower)
 import Data.IORef (IORef, modifyIORef', newIORef, readIORef, writeIORef)
 import System.Exit (ExitCode)
-import System.IO (Handle, IOMode(ReadMode), hClose, openBinaryFile)
+import Publish.Diagnostic (Redactor, redact, redactor)
+import System.IO (BufferMode(NoBuffering), Handle, IOMode(ReadMode), hClose, hSetBuffering, openBinaryFile)
 import System.Posix.Signals (sigKILL, signalProcess, signalProcessGroup)
 import System.Process
   ( CreateProcess(..), ProcessHandle, StdStream(..), createProcess, getPid
@@ -25,7 +26,10 @@ import System.Process
   )
 import System.Timeout (timeout)
 
-data Input = TerminalInput | IsolatedInput
+data Input = TerminalInput | IsolatedInput | Feed ByteString
+  deriving (Eq, Show)
+
+data InputStatus = NoFeed | Fed | FeedIncomplete | FeedFailed String
   deriving (Eq, Show)
 
 data StdoutMode = Diagnostics | MachineStdout
@@ -38,6 +42,7 @@ data Captured = Captured
   { capturedOut :: Stream
   , capturedErr :: Stream
   , completeStdout :: Maybe ByteString
+  , inputStatus :: InputStatus
   } deriving (Eq, Show)
 
 data Stream = Stream
@@ -66,7 +71,13 @@ retainedBytes = prefixBytes + suffixBytes + lineBytes * importantLines
 -- | Give isolated commands a separate session, EOF on fd 0 and no extra inherited
 -- descriptors. Terminal input for ordinary Git remains available for its existing prompts.
 capture :: Input -> StdoutMode -> CreateProcess -> IO CommandResult
-capture input mode spec = mask $ \restore -> do
+capture = captureWith Nothing
+
+captureMasked :: [ByteString] -> Input -> StdoutMode -> CreateProcess -> IO CommandResult
+captureMasked = captureWith . Just . redactor
+
+captureWith :: Maybe Redactor -> Input -> StdoutMode -> CreateProcess -> IO CommandResult
+captureWith projection input mode spec = mask $ \restore -> do
   let isolated = input == IsolatedInput
       run stdinSpec = do
         started <- tryIO $ createProcess spec
@@ -75,44 +86,67 @@ capture input mode spec = mask $ \restore -> do
           }
         case started of
           Left problem -> return (LaunchFailed (show problem))
-          Right (_, Just out, Just err, child) ->
-            restore (collect mode child out err) `finally`
-              (retire isolated child `finally` (close out `finally` close err))
+          Right (source, Just out, Just err, child) ->
+            restore (collect projection mode child out err (inputPipe source)) `finally`
+              (retire isolated child `finally` (mapM_ close source `finally` (close out `finally` close err)))
           Right (stdinPipe, out, err, child) -> do
             retire isolated child `finally` mapM_ (mapM_ close) [stdinPipe, out, err]
             return (LaunchFailed "Could not open the command's output pipes")
   case input of
     TerminalInput -> run Inherit
+    Feed _ -> run CreatePipe
     IsolatedInput -> do
       opened <- tryIO (openBinaryFile "/dev/null" ReadMode)
       case opened of
         Left problem -> return (LaunchFailed (show problem))
         Right file -> run (UseHandle file) `finally` close file
+  where
+    inputPipe source = case input of
+      Feed bytes -> Just (source, bytes)
+      _ -> Nothing
 
 -- | The reader is the only user of its handle while it runs, and records the
 -- bytes already read so the deadline can keep them. The owner joins both readers
 -- before closing handles. The only blocking reader operation is the pipe read.
-collect :: StdoutMode -> ProcessHandle -> Handle -> Handle -> IO CommandResult
-collect mode child out err = do
-  stdout <- newIORef emptyBuffer
-  stderr <- newIORef emptyBuffer
-  withAsync (drain (mode == MachineStdout) out stdout) $ \outReader ->
-    withAsync (drain False err stderr) $ \errReader -> do
-      link outReader
-      link errReader
-      code <- directExit
-      ended <- timeout drainGrace (waitBoth outReader errReader)
-      case ended of
-        Nothing -> cancel outReader >> cancel errReader
-        Just _ -> return ()
-      outBuffer <- readIORef stdout
-      errBuffer <- readIORef stderr
-      let whole
-            | mode == MachineStdout && end outBuffer == Complete = Just (B.concat (reverse (chunks outBuffer)))
-            | otherwise = Nothing
-      return (Exited code (Captured (stream outBuffer) (stream errBuffer) whole))
+collect
+  :: Maybe Redactor -> StdoutMode -> ProcessHandle -> Handle -> Handle -> Maybe (Maybe Handle, ByteString)
+  -> IO CommandResult
+collect projection mode child out err input = case input of
+  Nothing -> gather (return NoFeed) (return ()) (return ())
+  Just (Nothing, _) -> gather (return FeedIncomplete) (return ()) (return ())
+  Just (Just pipe, bytes) -> do
+    settlement <- newIORef FeedIncomplete
+    withAsync (feed pipe bytes settlement) $ \writer -> do
+      link writer
+      gather (readIORef settlement) (wait writer) (cancel writer)
   where
+    gather settled waitWriter cancelWriter = do
+      stdout <- newIORef emptyBuffer
+      stderr <- newIORef emptyBuffer
+      withAsync (drain projection (mode == MachineStdout) out stdout) $ \outReader ->
+        withAsync (drain projection False err stderr) $ \errReader -> do
+          link outReader
+          link errReader
+          code <- directExit
+          ended <- timeout drainGrace (waitBoth outReader errReader >> waitWriter)
+          case ended of
+            Nothing -> cancelWriter >> cancel outReader >> cancel errReader
+            Just _ -> return ()
+          outBuffer <- readIORef stdout
+          errBuffer <- readIORef stderr
+          applied <- settled
+          let whole
+                | mode == MachineStdout && end outBuffer == Complete = Just (B.concat (reverse (chunks outBuffer)))
+                | otherwise = Nothing
+          return (Exited code (Captured (stream outBuffer) (stream errBuffer) whole applied))
     directExit = getProcessExitCode child >>= maybe (threadDelay 5000 >> directExit) return
+
+-- | With no buffered bytes to flush, cancellation can close a pipe even when
+-- another process keeps the read end and never drains it.
+feed :: Handle -> ByteString -> IORef InputStatus -> IO ()
+feed handle bytes settlement = do
+  written <- tryIO ((hSetBuffering handle NoBuffering >> B.hPut handle bytes) `finally` hClose handle)
+  writeIORef settlement (either (FeedFailed . show) (const Fed) written)
 
 -- | There is no other waiter. Once getPid returns Nothing the direct child has
 -- been reaped. A group number remembered past that point carries no authority.
@@ -144,27 +178,33 @@ data Buffer = Buffer
 emptyBuffer :: Buffer
 emptyBuffer = Buffer B.empty B.empty False B.empty [] [] PipeStillOpen
 
-drain :: Bool -> Handle -> IORef Buffer -> IO ()
-drain keepAll handle buffer = do
-  result <- tryIO (loop `finally` close handle)
+drain :: Maybe Redactor -> Bool -> Handle -> IORef Buffer -> IO ()
+drain projection keepAll handle buffer = do
+  result <- tryIO (loop projection `finally` close handle)
   modifyIORef' buffer (\s -> s { end = either (ReadFailed . show) (const Complete) result })
   where
-    loop = do
+    loop projectionState = do
       bytes <- B.hGetSome handle 8192
-      unless (B.null bytes) $ do
-        current <- readIORef buffer
-        let !next = append keepAll bytes current
-        writeIORef buffer next
-        loop
+      let done = B.null bytes
+          (display, nextState, omitted) = case projectionState of
+            Nothing -> (bytes, Nothing, False)
+            Just state -> let (text, next, hidden) = redact done bytes state in (text, Just next, hidden)
+      current <- readIORef buffer
+      let updated = append display current
+          !next = updated
+            { clipped = clipped updated || omitted
+            , chunks = if keepAll && not done then bytes : chunks current else chunks current
+            }
+      writeIORef buffer next
+      unless done (loop nextState)
 
-append :: Bool -> ByteString -> Buffer -> Buffer
-append keepAll bytes buffer = buffer
+append :: ByteString -> Buffer -> Buffer
+append bytes buffer = buffer
   { front = front buffer <> first
   , back = B.copy (B.takeEnd suffixBytes lastBytes)
   , clipped = clipped buffer || B.length lastBytes > suffixBytes
   , partialLine = pending
   , interesting = found
-  , chunks = if keepAll then bytes : chunks buffer else []
   }
   where
     (first, rest) = B.splitAt (prefixBytes - B.length (front buffer)) bytes

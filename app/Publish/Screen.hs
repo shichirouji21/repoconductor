@@ -4,7 +4,7 @@
 module Publish.Screen
   ( Answer(..), answerFor
   , previewLines, questionLine
-  , reportLines
+  , reportLines, outcomeLines
   , identities
   ) where
 
@@ -173,6 +173,13 @@ outcomeLines charset plan outcome = case outcome of
     ++ map ("  " ++) (failureLines failure)
     ++ ["  " ++ maybe "how far the branch is ahead could not be read" aheadText distance]
     ++ ["  a later Commit & Push would offer this commit as an existing one" | HeldBack _ <- [failure], Just _ <- [new]]
+  IncompleteIndexInput preceding trouble staging ->
+    maybe ["commit not attempted; nothing was pushed"] (outcomeLines charset plan) preceding
+      ++ labelled "incomplete index input: " (said trouble)
+      ++ case staging of
+           Staged [] -> ["  none of the affected paths is staged"]
+           Staged paths -> ["  affected paths still staged: " ++ names paths]
+           PossiblyStaged paths -> ["  could not read the index; affected paths may be staged: " ++ names paths]
   Broken trouble                 -> labelled "RepoConductor failed here; check this repository yourself: " (said trouble)
   where
     addresses = maybe [] (\p -> planFetchAddress p : planPushAddresses p) plan

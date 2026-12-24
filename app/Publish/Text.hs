@@ -1,7 +1,8 @@
 {-# LANGUAGE OverloadedStrings #-}
 
 -- | Text for the screen, made from bytes that nobody vouches for.
-module Publish.Text (Charset(..), showName, showText, maskAddress, maskSecrets, maskAddressesIn, pathBytes) where
+module Publish.Text
+  (Charset(..), showName, showText, maskAddress, maskSecrets, maskAddressesIn, addressSecrets, pathBytes) where
 
 import Data.ByteString (ByteString)
 import qualified Data.ByteString as B
@@ -99,8 +100,12 @@ maskAddress address = case userPart address of
 maskSecrets :: [ByteString] -> ByteString -> ByteString
 maskSecrets addresses text = foldl hide text (sortOn (Down . B.length) secrets)
   where
-    secrets = filter (not . B.null) (concat [[secret, percentDecoded secret] | secret <- concatMap secretsOf addresses])
+    secrets = addressSecrets addresses
     hide current secret = B.intercalate "***" (splitOn secret current)
+
+addressSecrets :: [ByteString] -> [ByteString]
+addressSecrets addresses =
+  filter (not . B.null) (concat [[secret, percentDecoded secret] | secret <- concatMap secretsOf addresses])
 
 -- | Text in which everything that looks like an address is masked; for when the repository's own are not known.
 maskAddressesIn :: ByteString -> ByteString

@@ -11,7 +11,7 @@ module Publish.Model
   , Facts(..)
   , Reason(..), Decision(..), Plan(..)
   , Difference(..), CommitResult(..), Obstacle(..), NewCommit(..), BeforePush(..)
-  , PushFailure(..), Outcome(..)
+  , PushFailure(..), Outcome(..), StagedPaths(..)
   ) where
 
 import Data.ByteString (ByteString)
@@ -212,6 +212,9 @@ data PushFailure
   deriving (Eq, Show)
 
 -- | What happened to one repository.
+data StagedPaths = Staged [Path] | PossiblyStaged [Path]
+  deriving (Eq, Show)
+
 data Outcome
   = AsPreviewed Decision            -- ^ nothing to do, skipped or refused, as the preview said
   | ChangedSince [Difference]       -- ^ refused when its turn came
@@ -222,5 +225,7 @@ data Outcome
       -- staged, or may be
   | NotPushed (Maybe CommitId) PushFailure (Maybe Int)
       -- ^ the new commit, if any; why; how far the branch is ahead now, if that can be read
+  | IncompleteIndexInput (Maybe Outcome) Trouble StagedPaths
+      -- ^ any preceding commit result, feed failure and the observed or possible index effects
   | Broken Trouble                  -- ^ RepoConductor itself failed
   deriving (Eq, Show)
