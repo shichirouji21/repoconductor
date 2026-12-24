@@ -109,7 +109,7 @@ reports :: Results -> [(FilePath, Recent)]
 reports results = failures ++ successes
   where
     allResults =
-      filter (\(_, entry) -> not (earlier entry) || failed (result entry)) (Map.toAscList (actions results))
+      filter (\(_, entry) -> not (earlier entry) || failed (latestReport entry)) (Map.toAscList (actions results))
         ++ Map.toAscList (statuses results)
     (failures, successes) = partition (failed . latestReport . snd) allResults
 

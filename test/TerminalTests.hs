@@ -1323,6 +1323,39 @@ dashboardIntegrationTests = testGroup "settled dashboard"
           settled terminal ["alpha-one | lazygit | err", "Could not start"]
           send terminal "q"
           waitFor terminal "Thank you for using RepoConductor."
+  , testCase "all selected rows are inspectable in a finite dashboard and paging changes no scope" $
+      withSandbox $ \sandbox -> do
+        repos <- mapM (newRepo sandbox . ("scope-" ++) . show) [10 .. 29 :: Int]
+        let lastRepo = last repos
+        write (repoPath lastRepo) "a" "its change\n"
+        withSizedProduct sandbox [] $ \terminal -> do
+          menu terminal
+          settled terminal ["of 20 selected repositories", "(D)etails"]
+          visible <- linesOfDetails terminal
+          assertBool (show visible) (any (\row -> "scope-29" `B.isPrefixOf` row && "1" `elem` C.words row) visible)
+          send terminal "d" >> menu terminal
+          filterBy terminal "n" "!scope-10"
+          forgetCalls sandbox
+          manualByMenu terminal "echo action > selected"
+          refreshes sandbox >>= (@?= sort (map repoPath (tail repos)))
+          mapM (doesFileExist . (</> "selected") . repoPath) repos >>= (@?= False : replicate 19 True)
+  , testCase "a fresh cause on either stream outranks old failures and a long noise line" $
+      withSandbox $ \sandbox -> do
+        _ <- newRepo sandbox "alpha-old"
+        _ <- newRepo sandbox "zeta-fresh"
+        withSizedProduct sandbox [] $ \terminal -> do
+          menu terminal
+          filterBy terminal "n" "alpha-old"
+          manualByMenu terminal "echo older-error >&2; exit 7"
+          clearFilters terminal
+          filterBy terminal "n" "zeta-fresh"
+          forM_ [("stdout", " >&2", ""), ("stderr", "", " >&2")] $ \(stream, noise, cause) -> do
+            manualByMenu terminal ("head -c 100000 /dev/zero | tr '\\000' '.'" <> noise
+              <> "; printf 'fresh specific cause\\n'" <> cause <> "; exit 8")
+            settled terminal ["zeta-fresh | Manual | err", stream <> " | fresh specific cause", "(D)etails"]
+            checkRow terminal "zeta-fresh" "err"
+            frame <- screen terminal
+            assertBool (C.unpack frame) (screenLineCount 68 frame <= 23)
   , testCase "small dashboard prioritizes failure and can page to retained Manual output" $
       withSandbox $ \sandbox -> do
         _ <- newRepo sandbox "alpha-good"
@@ -1334,10 +1367,10 @@ dashboardIntegrationTests = testGroup "settled dashboard"
             , "printf '\\377\\033[2J\\n' >&2; exit 36;; esac;"
             , "i=0; while [ $i -lt 50 ]; do echo successful-output-line-$i; i=$((i+1)); done"
             ]
-          settled terminal ["beta-bad | Manual | err", "failure at beta with sufficiently long", "(D)etails"]
+          settled terminal ["beta-bad | Manual | err", "failure at beta", "(D)etails"]
           checkRow terminal "beta-bad" "err"
           frame <- screen terminal
-          assertBool (C.unpack frame) (length (C.lines frame) <= 23)
+          assertBool (C.unpack frame) (screenLineCount 68 frame <= 23)
           readDetails terminal ["successful-output-line-49", "\\xff\\x1b[2J"]
           send terminal "d" >> menu terminal
           send terminal "u" >> menu terminal
@@ -1362,6 +1395,9 @@ settled :: Terminal -> [ByteString] -> Assertion
 settled terminal expected = do
   frame <- screen terminal
   assertBool (C.unpack frame) ("(Q)uit" `B.isInfixOf` frame && all (`B.isInfixOf` frame) expected)
+
+screenLineCount :: Int -> ByteString -> Int
+screenLineCount width = sum . map (\line -> 1 + max 0 (B.length line - 1) `div` width) . C.lines
 
 checkRow :: Terminal -> ByteString -> ByteString -> Assertion
 checkRow terminal name expected = do

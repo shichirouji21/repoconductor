@@ -376,24 +376,29 @@ redraw charset fresh page = do
       brief (path, entry) = entryTitle path entry : map ("  " ++) (visibleSummary (latestReport entry))
       expanded pair@(_, entry) = brief pair
         ++ map ("  " ++) (filter (`notElem` summary (latestReport entry)) (detail (latestReport entry)))
-      (bad, good) = partition (failed . latestReport . snd) entries
+      (bad, good) = partition (failed . latestReport . snd) (sortOn (earlier . snd) entries)
       concise = concatMap brief bad ++ detailNotice ++ concatMap brief good
       body = if optionDebug (options state) then concatMap expanded bad ++ detailNotice ++ concatMap expanded good
                                            else concise
       menu = lines mainOptions
-      mainRoom = max 1 (height - length menu - 8)
+      mainRoom = max 1 (height - screenRows width menu - 8)
       (table, shownBody, overflow)
         | fits width mainRoom (rowLines ++ body) = (rowLines, body, False)
         | otherwise =
-            let reportRoom = min (screenRows width body) (max 1 (mainRoom - 2))
-                tableRoom = mainRoom - reportRoom
+            let compact (path, entry) = entryTitle path entry
+                  : map ("  " ++) (sortOn (summaryRank width) (visibleSummary (latestReport entry)))
+                firstReports = case detailNotice of
+                  "Commit & Push:" : _ -> "Commit & Push:" : concatMap compact bad ++ concatMap compact good
+                  _ -> concatMap compact bad ++ detailNotice ++ concatMap compact good
+                conciseRows = map (clipLine width) firstReports
+                tableReserve = if null rowLines then 0 else min (length rowLines) (max 1 (mainRoom `div` 3))
+                reportRoom = min (length conciseRows) (mainRoom - tableReserve)
                 prioritized =
                   [getPrint (getMaxLength allRepos) path row | (path, row) <-
                     sortOn (\(path, _) -> not (failedAt path (outcomes state))) (Map.toAscList marked)]
-                firstReports = case detailNotice of
-                  "Commit & Push:" : _ -> "Commit & Push:" : concatMap brief bad ++ concatMap brief good
-                  _ -> concise
-            in (fitLines width tableRoom prioritized, take reportRoom (concatMap (wrap width) firstReports), True)
+            in (fitLines width (mainRoom - reportRoom) prioritized, take reportRoom conciseRows, True)
+      scope = ["Showing " ++ show (length table) ++ " of " ++ show (length rowLines)
+        ++ " selected repositories" | length table < length rowLines]
       more = overflow || any (not . null . detail . latestReport . snd) entries
       detailBody = concatMap (wrap width) (detailNotice ++ concatMap expanded bad ++ concatMap expanded good
         ++ (if overflow then "Repositories" : map stripColors rowLines else []))
@@ -405,7 +410,7 @@ redraw charset fresh page = do
             ++ take pageRoom (drop ((pageNumber - 1) * pageRoom) detailBody)
             ++ ["", "(N)ext, (P)revious, (D)ashboard"]
         | otherwise = [header, "", columns allRepos, ""] ++ table
-            ++ [""] ++ shownBody ++ ["(D)etails" | more]
+            ++ scope ++ [""] ++ shownBody ++ ["(D)etails" | more]
   liftIO $ do
     putStr clearScreen
     if mode state == "normal" then mapM_ putStrLn top
@@ -539,6 +544,22 @@ redraw charset fresh page = do
     tagInput edit = do
       liftIO $ putStrLn "Tag:"
       EditTags . edit <$> liftIO getLine
+
+-- | Fit brief causes to one row so a long line cannot bury the other stream.
+-- Detail pages keep every retained byte's rendered form.
+clipLine :: Int -> String -> String
+clipLine width line = case wrap width line of
+  [_] -> line
+  first : _ | width < 9 -> first
+  _ -> takeCells (width `div` 2 - 2) line ++ "..." ++ reverse (takeCells (width `div` 2 - 1) (reverse line))
+  where
+    takeCells budget text = case wrap budget text of
+      first : _ -> first
+      [] -> ""
+
+summaryRank :: Int -> String -> (Bool, Bool)
+summaryRank width line =
+  (length (wrap width line) > 1, "Exited with status " `isPrefixOf` line)
 
 -- | Conservative cell widths for viewport budgeting. ANSI colors in table rows
 -- are accounted for separately, while command output has already been escaped.
