@@ -409,6 +409,22 @@ reportTests = testGroup "report"
         @?= [ "Commit & Push:", "  r", "      existing commits NOT pushed", "        the push was not completed"
             , "        to https://***@host/r", "        \\x1b[2J*** ssh://u:***@h/x"
             , "        how far the branch is ahead could not be read" ]
+  , testCase "compact publish evidence belongs to the actual stage and observed result" $ do
+      let prior = NotCommitted "earlier refusal\nreview the title" []
+          render = compactOutcome Utf8 (Just plan)
+      render (IncompleteIndexInput (Just prior) "cleanup failed" (Staged ["new", "other"]))
+        @?= ("Incomplete cleanup feed | 2 still staged", ["cleanup failed"])
+      render (IncompleteIndexInput Nothing "writer stopped" (Staged []))
+        @?= ("Incomplete add feed | none staged", ["writer stopped"])
+      render (IncompleteIndexInput (Just prior) "cleanup failed" (PossiblyStaged ["new"]))
+        @?= ("Incomplete cleanup feed | 1 may be staged", ["cleanup failed"])
+      render (CommitUnclear True Nothing "Git succeeded\nHEAD unavailable" [])
+        @?= ("Commit unclear, no push", ["HEAD could not be read"])
+      render (NotPushed (Just "c2") (HeldBack [OtherBranchCheckedOut (Just "refs/heads/side")]) Nothing)
+        @?= ("Committed but NOT pushed | held back", ["now checked out: side"])
+      compactOutcome Utf8 (Just plan { planPushAddresses = ["https://me:secret@host/r"] })
+        (NotPushed (Just "c2") (PushFailed "rejected https://me:secret@host/r\n\ESC[2J") Nothing)
+        @?= ("Committed but NOT pushed", ["rejected https://***@host/r", "\\x1b[2J"])
   ]
   where
     outcomes =

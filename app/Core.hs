@@ -11,12 +11,11 @@ import Control.Monad.State (StateT, get, liftIO, put)
 import Data.ByteString (ByteString)
 import qualified Data.ByteString as B
 import qualified Data.ByteString.Char8 as C
-import Data.Char (isHexDigit, isSpace)
-import Data.Function (on)
+import Data.Char (isHexDigit)
 import Data.IORef (modifyIORef', newIORef, readIORef)
-import Data.List (find, isPrefixOf, nubBy, partition, sortOn)
-import Data.Maybe (listToMaybe)
+import Data.List (find, isPrefixOf, mapAccumL, nubBy, partition, sortOn)
 import qualified Data.Map.Strict as Map
+import qualified Data.Set as Set
 import System.Directory (doesDirectoryExist, doesPathExist, getCurrentDirectory, listDirectory, makeAbsolute, pathIsSymbolicLink)
 import System.Exit (ExitCode(..))
 import System.FilePath ((</>))
@@ -32,9 +31,9 @@ import OS (getFreshKey, getSingleChar, terminalSize, withTerminalModes)
 import Publish.Confirm (Confirmed(..), confirm, terminalCharset)
 import Publish.Decide (usableMessage)
 import Publish.Git (Git, asBytes, openGit)
-import Publish.Model (Decision(..), Outcome(..), PushFailure(..))
+import Publish.Model (Decision(..), Outcome(..), Plan, PushFailure(..))
 import Publish.Run (publishReporting)
-import Publish.Screen (identities, outcomeLines, reportLines)
+import Publish.Screen (compactOutcome, identities, outcomeLines, reportLines)
 import Publish.Text (Charset, pathBytes, pathString, showName, showText)
 import Purity (filterMap, getRepoName, getPrint, getMaxLength, safeInit)
 import Static
@@ -323,7 +322,7 @@ carryOut charset how message names (Confirmed inclusion decisions) = do
                                             warnings = concatMap diagnosticWarnings diagnostics
                                             retained = concatMap diagnosticDetails diagnostics
                                         in Report "Commit & Push" (not success) (take 3 body ++ warnings) (body ++ retained)
-                                             (publicationCauses outcome body diagnostics) [] warnings)
+                                             (publicationCauses charset plan outcome diagnostics) [] warnings)
                            (publicationResult outcome))
         | (directory, _, plan, outcome, diagnostics) <- entries ]
   put state { outcomes = recordActions recorded (outcomes state), notice = Just (Notice report True) }
@@ -332,29 +331,25 @@ carryOut charset how message names (Confirmed inclusion decisions) = do
     stateOf outcome = if publicationResult outcome == Just True then JobOk else JobErr "publish"
     diagnosticWarnings report = map ((operation report ++ " | ") ++) (captureWarnings report)
     diagnosticDetails report =
-      [operation report ++ " | " ++ line | line <- summary report ++ detail report]
+      [operation report ++ " | " ++ line | line <- if null (detail report) then summary report else detail report]
 
--- | Keep the outcome distinction even when a publish result has one visible row.
-publicationCauses :: Outcome -> [String] -> [Report] -> [Cause]
-publicationCauses outcome body diagnostics = case outcome of
-  NotPushed new failure _ ->
-    let heading = maybe "Existing commits NOT pushed" (const "Committed but NOT pushed") new
-    in case failure of
-         PushFailed _ -> withDiagnostics heading "Push" 2
-         HeldBack _ -> withReason heading (reasonAfter 2) []
-  ChangedSince _ -> withReason "Refused after the preview" (reasonAfter 1) []
-  IncompleteIndexInput prior _ _ ->
-    withReason (maybe "Incomplete input, no commit attempted" (const "Incomplete index cleanup") prior) (reasonAfter 1) []
-  CommitUnclear _ _ _ _ -> withReason "Commit unclear, no push" (reasonAfter 1) []
-  NotCommitted _ _ -> withDiagnostics "Commit not created" "Commit" 0
-  _ -> map operationCause (take 1 body)
+-- | Attach only evidence from the mutation named by the outcome. The compact
+-- state itself is authoritative even when the report has one available row.
+publicationCauses :: Charset -> Maybe Plan -> Outcome -> [Report] -> [Cause]
+publicationCauses charset plan outcome diagnostics = operationCause heading : evidence
   where
-    reasonAfter n = listToMaybe (map (dropWhile isSpace) (drop n body))
-    withDiagnostics heading label fallback =
-      case concatMap explanations (filter ((== label) . operation) diagnostics) of
-        cause : other -> withReason heading (Just (causeText cause)) other
-        [] -> withReason heading (reasonAfter fallback) []
-    withReason heading why other = operationCause (heading ++ maybe "" (" | " ++) why) : other
+    (outcomeHeading, reasons) = compactOutcome charset plan outcome
+    indexAddFailed = case outcome of
+      NotCommitted _ _ -> any ((== "Index add") . operation) diagnostics
+        && all ((/= "Commit") . operation) diagnostics
+      _ -> False
+    heading = if indexAddFailed then "Index add failed, no commit" else outcomeHeading
+    stage = case outcome of
+      NotCommitted _ _ -> Just (if indexAddFailed then "Index add" else "Commit")
+      NotPushed _ (PushFailed _) _ -> Just "Push"
+      _ -> Nothing
+    commandCauses = concatMap explanations (filter (\report -> Just (operation report) == stage) diagnostics)
+    evidence = if null commandCauses then map operationCause reasons else commandCauses
 
 -- ---------------------------------------------------------------------------
 -- Main loop
@@ -452,7 +447,7 @@ redraw charset fresh page = do
         | otherwise =
             let compact (path, entry) =
                   let heading = compactTitle path entry
-                      distinct = nubBy ((==) `on` causeText) (explanations (latestReport entry))
+                      distinct = distinctCauses (explanations (latestReport entry))
                       (row, remaining) = compactCauses width heading distinct
                   in (row, map (associated path entry . labelCause) remaining)
                 associated path entry fact =
@@ -476,16 +471,17 @@ redraw charset fresh page = do
                                       in map (associated path entry) (captureWarnings report ++ outcomeFacts report)
                 extra (path, entry) =
                   let report = latestReport entry
-                      shown = map labelCause (explanations report) ++ captureWarnings report ++ outcomeFacts report
-                  in map (associated path entry) (filter (`notElem` shown) (detail report))
+                      shown = Set.fromList (map labelCause (explanations report) ++ captureWarnings report ++ outcomeFacts report)
+                  in map (associated path entry) (filter (`Set.notMember` shown) (detail report))
                 previews = if optionDebug (options state) then concatMap extra (current ++ good) else []
                 reportRows = currentFacts ++ reportNotice ++ map (fst . compact) older
                   ++ concatMap facts current ++ previews ++ map (clipLine width) (concatMap brief good)
-                reportRoom = min (screenRows width reportRows) reportCapacity
+                displayed = fitLines width reportCapacity reportRows
+                reportRoom = screenRows width displayed
                 prioritized =
                   [getPrint charset nameWidth (captions Map.! path) row | (path, row) <-
                     sortOn (\(path, _) -> not (failedAt path (outcomes state))) (Map.toAscList marked)]
-            in (fitLines width (mainRoom - reportRoom) prioritized, fitLines width reportRoom reportRows, True)
+            in (fitLines width (mainRoom - reportRoom) prioritized, displayed, True)
       scope = ["Showing " ++ show (length table) ++ " of " ++ show (length rowLines)
         ++ " selected repositories" | length table < length rowLines]
       referredRows = filter needsTableReference (Map.keys visible)
@@ -515,7 +511,12 @@ redraw charset fresh page = do
       [] -> ["Succeeded"]
       line : rest | "Exited with status " `isPrefixOf` line && not (null rest) -> rest ++ [line]
       lines' -> lines'
-    fits width height text = screenRows width text <= height
+    fits width = withinRoom
+      where
+        withinRoom room _ | room < 0 = False
+        withinRoom _ [] = True
+        withinRoom room (line : more) =
+          withinRoom (room - screenRows width [line]) more
     screenRows width = sum . map (length . wrap width . stripColors)
     fitLines _ remaining _ | remaining <= 0 = []
     fitLines _ _ [] = []
@@ -654,58 +655,98 @@ takeCells budget text = case wrap budget text of
   first : _ -> first
   [] -> ""
 
--- | Give two different streams room in the same failure unit before
--- clipping either. A short contribution leaves its unused cells to the other.
+distinctCauses :: [Cause] -> [Cause]
+distinctCauses = go Set.empty
+  where
+    go _ [] = []
+    go seen (cause : more)
+      | Set.member text seen = go seen more
+      | otherwise = cause : go (Set.insert text seen) more
+      where text = causeText cause
+
+-- | Admit distinct evidence using the actual row budget and its source
+-- labels. Complete short contributions first, then share the remaining space
+-- among the longer ones. Details keeps the original unshortened lines.
 compactCauses :: Int -> String -> [Cause] -> (String, [Cause])
 compactCauses _ heading [] = (heading, [])
 compactCauses width heading (first : rest) =
-  case find otherStream rest of
-    Just second | room second >= 2 ->
-      let shared = room second
-          preferred = if importance first <= Salient && importance second > Salient
-            then shared * 2 `div` 3 else shared `div` 2
-          firstNeed = lineWidth (causeText first)
-          secondNeed = lineWidth (causeText second)
-          fragment = length ("..." :: String) + 1
-          firstWidth
-            | firstNeed + min fragment secondNeed <= shared = firstNeed
-            | secondNeed + min fragment firstNeed <= shared = shared - secondNeed
-            | otherwise = max 1 (min (shared - 1) preferred)
-          secondWidth = shared - firstWidth
-          row = heading ++ separator ++ clipPrimary firstWidth first
-            ++ separator ++ origin second ++ clipSecondary secondWidth second
-      in fitCauses width row (filter (/= second) rest)
-    _ ->
-      let firstWidth = width - lineWidth heading - length separator
-      in fitCauses width (heading ++ separator ++ clipPrimary firstWidth first) rest
+  let ordered
+        | causeSource first == OperationCause = first : rest
+        | otherwise = case find differentStream rest of
+            Just other -> first : other : filter (/= other) rest
+            Nothing -> first : rest
+      capacity = max 1 (width - lineWidth heading)
+      (selected, omitted) = admit capacity [] ordered
+      sources = nubBy (==) (map (causeSource . fst) selected)
+      grouped = concatMap (\source -> filter ((== source) . causeSource . fst) selected) sources
+      placed = snd (mapAccumL decorate Nothing grouped)
+      available = capacity - sum [lineWidth prefix | (prefix, _, _) <- placed]
+      spare = max 0 (available - sum [cells | (_, _, cells) <- placed])
+      (unused, partlyFilled) = mapAccumL completeIfPossible spare placed
+      pending = length [() | (_, cause, cells) <- partlyFilled, cells < lineWidth (causeText cause)]
+      (_, filled) = mapAccumL share (unused, pending) partlyFilled
+  in (heading ++ concat (zipWith render ((length filled == 1) : repeat False) filled), omitted)
   where
-    separator = " | "
-    origin cause = labelCause (cause { causeText = "" })
-    room second = width - lineWidth heading - 2 * length separator - lineWidth (origin second)
-    otherStream cause = causeSource first /= OperationCause && causeSource cause /= OperationCause
+    differentStream cause = causeSource first /= OperationCause && causeSource cause /= OperationCause
       && causeSource first /= causeSource cause
-    clipPrimary cells cause
-      | importance cause == FinalLine =
-          clipWithPrefix (max 1 cells) ((cells - 3) `div` 2) (causeText cause)
-      | otherwise = clipLine (max 1 cells) (causeText cause)
-    clipSecondary cells cause
-      | importance cause == FinalLine = clipEnd cells (causeText cause)
-      | otherwise = clipLine (max 1 cells) (causeText cause)
-
-fitCauses :: Int -> String -> [Cause] -> (String, [Cause])
-fitCauses _ row [] = (row, [])
-fitCauses width row remaining@(cause : rest)
-  | lineWidth extended <= width = fitCauses width extended rest
-  | otherwise = (row, remaining)
-  where extended = row ++ " | " ++ labelCause cause
-
-clipEnd :: Int -> String -> String
-clipEnd width text
-  | lineWidth text <= width = text
-  | width < 9 = reverse (clipLine (max 1 width) (reverse text))
-  | otherwise =
-      let prefix = width `div` 4 - 1
-      in takeCells prefix text ++ "..." ++ reverse (takeCells (width - prefix - 3) (reverse text))
+    admit _ _ [] = ([], [])
+    admit available seen remaining@(cause : next)
+      | needed <= available =
+          let (more, omitted) = admit (available - needed) (source : seen) next
+          in ((cause, minimumCells) : more, omitted)
+      | null seen = ([(cause, max 1 (available - 3))], next)
+      | otherwise = ([], remaining)
+      where
+        source = causeSource cause
+        prefixWidth = 3 + if not (null seen) && source `notElem` seen then lineWidth (streamLabel source) else 0
+        whole = lineWidth (causeText cause)
+        fragment = length ("..." :: String) + 1
+        nextCells = case next of
+          [] -> 0
+          upcoming : _ ->
+            let nextSource = causeSource upcoming
+                sourceCells = if nextSource `elem` (source : seen) then 0 else lineWidth (streamLabel nextSource)
+            in 3 + sourceCells + min fragment (lineWidth (causeText upcoming))
+        -- Keep a complete leading explanation ahead of same-stream
+        -- context, and protect the recognizable start of a salient line.
+        minimumCells
+          | null seen && source == OperationCause = whole
+          | null seen && all ((== source) . causeSource) next && prefixWidth + whole <= available = whole
+          | null seen && importance cause == Salient =
+              min whole (max fragment ((available - prefixWidth) * 2 `div` 3))
+          | prefixWidth + whole + nextCells <= available = whole
+          | otherwise = min whole fragment
+        needed = prefixWidth + minimumCells
+    -- Group a stream's cues in the compact row so its label uses cells only
+    -- once. This changes neither the recorded labels nor the order in Details.
+    decorate previous (cause, cells) =
+      let source = causeSource cause
+          prefix = " | " ++ case previous of
+            Just prior | prior /= source -> streamLabel source
+            _ -> ""
+      in (Just source, (prefix, cause, cells))
+    streamLabel StdoutCause = "stdout "
+    streamLabel StderrCause = "stderr "
+    streamLabel OperationCause = ""
+    completeIfPossible spare placed@(prefix, cause, cells)
+      | more <= spare = (spare - more, (prefix, cause, cells + more))
+      | otherwise = (spare, placed)
+      where more = max 0 (lineWidth (causeText cause) - cells)
+    share state@(spare, pending) placed@(prefix, cause, cells)
+      | pending > 0 && wanted > 0 =
+          let give = min wanted (spare `div` pending)
+          in ((spare - give, pending - 1), (prefix, cause, cells + give))
+      | otherwise = (state, placed)
+      where wanted = lineWidth (causeText cause) - cells
+    render initial (prefix, cause, cells) = prefix ++ clipped
+      where
+        text = causeText cause
+        clipped
+          | importance cause <= Salient = clipLine cells text
+          | initial = clipWithPrefix cells ((cells - 3) `div` 2) text
+          | lineWidth text <= cells = text
+          | cells > 3 = "..." ++ reverse (takeCells (cells - 3) (reverse text))
+          | otherwise = reverse (takeCells cells (reverse text))
 
 lineWidth :: String -> Int
 lineWidth = sum . map cellWidth

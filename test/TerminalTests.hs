@@ -1498,6 +1498,34 @@ dashboardIntegrationTests = testGroup "settled dashboard"
                   assertBool (C.unpack frame) (any hasEvidence (C.lines frame))
                   assertBool (C.unpack frame) (screenLineCount 80 frame <= 13)
               removeFile failure
+  , testCase "compact budgets same-stream and mixed boundary evidence next to a failed status" $
+      withSandbox $ \sandbox -> do
+        _ <- newRepo sandbox "alpha"
+        let marker = sandboxRoot sandbox </> "status-failure"
+            missing = "absent-settings-file-" <> B.replicate 72 120
+            commands =
+              [ "cat " <> missing <> "; echo Exiting >&2; exit 31"
+              , "echo Exiting >&2; cat " <> missing <> "; exit 31"
+              , "cat " <> missing <> " 2>&1; echo Exiting; exit 31"
+              , "echo Exiting; cat " <> missing <> " 2>&1; exit 31"
+              , "echo loading; cat " <> missing <> "; echo Exiting >&2; exit 31"
+              , "echo loading >&2; cat " <> missing <> " 2>&1; echo Exiting; exit 31" ]
+        installGitWrapper sandbox
+          [ "if [ \"$3\" = status ] && [ -f \"$root/status-failure\" ]; then"
+          , "printf '%s\\0' \"$PWD\" \"$@\" > \"$root/calls/$$\""
+          , "echo 'fatal: status competition' >&2; exit 64; fi" ]
+        forM_ [False, True] $ \debug ->
+          withProductWindow 13 80 sandbox ["--debug" | debug] $ \terminal -> do
+            menu terminal
+            writeFile marker ""
+            forM_ commands $ \command -> do
+              manualByMenu terminal command
+              settled terminal ["alpha | Manual | err", "No such file or directory", "alpha | Status | err", "status competition"]
+              frame <- screen terminal
+              assertBool (C.unpack frame) $
+                any (\row -> all (`B.isInfixOf` row) ["alpha | Manual | err", "No such file or directory"]) (C.lines frame)
+                && screenLineCount 80 frame <= 13
+            removeFile marker
   , testCase "compact references distinguish similar paths and survive filtering" $
       withSandbox $ \sandbox -> do
         let directories = [replicate 54 'a' ++ [unique] ++ replicate 20 'b' ++ "/project" | unique <- "AB"]
@@ -1941,6 +1969,61 @@ publishTransportTests = testGroup "publication transport"
           refreshes sandbox >>= (@?= sort (map repoPath repositories))
           send terminal "x" >> menu terminal
           settled terminal ["failing | Commit & Push | err", "rejected | Commit & Push | err", "green | Status | err"]
+  , testCase "compact publish reports the incomplete feed stage and its real index effects" $
+      forM_ [(False, False), (True, False), (True, True)] $ \(cleanup, unreadable) ->
+        withSandbox $ \sandbox -> do
+          repo <- newRepo sandbox "alpha"
+          let path = repoPath repo
+              files = sort ["many/" ++ show n ++ replicate 225 'a' | n <- [1 .. 1100 :: Int]]
+              option = if cleanup then "--force-remove" else "--add"
+              statusMarker = sandboxRoot sandbox </> "forced-status-failure"
+          write path "a" "change\n"
+          forM_ ("alpha" : files) $ \name -> write path name ""
+          writeHook (path </> ".git") "pre-commit"
+            ["echo precommit-refusal >&2; echo review-the-title >&2; exit 1"]
+          installGitWrapper sandbox $
+            [ "if [ \"$1 $2 $3 $4\" = 'update-index " ++ option ++ " -z --stdin' ]; then"
+            , "  printf '%s\\0' \"$PWD\" \"$@\" > \"$root/calls/$$\""
+            , "  dd bs=1 count=6 2>/dev/null | \"$root/bin/real-git\" update-index " ++ option ++ " -z --stdin || exit \"$?\""
+            , "  : > \"$root/prefix-applied\"; echo index-feed-witness >&2; exit 0; fi"
+            , "if [ \"$3\" = status ] && [ -f \"$root/forced-status-failure\" ]; then"
+            , "  printf '%s\\0' \"$PWD\" \"$@\" > \"$root/calls/$$\"; echo 'fatal: status competition' >&2; exit 64; fi"
+            ] ++
+            [ "if [ \"$1 $2 $3\" = 'ls-files -z --cached' ] && [ -f \"$root/prefix-applied\" ]; then"
+              ++ " printf '%s\\0' \"$PWD\" \"$@\" > \"$root/calls/$$\"; echo index-readback-witness >&2; exit 67; fi" | unreadable ]
+          headBefore <- fixtureGit sandbox path ["rev-parse", "HEAD"]
+          remoteBefore <- fixtureGit sandbox (repoRemote repo) ["show-ref"]
+          withProductWindow 13 80 sandbox [] $ \terminal -> do
+            menu terminal
+            _ <- ask terminal "title preserved"
+            _ <- send terminal "u" >> question terminal
+            writeFile statusMarker ""
+            send terminal "y" >> menu terminal
+            let phase = if cleanup then "Incomplete cleanup feed" else "Incomplete add feed"
+                state | unreadable = "1101 may be staged"
+                      | cleanup   = "1100 still staged"
+                      | otherwise = "1 still staged"
+            settled terminal ["alpha | Commit & Push | err | " <> phase <> " | " <> state,
+              "alpha | Status | err", "status competition", "(D)etails"]
+            frame <- screen terminal
+            assertBool (C.unpack frame) (not ("review-the-title" `B.isInfixOf` frame))
+            doesFileExist (sandboxRoot sandbox </> "prefix-applied") >>= (@?= True)
+            staged <- fixtureGit sandbox path ["diff", "--cached", "--name-only", "-z"]
+            filter (not . B.null) (B.split 0 staged) @?= map C.pack (if cleanup then files else ["alpha"])
+            fixtureGit sandbox path ["rev-parse", "HEAD"] >>= (@?= headBefore)
+            fixtureGit sandbox (repoRemote repo) ["show-ref"] >>= (@?= remoteBefore)
+            calls <- recordedCalls sandbox
+            sort (publishWrites calls) @?= sort (["update-index", "--add", "-z", "--stdin"] :
+              (if cleanup then [["commit", "-a", "-m", "title preserved"], ["update-index", "--force-remove", "-z", "--stdin"]] else []))
+            send terminal "d" >> waitFor terminal "Details 1/" >> waitKeyRead terminal
+            pages <- forM [2 .. 3 :: Int] $ \page -> do
+              current <- screen terminal
+              send terminal "n" >> waitFor terminal ("Details " <> C.pack (show page) <> "/") >> waitKeyRead terminal
+              return current
+            lastPage <- screen terminal
+            let evidence = B.intercalate "\n" (pages ++ [lastPage])
+            assertBool (C.unpack evidence) ("Commit & Push:" `B.isInfixOf` evidence && "index-feed-witness" `B.isInfixOf` evidence)
+            when cleanup $ assertBool (C.unpack evidence) (all (`B.isInfixOf` evidence) ["precommit-refusal", "review-the-title"])
   , testCase "partial index cleanup is reported and never retried" $
       withSandbox $ \sandbox -> do
         repo <- newRepo sandbox "cleanup-prefix"

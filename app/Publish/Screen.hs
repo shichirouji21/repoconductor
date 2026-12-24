@@ -4,7 +4,7 @@
 module Publish.Screen
   ( Answer(..), answerFor
   , previewLines, questionLine
-  , reportLines, outcomeLines
+  , reportLines, outcomeLines, compactOutcome
   , identities
   ) where
 
@@ -155,7 +155,7 @@ outcomeLines charset plan outcome = case outcome of
   AsPreviewed (Skipped reason)   -> labelled "skipped: " (reasonText reason)
   AsPreviewed (Publish _)        -> ["not carried out"]
   ChangedSince differences       ->
-    "refused: changed since the preview, nothing was done" : map ("  " ++) (concatMap differenceLines differences)
+    "refused: changed since the preview, nothing was done" : map ("  " ++) (concatMap (differenceLines charset addresses) differences)
   Published (Just commit) count  ->
     ["committed " ++ short commit ++ " and pushed to " ++ upstream ++ (if count > 0 then ", with " ++ existing count else "")]
   Published Nothing count        -> ["pushed " ++ existing count ++ " to " ++ upstream]
@@ -182,11 +182,11 @@ outcomeLines charset plan outcome = case outcome of
            PossiblyStaged paths -> ["  could not read the index; affected paths may be staged: " ++ names paths]
   Broken trouble                 -> labelled "RepoConductor failed here; check this repository yourself: " (said trouble)
   where
-    addresses = maybe [] (\p -> planFetchAddress p : planPushAddresses p) plan
+    addresses = planAddresses plan
     several = maybe False ((> 1) . length . planPushAddresses) plan
     upstream = maybe "its upstream" (shortRef charset . planUpstream) plan
     existing count = counted count "existing commit"
-    short = C.unpack . B.take 10
+    short = shortCommit
     said = gitLines charset addresses
     reasonText = reasonLines charset addresses
 
@@ -200,31 +200,71 @@ outcomeLines charset plan outcome = case outcome of
     failureLines failure = case failure of
       PushFailed trouble ->
         (if several then "at least one address was not updated" else "the push was not completed") : said trouble
-      HeldBack found     -> "it is not what was confirmed, so it was not pushed:" : concatMap obstacleLines found
+      HeldBack found     -> "it is not what was confirmed, so it was not pushed:" : concatMap (obstacleLines charset addresses) found
 
-    obstacleLines obstacle = case obstacle of
-      OtherBranchCheckedOut branch -> ["now checked out: " ++ maybe "no branch" (shortRef charset) branch]
-      BranchPointsElsewhere commit -> ["the branch now points at " ++ short commit]
-      OtherParents parents         -> ["the commit follows " ++ (if null parents then "nothing" else unwords (map short parents))
-                                        ++ ", not the confirmed HEAD"]
-      UnconfirmedPaths changes     -> "not confirmed:" : map (("  " ++) . changeLine charset) changes
-      OtherAddresses now           -> "the push would now go to:" : map (("  " ++) . showName charset . maskAddress) now
-      CannotCheck trouble          -> labelled "could not check: " (said trouble)
+-- | The compact display names the actual outcome and its own evidence.
+-- The preceding commit's prose is never used to explain an incomplete feed.
+compactOutcome :: Charset -> Maybe Plan -> Outcome -> (String, [String])
+compactOutcome charset plan outcome = case outcome of
+  AsPreviewed _ -> ("Not attempted", [])
+  ChangedSince differences -> ("Refused after the preview", concatMap (differenceLines charset addresses) differences)
+  Published new count ->
+    (maybe ("Pushed " ++ counted count "existing commit") (\commit -> "Committed " ++ shortCommit commit ++ " and pushed") new, [])
+  NotCommitted trouble left ->
+    ("Commit not created" ++ if null left then "" else " | " ++ counted (length left) "path" ++ " still staged",
+     gitLines charset addresses trouble)
+  CommitUnclear success headNow _ _ ->
+    ("Commit unclear, no push", [case headNow of
+      Nothing -> "HEAD could not be read"
+      Just now | success && Just now == fmap planHead plan -> "Git reported success, HEAD stayed unchanged"
+      Just _ | not success -> "HEAD moved after Git reported failure"
+      Just _ -> "The commit result and HEAD disagreed"])
+  NotPushed new failure _ ->
+    let heading = maybe "Existing commits NOT pushed" (const "Committed but NOT pushed") new
+    in case failure of
+         HeldBack obstacles -> (heading ++ " | held back", concatMap (obstacleLines charset addresses) obstacles)
+         PushFailed trouble -> (heading, gitLines charset addresses trouble)
+  IncompleteIndexInput preceding trouble staging ->
+    let phase = maybe "Incomplete add feed" (const "Incomplete cleanup feed") preceding
+        effect = case staging of
+          Staged [] -> "none staged"
+          Staged paths -> show (length paths) ++ " still staged"
+          PossiblyStaged paths -> show (length paths) ++ " may be staged"
+    in (phase ++ " | " ++ effect, gitLines charset addresses trouble)
+  Broken trouble -> ("RepoConductor failed here", gitLines charset addresses trouble)
+  where addresses = planAddresses plan
 
-    differenceLines difference = case difference of
-      NowDecided (NothingToDo _ _)  -> ["there is nothing to do any more"]
-      NowDecided (Refused reasons)  -> concatMap reasonText reasons
-      NowDecided (Skipped reason)   -> reasonText reason
-      NowDecided (Publish _)        -> []
-      NowOnBranch branch            -> ["now on branch " ++ shortRef charset branch]
-      HeadNowAt commit              -> ["HEAD is now " ++ short commit]
-      UpstreamNow ref               -> ["the upstream is now another one, " ++ shortRef charset ref]
-      UpstreamNowAt commit          -> ["the upstream is now at " ++ short commit]
-      PushesNowTo now               -> "the push would now go to:" : map (("  " ++) . showName charset . maskAddress) now
-      ExistingNow count             -> [counted count "existing local commit" ++ " now"]
-      PathsNow appeared gone        -> map (("now also: " ++) . changeLine charset) appeared
-                                         ++ map (("no longer: " ++) . changeLine charset) gone
-      LeftOutNow leftOut            -> if null leftOut then ["nothing is left out any more"] else leftOutLines charset leftOut
+planAddresses :: Maybe Plan -> [Address]
+planAddresses = maybe [] (\p -> planFetchAddress p : planPushAddresses p)
+
+shortCommit :: CommitId -> String
+shortCommit = C.unpack . B.take 10
+
+obstacleLines :: Charset -> [Address] -> Obstacle -> [String]
+obstacleLines charset addresses obstacle = case obstacle of
+  OtherBranchCheckedOut branch -> ["now checked out: " ++ maybe "no branch" (shortRef charset) branch]
+  BranchPointsElsewhere commit -> ["the branch now points at " ++ shortCommit commit]
+  OtherParents parents         -> ["the commit follows " ++ (if null parents then "nothing" else unwords (map shortCommit parents))
+                                    ++ ", not the confirmed HEAD"]
+  UnconfirmedPaths changes     -> "not confirmed:" : map (("  " ++) . changeLine charset) changes
+  OtherAddresses now           -> "the push would now go to:" : map (("  " ++) . showName charset . maskAddress) now
+  CannotCheck trouble          -> labelled "could not check: " (gitLines charset addresses trouble)
+
+differenceLines :: Charset -> [Address] -> Difference -> [String]
+differenceLines charset addresses difference = case difference of
+  NowDecided (NothingToDo _ _)  -> ["there is nothing to do any more"]
+  NowDecided (Refused reasons)  -> concatMap (reasonLines charset addresses) reasons
+  NowDecided (Skipped reason)   -> reasonLines charset addresses reason
+  NowDecided (Publish _)        -> []
+  NowOnBranch branch            -> ["now on branch " ++ shortRef charset branch]
+  HeadNowAt commit              -> ["HEAD is now " ++ shortCommit commit]
+  UpstreamNow ref               -> ["the upstream is now another one, " ++ shortRef charset ref]
+  UpstreamNowAt commit          -> ["the upstream is now at " ++ shortCommit commit]
+  PushesNowTo now               -> "the push would now go to:" : map (("  " ++) . showName charset . maskAddress) now
+  ExistingNow count             -> [counted count "existing local commit" ++ " now"]
+  PathsNow appeared gone        -> map (("now also: " ++) . changeLine charset) appeared
+                                     ++ map (("no longer: " ++) . changeLine charset) gone
+  LeftOutNow leftOut            -> if null leftOut then ["nothing is left out any more"] else leftOutLines charset leftOut
 
 -- | What Git, a hook or a remote said, without secrets and without power over the terminal.
 gitLines :: Charset -> [Address] -> Trouble -> [String]
