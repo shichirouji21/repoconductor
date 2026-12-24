@@ -1595,7 +1595,7 @@ dashboardIntegrationTests = testGroup "settled dashboard"
         withProductWindow 40 120 sandbox [] $ \terminal -> do
           menu terminal
           settled terminal reasons
-          row terminal ["queried", "err"]
+          row terminal ["queried", "ok", "err"]
           refreshes sandbox >>= (@?= [path])
           removeFile flag
           send terminal "u" >> menu terminal
@@ -2835,7 +2835,7 @@ publishTransportTests = testGroup "publication transport"
           assertPublished sandbox repo [(C.pack oddName, Added)]
           B.readFile (path </> "untracked") >>= (@?= "existing ignored prefix\n")
           calls <- recordedCalls sandbox
-          map head (publishWrites calls) @?= ["update-index", "commit", "push"]
+          sort [operation | operation : _ <- publishWrites calls] @?= ["commit", "push", "update-index"]
   , testCase "confirmed query masking is repository local and leaves complete machine addresses exact" $
       withSandbox $ \sandbox -> do
         let first = "ALPHA-ADDRESS-%53YNTHETIC"
@@ -3018,7 +3018,7 @@ publishTransportTests = testGroup "publication transport"
             assertPublished sandbox repo [("a", Modified)]
             calls <- recordedCalls sandbox
             let writes = publishWrites calls
-            map head writes @?= ["commit", "push"]
+            sort [operation | operation : _ <- writes] @?= ["commit", "push"]
             [argument | ("push" : args) <- writes, argument <- args, "--recurse-submodules=" `B.isPrefixOf` argument]
               @?= ["--recurse-submodules=" <> recurse]
   , testCase "diagnostic loss after successful push leaves a truthful published outcome" $

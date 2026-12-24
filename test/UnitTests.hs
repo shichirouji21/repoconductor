@@ -179,9 +179,10 @@ parserTests = testGroup "Git's output"
       let actual = branch object64 ++ ["# branch.future evidence", ordinary object64 <> " tracked name",
             conflict object64 <> "odd name", "? untracked"]
           rename = "2 R. N... 100644 100644 100644 " <> object64 <> " " <> object64 <> " R100 \"new\\tname\"\told"
+          copy = "2 C. N... 100644 100644 100644 " <> object64 <> " " <> object64 <> " C75 copied\toriginal"
           linesOf rows = B.intercalate "\n" rows <> "\n"
           invalid = Left "git status: unexpected record"
-      parseStatusSummary (linesOf (actual ++ [rename, "! ignored"])) @?= Right ("main", object64, 0, 0, 5)
+      parseStatusSummary (linesOf (actual ++ [rename, copy, "! ignored"])) @?= Right ("main", object64, 0, 0, 6)
       parseStatusSummary (linesOf (actual ++ ["fatal: not a change"])) @?= invalid
       parseStatusSummary (linesOf actual <> "fatal: unfinished") @?= Left "git status: incomplete records"
       parseStatusSummary (linesOf (actual ++ [B.takeWhile (/= 9) rename])) @?= invalid
