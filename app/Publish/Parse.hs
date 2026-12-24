@@ -4,6 +4,7 @@
 module Publish.Parse
   ( Status(..), StatusEntry(..), parseStatus
   , TreeChange(..), LineCount(..), parseChanges, parseRawChanges
+  , parseStagedPaths
   , parseConfig
   , kindBetween, isSubmoduleMode, isLinkMode
   , quotedPath
@@ -13,6 +14,7 @@ import Data.Bits (shiftR, (.&.))
 import Data.ByteString (ByteString)
 import qualified Data.ByteString as B
 import qualified Data.ByteString.Char8 as C
+import Data.Char (isHexDigit)
 import qualified Data.Map.Strict as Map
 import Data.Map.Strict (Map)
 import Publish.Model
@@ -111,6 +113,24 @@ rawRecords (record : path : rest)
         return (TreeChange old new oldId path : more, others)
       _ -> Left "git diff: unexpected record"
 rawRecords records = Right ([], records)
+
+-- | With --stage and -z, each record has mode, object, stage and a tab
+-- before the exact pathname. The pathname itself may contain tabs or LF.
+parseStagedPaths :: ByteString -> Either Trouble [Path]
+parseStagedPaths output
+  | B.null output = Right []
+  | B.last output /= 0 = invalid
+  | otherwise = mapM parseRecord (nulTerminated output)
+  where
+    invalid = Left "Git ls-files returned incomplete or invalid index data"
+    parseRecord record = case C.break (== '\t') record of
+      (header, tabAndName)
+        | B.length tabAndName > 1
+        , [mode, object, stage] <- C.split ' ' header
+        , B.length mode == 6, C.all (\char -> char >= '0' && char <= '7') mode
+        , B.length object `elem` [40, 64], C.all isHexDigit object
+        , stage `elem` ["0", "1", "2", "3"] -> Right (B.drop 1 tabAndName)
+      _ -> invalid
 
 -- | @git config -z --get-regexp@: each key with its value, in the order Git reads them.
 parseConfig :: ByteString -> [(ByteString, Maybe ByteString)]

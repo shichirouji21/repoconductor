@@ -74,8 +74,8 @@ describeFailure labelSingle (Exited code captured) =
     shown stream = C.strip $ C.intercalate "\n"
       (ordered ++ notices)
       where
-        pieces = streamPieces stream
-        extra = [line' | streamTruncated stream, line' <- streamImportant stream, not (any (B.isInfixOf line') pieces)]
+        pieces = streamDisplayPieces stream
+        extra = [sampleText sample | streamTruncated stream, sample <- streamExtraSamples stream]
         ordered = case pieces of
           [front, back] | streamTruncated stream -> front : extra ++ [back]
           _ -> pieces ++ extra

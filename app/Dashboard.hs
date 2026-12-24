@@ -7,8 +7,8 @@ module Dashboard
   , reports, resultAt, publicationResult, commandReport
   ) where
 
-import Capture (Captured(..), CommandResult(..), Stream(..), StreamEnd(..), streamImportant)
-import qualified Data.ByteString as B
+import Capture (Captured(..), CommandResult(..), LineSample(..), Stream(..), StreamEnd(..),
+                streamDisplayPieces, streamExtraSamples, streamKnownLines)
 import Data.Char (isAlphaNum, isDigit, isSpace, toLower)
 import Data.List (mapAccumL, partition, sortOn)
 import qualified Data.List as List
@@ -16,7 +16,7 @@ import qualified Data.Map.Strict as Map
 import Data.Map.Strict (Map)
 import Data.Maybe (catMaybes, isJust, listToMaybe)
 import Data.Ord (Down(..))
-import DiagnosticEvidence (SamplePriority(ConflictSample), diagnosticCue, diagnosticFields, evidenceText, samplePriority, specificGitCause)
+import DiagnosticEvidence (SamplePriority(ConflictSample, GitSample), diagnosticCue, diagnosticFields, evidenceText, samplePriority)
 import qualified Data.Set as Set
 import Publish.Model (Outcome(..))
 import Publish.Text (Charset, pathBytes, showText)
@@ -74,7 +74,7 @@ switchArguments branch = ["switch", "--", branch]
 data CauseSource = StdoutCause | StderrCause | OperationCause
   deriving (Eq, Ord, Show)
 
-data Importance = OperationFact | Salient | FactoredDiagnostic | DiagnosticForm | FinalLine | InitialLine | InteriorLine | RepeatedLine | OpaqueLine
+data Importance = OperationFact | ConflictDiagnostic | Salient | FactoredDiagnostic | DiagnosticForm | FinalLine | InitialLine | InteriorLine | RepeatedLine | OpaqueLine
   deriving (Eq, Ord, Show)
 
 data Cause = Cause
@@ -144,8 +144,9 @@ rankCauses causes = [cause | (cause, _, _, _) <- strong] ++ snd (mapAccumL facto
       let text = causeText cause
           strength = case importance cause of
             OperationFact -> 0 :: Int
-            Salient | samplePriority text == Just ConflictSample -> 1
+            ConflictDiagnostic -> 1
             Salient -> 2
+            OpaqueLine -> 5
             _ | diagnosticCue content -> 3
             _ -> 4
           readable = evidenceText text
@@ -270,24 +271,28 @@ commandReport charset label resultOfCommand = case resultOfCommand of
       | otherwise = ["Exited with status " ++ show code]
 
 renderStream :: Charset -> CauseSource -> Stream -> ([Cause], [String])
-renderStream charset source output =
-  (map (\text -> Cause source (importanceOf text) text) (nonempty (rendered ++ samples)), retained)
+renderStream charset source output = (candidates, retained)
   where
-    pieces = streamPieces output
-    rendered = concatMap (showText charset) pieces
-    nonempty = filter (not . all isSpace)
+    pieces = streamDisplayPieces output
+    linesWithEvidence = [(stored, text) | stored <- streamKnownLines output, text <- showText charset (sampleText stored), not (all isSpace text)]
+    candidates = case linesWithEvidence of
+      [] -> [Cause source OpaqueLine ("retained fragment: " ++ text) | text <- take 1 fragments]
+      entries -> [Cause source (importanceOf stored text) text | (stored, text) <- entries]
+    fragments = [text | piece <- reverse pieces, text <- reverse (showText charset piece), not (all isSpace text)]
     readable = not . null . evidenceText
-    candidates = case nonempty (filter readable rendered) of
-      [] -> nonempty rendered
-      text -> text
-    beginning = case candidates of first : _ -> Just first; [] -> Nothing
-    ending = List.foldl' (\_ text -> Just text) Nothing candidates
-    importanceOf text
-      | specificGitCause text = Salient
+    readableLines = filter (readable . snd) linesWithEvidence
+    beginning = case readableLines of first : _ -> Just (sampleOffset (fst first)); [] -> Nothing
+    ending = List.foldl' (\_ (stored, _) -> Just (sampleOffset stored)) Nothing readableLines
+    evidence stored text
+      | sampleHasGap stored || not (sampleTerminated stored) && streamEnd output /= Complete = sampleEvidence stored
+      | otherwise = samplePriority text
+    importanceOf stored text
+      | Just ConflictSample <- evidence stored text = ConflictDiagnostic
+      | Just GitSample <- evidence stored text = Salient
       | isJust (diagnosticFields (evidenceText text)) = DiagnosticForm
       | not (readable text) = OpaqueLine
-      | Just text == ending = FinalLine
-      | Just text == beginning = InitialLine
+      | Just (sampleOffset stored) == ending = FinalLine
+      | Just (sampleOffset stored) == beginning = InitialLine
       | otherwise = InteriorLine
     line = labelCause . Cause source OperationFact
     render = map line . showText charset
@@ -295,10 +300,7 @@ renderStream charset source output =
       [front, back] | streamTruncated output ->
         render front ++ [line "output omitted between retained portions"] ++ extra ++ render back
       _ -> concatMap render pieces
-    extraPieces = [candidate | streamTruncated output, candidate <- streamImportant output,
-                   not (any (B.isInfixOf candidate) pieces)]
-    samples = concatMap (showText charset) extraPieces
-    extra = concatMap render extraPieces
+    extra = concatMap (render . sampleText) (streamExtraSamples output)
 
 streamIssue :: Charset -> StreamEnd -> Maybe String
 streamIssue charset ending = case ending of

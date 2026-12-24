@@ -1,6 +1,6 @@
 -- | Recognize conventional diagnostic evidence without changing stored output.
 module DiagnosticEvidence
-  ( SamplePriority(..), samplePriority, specificGitCause, explicitDiagnostic
+  ( SamplePriority(..), samplePriority, explicitDiagnostic
   , diagnosticCue, conventionalCue, standaloneConventional, toolDiagnosticContext, diagnosticFields, evidenceText
   ) where
 
@@ -8,7 +8,7 @@ import Data.Char (isAlphaNum, isHexDigit, isSpace, toLower)
 import Data.List (isPrefixOf, tails)
 
 data SamplePriority = ProgressSample | WarningSample | DiagnosticSample | GitSample | ConflictSample
-  deriving (Eq, Ord)
+  deriving (Eq, Ord, Show)
 
 samplePriority :: String -> Maybe SamplePriority
 samplePriority output
@@ -35,9 +35,6 @@ gitPriority message
     startsWords prefix = prefix `isPrefixOf` message && case drop (length prefix) message of
       [] -> True
       next : _ -> not (isAlphaNum next || next == '_')
-
-specificGitCause :: String -> Bool
-specificGitCause = maybe False (>= GitSample) . gitPriority . map toLower . evidenceText
 
 explicitDiagnostic :: String -> String -> Bool
 explicitDiagnostic leading ending = case break (== ':') (evidenceText leading) of

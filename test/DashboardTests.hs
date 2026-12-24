@@ -80,16 +80,16 @@ dashboardTests = testGroup "dashboard decisions"
       reports (recordActions (onAlpha (Just refused)) known) @?=
         [(alpha, Recent False refused), (alpha, Recent False failedRefresh)]
   , testCase "reports keep stream labels, escape raw bytes, and disclose both limits" $ do
-      let out = Stream ["fetch noise\n", "\ESC[2J\255\n"] [LineSample 12 "CONFLICT (content): in file" False False True] True PipeStillOpen (8192, True)
+      let out = Stream ["fetch noise\n", "\ESC[2J\255\n"] [LineSample 12 "CONFLICT (content): in file" False False True Nothing] True PipeStillOpen (8192, True)
           err = Stream ["stderr witness\n"] [] False Complete (0, True)
           report = commandReport Utf8 "Pull" (Exited (ExitFailure 9) (Captured out err Nothing NoFeed))
       summary report @?=
         [ "Exited with status 9", "stdout | CONFLICT (content): in file", "stdout | output truncated"
         , "stdout | capture incomplete: pipe still open after exit", "stderr | stderr witness" ]
-      take 1 (rankCauses (explanations report)) @?= [Cause StdoutCause Salient "CONFLICT (content): in file"]
+      take 1 (rankCauses (explanations report)) @?= [Cause StdoutCause ConflictDiagnostic "CONFLICT (content): in file"]
       assertBool "the other lines remain eligible" $
         all (`elem` explanations report)
-          [Cause StdoutCause FinalLine "fetch noise", Cause StderrCause FinalLine "stderr witness"]
+          [Cause StdoutCause InitialLine "fetch noise", Cause StderrCause FinalLine "stderr witness"]
       captureWarnings report @?= ["stdout | output truncated", "stdout | capture incomplete: pipe still open after exit"]
       assertBool "the program cannot clear the screen with a diagnostic" $
         "stdout | \\x1b[2J\\xff" `elem` detail report && not (any (isInfixOf "\ESC") (detail report))
@@ -119,15 +119,15 @@ dashboardTests = testGroup "dashboard decisions"
           stdoutReport = commandReport Utf8 "Manual" (Exited (ExitFailure 1) (Captured stdoutStream blank Nothing NoFeed))
           specific = "fatal: missing fixture remote is not a git repository"
           gitStream = Stream ["fatal: Could not read from remote repository.\n", specific <> "\n"]
-            [LineSample 0 "fatal: Could not read from remote repository." False False True, LineSample 4096 specific False False True] True Complete (4096, True)
+            [LineSample 0 "fatal: Could not read from remote repository." False False True Nothing, LineSample 4096 specific False False True Nothing] True Complete (4096, True)
           gitReport = commandReport Utf8 "Fetch" (Exited (ExitFailure 128) (Captured blank gitStream Nothing NoFeed))
       take 1 (rankCauses (explanations stdoutReport))
         @?= [Cause StdoutCause DiagnosticForm "cat: settings: No such file or directory"]
       take 1 (rankCauses (explanations gitReport))
         @?= [Cause StderrCause Salient "fatal: missing fixture remote is not a git repository"]
       take 1 (rankCauses [Cause StderrCause Salient "error: merge failed",
-        Cause StdoutCause Salient "CONFLICT (content): in file"])
-        @?= [Cause StdoutCause Salient "CONFLICT (content): in file"]
+        Cause StdoutCause ConflictDiagnostic "CONFLICT (content): in file"])
+        @?= [Cause StdoutCause ConflictDiagnostic "CONFLICT (content): in file"]
   , testCase "factored contexts preserve distinct numeric payloads" $ do
       let cause = Cause StderrCause DiagnosticForm
           ranked = rankCauses [cause "sync: phase 1: status 11", cause "sync: phase 2: status 12",
@@ -138,7 +138,7 @@ dashboardTests = testGroup "dashboard decisions"
           actual = cause "sync: phase 1: error: could not read state"
           later = map cause ["sync: phase 2: closing state", "sync: phase 3: errorless checks",
                              "sync: phase 4: permission deniedness", "sync: phase 5: saving state"]
-          gitConflict = Cause StdoutCause Salient "CONFLICT (content): in file"
+          gitConflict = Cause StdoutCause ConflictDiagnostic "CONFLICT (content): in file"
           fact = operationCause "Commit failed; the index may contain some staged paths"
           evidence = actual : later ++ [actual]
       map causeText (take 1 (rankCauses evidence)) @?= ["error: could not read state (sync phase 1)"]

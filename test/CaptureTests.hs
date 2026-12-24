@@ -177,6 +177,20 @@ captureTests = testGroup "capture"
         fragment <- collect
         readbackComplaint PathReadback fragment @?= "stdout | Unclassified stdout was withheld"
         readbackComplaint CountReadback fragment @?= "stdout | Unclassified stdout was withheld"
+  , testCase "a middle diagnostic survives an identical substring in an edge line" $
+      withSandbox $ \sandbox -> do
+        let actual = "fatal: independent retained failure"
+            outer = "other stream text contains " <> actual <> " but is not that line"
+            fill = B.replicate 16000 122
+        B.writeFile (sandboxRoot sandbox </> "overlapping-text") (C.unlines [outer, fill, actual, fill])
+        command <- within "middle diagnosis collision" (runShell sandbox Diagnostics "cat overlapping-text; exit 1")
+        output <- expectExit (ExitFailure 1) command
+        map sampleText (streamExtraSamples (capturedOut output)) @?= [actual]
+        let projected = Dashboard.commandReport Utf8 "Pull" command
+        assertBool "Details kept the independent occurrence" $
+          ("stdout | " ++ C.unpack actual) `elem` Dashboard.detail projected
+        assertBool "the publication complaint kept the independent line" $
+          actual `elem` C.lines (complaint command)
   , testCase "complete machine stdout exceeds the diagnostic budget" $
       withSandbox $ \sandbox -> do
         let bytes = 40000

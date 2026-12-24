@@ -69,15 +69,10 @@ commit mutate how message directory plan = do
   where
     added = [changePath change | change <- planChanges plan, changeOrigin change == FromUntracked]
     readStaging = do
-      listing <- readback PathReadback how directory ["ls-files", "-z", "--cached"]
-      return $ case listing of
+      listing <- readback PathReadback how directory ["ls-files", "-z", "--cached", "--stage"]
+      return $ case listing >>= parseStagedPaths of
         Left reason -> PossiblyStaged added reason
-        Right bytes | B.null bytes -> Staged []
-        Right bytes
-          | B.last bytes == 0
-          , let paths = init (B.split 0 bytes)
-          , all (not . B.null) paths -> Staged (filter (`Set.member` Set.fromList paths) added)
-        _ -> PossiblyStaged added "Git ls-files returned incomplete or invalid index data"
+        Right paths -> Staged (filter (`Set.member` Set.fromList paths) added)
     stillStaged
       | null added = return (Staged [])
       | otherwise = do

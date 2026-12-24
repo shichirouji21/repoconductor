@@ -185,6 +185,18 @@ parserTests = testGroup "Git's output"
       parseChanges (records [malformed]) @?= Left "git diff: unexpected record"
       parseRawChanges (records [malformed]) @?= Left "git diff-tree: unexpected record"
       parseRawChanges (records [":" <> malformed, "a"]) @?= Left "git diff: unexpected record"
+  , testCase "staged listing preserves exact paths after a verified record header" $ do
+      let first = "error: index unavailable\n-suffix\t\xff"
+          second = "worker\twith space"
+          header size stage = "100644 " <> B.replicate size 97 <> " " <> stage <> "\t"
+          invalid = Left "Git ls-files returned incomplete or invalid index data"
+      parseStagedPaths (records [header 40 "1" <> first, header 40 "2" <> first,
+        header 64 "0" <> second]) @?= Right [first, first, second]
+      parseStagedPaths "" @?= Right []
+      parseStagedPaths (header 40 "0" <> first) @?= invalid
+      parseStagedPaths (records [header 40 "4" <> first]) @?= invalid
+      parseStagedPaths (records [header 40 "0"]) @?= invalid
+      parseStagedPaths (records [first]) @?= invalid
   , testCase "configuration" $
       parseConfig (records ["push.recursesubmodules\ncheck", "submodule.recurse", "x.y\na\nb"])
         @?= [("push.recursesubmodules", Just "check"), ("submodule.recurse", Nothing), ("x.y", Just "a\nb")]

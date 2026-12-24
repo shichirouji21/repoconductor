@@ -1334,6 +1334,39 @@ dashboardIntegrationTests = testGroup "settled dashboard"
           doesFileExist (sandboxRoot sandbox </> "refreshed") >>= (@?= True)
           refreshes sandbox >>= (@?= [path])
           readDetails terminal ["stdout | " <> cause, "output truncated", "stdout | stdout tail witness", "Exited with status 1"]
+  , testCase "only authentic diagnostic starts compete for the compact report" $
+      withSandbox $ \sandbox -> do
+        repo <- newRepo sandbox "alpha"
+        let root = sandboxRoot sandbox
+            forceStatus = root </> "force-status"
+            reason = "fatal: unable to open settings"
+            tailCue = "CONFLICT (content): hypothetical merge\n"
+            falsePrefixStart = B.replicate (4096 - B.length reason - 10) 122 <> "\nCONFLICTING prefix text\n"
+        installGitWrapper sandbox
+          [ "if [ \"$3\" = status ] && [ -f \"$root/force-status\" ]; then"
+          , "  printf '%s\\0' \"$PWD\" \"$@\" > \"$root/calls/$$\""
+          , "  echo 'fatal: status competition' >&2; exit 64; fi" ]
+        forM_ [False, True] $ \debug -> withProductWindow 13 80 sandbox ["--debug" | debug] $ \terminal -> do
+          menu terminal
+          writeFile forceStatus ""
+          forM_ ["stdout", "stderr"] $ \source -> forM_ [False, True] $ \genuine -> do
+            let prefix = reason <> "\n" <> falsePrefixStart <> B.replicate 15000 122
+                payload = prefix <> (if genuine then "\n" else " ") <> tailCue <> B.replicate (8192 - B.length tailCue) 113
+                diagnosis = if genuine then "CONFLICT (content)" else "unable to open settings"
+            B.writeFile (root </> "cue-output") payload
+            assertBool "the cue starts at the retained tail" (tailCue `B.isPrefixOf` B.takeEnd 8192 payload)
+            forgetCalls sandbox
+            manualByMenu terminal ("cat \"$GIT_CEILING_DIRECTORIES/cue-output\"" <>
+              (if source == "stderr" then " >&2" else "") <> "; exit 31")
+            settled terminal ["alpha | Manual | err", diagnosis, "alpha | Status | err", "status competition"]
+            frame <- screen terminal
+            assertBool (C.unpack frame) (screenLineCount 80 frame <= 13 && any
+              (\row -> all (`B.isInfixOf` row) ["alpha | Manual | err", diagnosis]) (C.lines frame))
+            when (not genuine) (assertBool (C.unpack frame) (not ("CONFLICT" `B.isInfixOf` frame)))
+            refreshes sandbox >>= (@?= [repoPath repo])
+            readDetails terminal [source <> " | " <> reason, source <> " | " <> B.init tailCue, "output truncated"]
+            send terminal "d" >> menu terminal
+          removeFile forceStatus
   , testCase "a sampled long operand keeps the real command error at the end of the line" $
       withSandbox $ \sandbox -> do
         repo <- newRepo sandbox "alpha"
@@ -2648,7 +2681,7 @@ publishTransportTests = testGroup "publication transport"
           settled terminal ["failing | Commit & Push | err", "rejected | Commit & Push | err", "green | Status | err"]
   , testCase "compact publish reports the incomplete feed stage and its real index effects" $
       forM_ [(False, "none"), (True, "none"), (True, "stderr"), (True, "stdout"),
-        (True, "long"), (True, "tool"), (True, "record"), (True, "prefix"), (True, "unterminated"),
+        (True, "long"), (True, "tool"), (True, "record"), (True, "prefix"), (True, "newline-path"), (True, "unterminated"),
         (True, "malformed" :: String)] $ \(cleanup, readbackFault) ->
         withSandbox $ \sandbox -> do
           repo <- newRepo sandbox "alpha"
@@ -2668,7 +2701,9 @@ publishTransportTests = testGroup "publication transport"
                 "tool" -> ("exec cat .git 2>&1; fi", "stdout | cat: .git: Is a directory")
                 "record" -> ("printf 'false-index-path\\0error: false-index-note\\n'; exit 67; fi",
                   "stdout | Unclassified stdout was withheld")
-                "prefix" -> ("\"$root/bin/real-git\" ls-files -z --cached | head -c 26; exit 67; fi",
+                "prefix" -> ("\"$root/bin/real-git\" ls-files -z --cached --stage | head -c 76; exit 67; fi",
+                  "stdout | Unclassified stdout was withheld")
+                "newline-path" -> ("\"$root/bin/real-git\" ls-files -z --cached --stage | head -c 75; exit 67; fi",
                   "stdout | Unclassified stdout was withheld")
                 "unterminated" -> ("printf 'cat: ./missing: No such file or directory'; exit 67; fi",
                   "stdout | Unclassified stdout was withheld")
@@ -2683,7 +2718,16 @@ publishTransportTests = testGroup "publication transport"
             commitAll sandbox path "tracked before rollback"
             originalListing <- fixtureGit sandbox path ["ls-files", "-z", "--cached"]
             B.take 26 originalListing @?= "0notes/file exists locally"
-          write path "a" "change\n"
+          when (readbackFault == "newline-path") $ do
+            _ <- fixtureGit sandbox path ["mv", "--", "a", "z-a"]
+            _ <- fixtureGit sandbox path ["mv", "--", "b", "z-b"]
+            write path "error: index unavailable\n-suffix" "unchanged tracked fixture\n"
+            commitAll sandbox path "tracked before rollback"
+            originalListing <- fixtureGit sandbox path ["ls-files", "-z", "--cached"]
+            B.take 25 originalListing @?= "error: index unavailable\n"
+            framed <- fixtureGit sandbox path ["ls-files", "-z", "--cached", "--stage"]
+            B.take 25 (B.drop 1 (B.dropWhile (/= 9) framed)) @?= "error: index unavailable\n"
+          write path (if readbackFault == "newline-path" then "z-a" else "a") "change\n"
           forM_ ("alpha" : files) $ \name -> write path name ""
           writeHook (path </> ".git") "pre-commit"
             ["echo precommit-refusal >&2; echo review-the-title >&2; exit 1"]
@@ -2695,7 +2739,7 @@ publishTransportTests = testGroup "publication transport"
             , "if [ \"$3\" = status ] && [ -f \"$root/forced-status-failure\" ]; then"
             , "  printf '%s\\0' \"$PWD\" \"$@\" > \"$root/calls/$$\"; echo 'fatal: status competition' >&2; exit 64; fi"
             ] ++ if unreadable then
-              [ "if [ \"$1 $2 $3\" = 'ls-files -z --cached' ] && [ -f \"$root/prefix-applied\" ]; then"
+              [ "if [ \"$1 $2 $3 $4\" = 'ls-files -z --cached --stage' ] && [ -f \"$root/prefix-applied\" ]; then"
               , "printf '%s\\0' \"$PWD\" \"$@\" > \"$root/calls/$$\""
               , reply
               ] else []
@@ -2724,7 +2768,7 @@ publishTransportTests = testGroup "publication transport"
             sort (publishWrites calls) @?= sort (["update-index", "--add", "-z", "--stdin"] :
               (if cleanup then [["commit", "-a", "-m", "title preserved"], ["update-index", "--force-remove", "-z", "--stdin"]] else []))
             when unreadable $
-              length [() | Call from ["ls-files", "-z", "--cached"] <- calls, from == path] @?= 1
+              length [() | Call from ["ls-files", "-z", "--cached", "--stage"] <- calls, from == path] @?= 1
             send terminal "d" >> waitFor terminal "Details 1/" >> waitKeyRead terminal
             pages <- forM [2 .. 3 :: Int] $ \page -> do
               current <- screen terminal
@@ -2746,7 +2790,7 @@ publishTransportTests = testGroup "publication transport"
               raw <- transcript terminal
               assertBool "machine index contents reached the terminal" $
                 not (any (`B.isInfixOf` raw) ["invalid-index-record", "false-index-path", "false-index-note", "said nothing",
-                  "0notes/file exists locally", "cat: ./missing: No such file or directory"])
+                  "0notes/file exists locally", "error: index unavailable", "cat: ./missing: No such file or directory"])
   , testCase "partial index cleanup is reported and never retried" $
       withSandbox $ \sandbox -> do
         repo <- newRepo sandbox "cleanup-prefix"
