@@ -5,6 +5,7 @@ import System.FilePath (dropTrailingPathSeparator, splitPath)
 import Data.List (isInfixOf)
 import Text.Printf (printf)
 import Data.Char (toLower)
+import Publish.Text (Charset, pathBytes, showName)
 import Static
 import Types (RepoFilters(..), RepoMap, RepoStatus(..), JobState(..), jobLabel)
 
@@ -32,17 +33,17 @@ matchesFilterText filterText target = all matchesToken (words filterText)
     matchesToken ('!':token) = null token || not (toLowerCase token `isInfixOf` loweredTarget)
     matchesToken token       = toLowerCase token `isInfixOf` loweredTarget
 
-getPrint :: Int -> FilePath -> RepoStatus -> String
-getPrint maxLength dir status =
+getPrint :: Charset -> Int -> FilePath -> RepoStatus -> String
+getPrint charset maxLength dir status =
   let repoColor = getRepoColor (statusPulls status) (statusModified status)
-      repoName = getRepoName dir
+      repoName = showName charset (pathBytes (getRepoName dir))
       pullColor = if statusPulls status /= 0 then green else reset
       modifiedColor = if statusModified status > 0 then red else reset
       (jobColor, jobText) = renderJob (statusJob status)
   in printf ("%s%-" ++ show maxLength ++ "s %-15s %s%-4s %s%-4s %s%-4s %s%-5s %s%-12s%s")
                  repoColor
                  repoName
-                 (take 15 (statusBranch status))
+                 (take 15 (display (statusBranch status)))
                  pullColor
                  (if statusPulls status /= 0
                   then show (statusPulls status)
@@ -56,8 +57,10 @@ getPrint maxLength dir status =
                  jobColor
                  jobText
                  reset
-                 (statusTags status)
+                 (display (statusTags status))
                  reset
+  where
+    display value = if null value then "" else showName charset (pathBytes value)
 
 renderJob :: JobState -> (String, String)
 renderJob JobIdle      = (reset, "")
@@ -82,10 +85,10 @@ parseTagLine line =
     (key, _:rest) -> (key, dropWhile (== '\"') $ takeWhile (/= '\"') rest)
     _ -> (line, "core")
 
-getMaxLength :: RepoMap -> Int
-getMaxLength repos = case Map.keys repos of
+getMaxLength :: Charset -> RepoMap -> Int
+getMaxLength charset repos = case Map.keys repos of
   []   -> 0
-  keys -> maximum (map (length . getRepoName) keys)
+  keys -> maximum (4 : map (length . showName charset . pathBytes . getRepoName) keys)
 
 safeInit :: String -> String
 safeInit [] = []

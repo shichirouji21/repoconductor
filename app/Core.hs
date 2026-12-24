@@ -33,7 +33,7 @@ import Publish.Git (Git, asBytes, openGit)
 import Publish.Model (Decision(..), Outcome(..))
 import Publish.Run (publishReporting)
 import Publish.Screen (identities, outcomeLines, reportLines)
-import Publish.Text (Charset, pathBytes, showName, showText)
+import Publish.Text (Charset, pathBytes, pathString, showText)
 import Purity (filterMap, getPrint, getMaxLength, safeInit)
 import Static
 import Types (RepoFilters(..), RepoMap, RepoStatus(..), JobState(..), ConductorOptions(..), Notice(..))
@@ -164,24 +164,24 @@ jobCap opts = case optionJobs opts of
   _ -> jobLimit
 
 renderLoop :: String -> TVar RepoMap -> IO ()
-renderLoop label live = loop Nothing
+renderLoop label live = terminalCharset >>= \charset -> loop charset Nothing
   where
-    loop previous = do
+    loop charset previous = do
       snapshot <- readTVarIO live
       when (Just snapshot /= previous) $ do
         putStr clearScreen
-        mapM_ putStrLn ([header, "", label ++ " ...", "", columns snapshot, ""] ++ rows snapshot snapshot)
+        mapM_ putStrLn ([header, "", label ++ " ...", "", columns charset snapshot, ""] ++ rows charset snapshot snapshot)
         hFlush stdout
       threadDelay 100000
-      loop (Just snapshot)
+      loop charset (Just snapshot)
 
-columns :: RepoMap -> String
-columns repos = printf "%s%-*s %-15s %-4s %-4s %-4s %-5s %-12s%s"
-  cursive (getMaxLength repos) ("Name" :: String) ("Branch" :: String)
+columns :: Charset -> RepoMap -> String
+columns charset repos = printf "%s%-*s %-15s %-4s %-4s %-4s %-5s %-12s%s"
+  cursive (getMaxLength charset repos) ("Name" :: String) ("Branch" :: String)
   ("<-" :: String) ("->" :: String) ("M" :: String) ("Job" :: String) ("Tag" :: String) reset
 
-rows :: RepoMap -> RepoMap -> [String]
-rows allRepos visible = [getPrint (getMaxLength allRepos) key value | (key, value) <- Map.toAscList visible]
+rows :: Charset -> RepoMap -> RepoMap -> [String]
+rows charset allRepos visible = [getPrint charset (getMaxLength charset allRepos) key value | (key, value) <- Map.toAscList visible]
 
 -- | Required data always comes from a successfully read machine stream.
 readRepoStatus :: Charset -> FilePath -> IO (Either Report (RepoStatus -> RepoStatus))
@@ -194,7 +194,7 @@ readRepoStatus charset directory = do
         then readExactTag oid
         else return (Right branch)
       return $ fmap (\name existing -> existing
-        { statusBranch = showName charset name
+        { statusBranch = pathString name
         , statusPulls = behind
         , statusPushes = ahead
         , statusModified = modified }) displayed
@@ -369,7 +369,7 @@ redraw charset fresh page = do
         old { statusJob = if failedAt key (outcomes state) then JobErr "" else JobIdle }) visible
       entries = reports (outcomes state)
       names = Map.fromList (identities charset (scanRoot state) (map fst entries))
-      rowLines = rows allRepos marked
+      rowLines = rows charset allRepos marked
       detailNotice = maybe [] noticeLines (notice state)
       entryTitle path entry = Map.findWithDefault path path names ++ " | " ++ operation (latestReport entry)
         ++ (if earlier entry then " (earlier)" else "") ++ if failed (latestReport entry) then " | err" else ""
@@ -396,7 +396,7 @@ redraw charset fresh page = do
                 tableReserve = if null rowLines then 0 else min (length rowLines) (max 1 (mainRoom `div` 3))
                 reportRoom = min (length conciseRows) (mainRoom - tableReserve)
                 prioritized =
-                  [getPrint (getMaxLength allRepos) path row | (path, row) <-
+                  [getPrint charset (getMaxLength charset allRepos) path row | (path, row) <-
                     sortOn (\(path, _) -> not (failedAt path (outcomes state))) (Map.toAscList marked)]
             in (fitLines width (mainRoom - reportRoom) prioritized, take reportRoom conciseRows, True)
       scope = ["Showing " ++ show (length table) ++ " of " ++ show (length rowLines)
@@ -411,12 +411,12 @@ redraw charset fresh page = do
         | pageNumber > 0 = [header, "", "Details " ++ show pageNumber ++ "/" ++ show lastPage, ""]
             ++ take pageRoom (drop ((pageNumber - 1) * pageRoom) detailBody)
             ++ ["", "(N)ext, (P)revious, (D)ashboard"]
-        | otherwise = [header, "", columns allRepos, ""] ++ table
+        | otherwise = [header, "", columns charset allRepos, ""] ++ table
             ++ scope ++ [""] ++ shownBody ++ ["(D)etails" | more]
   liftIO $ do
     putStr clearScreen
     if mode state == "normal" then mapM_ putStrLn top
-      else mapM_ putStrLn ([header, "", columns allRepos, ""] ++ rowLines)
+      else mapM_ putStrLn ([header, "", columns charset allRepos, ""] ++ rowLines)
     hFlush stdout
   getFeedback more pageNumber (mode state)
   where

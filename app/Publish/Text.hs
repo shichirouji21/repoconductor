@@ -2,7 +2,7 @@
 
 -- | Text for the screen, made from bytes that nobody vouches for.
 module Publish.Text
-  (Charset(..), showName, showText, maskAddress, maskSecrets, maskAddressesIn, addressSecrets, pathBytes) where
+  (Charset(..), showName, showText, maskAddress, maskSecrets, maskAddressesIn, addressSecrets, pathBytes, pathString) where
 
 import Data.ByteString (ByteString)
 import qualified Data.ByteString as B
@@ -81,6 +81,11 @@ pathBytes = B.concat . map bytes
     bytes char
       | ord char >= 0xdc80 && ord char <= 0xdcff = B.singleton (fromIntegral (ord char - 0xdc00))
       | otherwise                                = T.encodeUtf8 (T.singleton char)
+
+-- | Preserve the bytes of a Git name for filtering, escaping them only when
+-- it is rendered. The surrogate convention matches 'pathBytes'.
+pathString :: ByteString -> String
+pathString = map (either (chr . (0xdc00 +) . fromIntegral) id) . decode
 
 -- ---------------------------------------------------------------------------
 -- Secrets in addresses

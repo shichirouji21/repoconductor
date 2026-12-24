@@ -1324,6 +1324,25 @@ dashboardIntegrationTests = testGroup "settled dashboard"
           settled terminal ["alpha-one | lazygit | err", "Could not start"]
           send terminal "q"
           waitFor terminal "Thank you for using RepoConductor."
+  , testCase "concurrent Manual channels stay with identical basenames" $
+      withSandbox $ \sandbox -> do
+        _ <- newRepo sandbox "left/project"
+        _ <- newRepo sandbox "right/project"
+        withProduct sandbox ["--jobs", "2"] $ \terminal -> do
+          menu terminal
+          manualByMenu terminal $ C.intercalate " "
+            [ "case $PWD in */left/*) printf 'left stdout\\n'; printf 'left stderr\\n' >&2;;"
+            , "*) printf 'right stdout\\n'; printf 'right stderr\\n' >&2; exit 29;; esac" ]
+          settled terminal ["left/project | Manual", "right/project | Manual | err"
+            , "stdout | left stdout", "stderr | left stderr", "stdout | right stdout", "stderr | right stderr"]
+          frame <- screen terminal
+          let sections = C.lines frame
+              right = takeWhile (B.isPrefixOf "  ") (drop 1 (dropWhile (/= "right/project | Manual | err") sections))
+              left = takeWhile (B.isPrefixOf "  ") (drop 1 (dropWhile (/= "left/project | Manual") sections))
+          assertBool (C.unpack frame) (all (`elem` right) ["  stdout | right stdout", "  stderr | right stderr"])
+          assertBool (C.unpack frame) (all (`elem` left) ["  stdout | left stdout", "  stderr | left stderr"])
+          refreshes sandbox >>= (@?= sort [scanRoot sandbox </> "left/project", scanRoot sandbox </> "right/project"
+            , scanRoot sandbox </> "left/project", scanRoot sandbox </> "right/project"])
   , testCase "Debug and Details retain repeated stream lines in order" $
       withSandbox $ \sandbox -> do
         _ <- newRepo sandbox "repeated"
@@ -1421,7 +1440,7 @@ checkRow terminal name expected = do
 refreshes :: Sandbox -> IO [FilePath]
 refreshes sandbox = do
   calls <- recordedCalls sandbox
-  return (sort [path | Call _ ("-C" : path : "status" : _) <- calls])
+  return (sort [C.unpack path | Call _ ("-C" : path : "status" : _) <- calls])
 
 withSizedProduct :: Sandbox -> [String] -> (Terminal -> IO a) -> IO a
 withSizedProduct sandbox arguments action = do
@@ -1457,7 +1476,7 @@ linesOfDetails terminal = do
 manualCollisions :: TestTree
 manualCollisions = testGroup "Manual shell collisions" (map comparison cases)
   where
-    cases :: [(String, [String])]
+    cases :: [(String, [ByteString])]
     cases =
       [ ("git switch -c feature-x", ["switch", "-c", "feature-x"])
       , (" git switch -c feature-x", ["switch", "-c", "feature-x"])
@@ -1598,6 +1617,38 @@ publishTransportTests = testGroup "publication transport"
           calls <- recordedCalls sandbox
           assertBool (show calls) (any (\(Call _ args) -> "MERGE_HEAD" `elem` args) calls)
           publishWrites calls @?= []
+  , testCase "confirmed mixed results survive a failed follow-up status and dismiss independently" $
+      withSandbox $ \sandbox -> do
+        [good, refused, failing, rejected] <- mapM (newRepo sandbox) ["green", "refused", "failing", "rejected"]
+        let repositories = [good, refused, failing, rejected]
+        forM_ repositories $ \repo -> write (repoPath repo) "a" "change\n"
+        write (repoPath failing) "new" "out of the index after rejection\n"
+        writeHook (repoPath failing </> ".git") "pre-commit" ["echo commit-rejected-witness >&2; exit 1"]
+        writeHook (repoRemote rejected) "pre-receive" ["echo push-rejected-witness >&2; exit 1"]
+        installGitWrapper sandbox
+          [ "case $2 in */green) if [ \"$3\" = status ] && [ -f \"$root/followup-fails\" ]; then"
+          , "printf '%s\\0' \"$PWD\" \"$@\" > \"$root/calls/$$\""
+          , "echo followup-status-witness >&2; exit 64; fi;; esac" ]
+        badBefore <- snapshot sandbox (repoPath failing)
+        remoteBefore <- fixtureGit sandbox (repoRemote rejected) ["show-ref"]
+        withProduct sandbox [] $ \terminal -> do
+          menu terminal
+          _ <- ask terminal "four candidates"
+          send terminal "u" >> question terminal
+          write (repoPath refused) "late-untracked" "changed since preview\n"
+          refusedBefore <- snapshot sandbox (repoPath refused)
+          writeFile (sandboxRoot sandbox </> "followup-fails") ""
+          forgetCalls sandbox
+          _ <- confirmed terminal
+          settled terminal ["green | Status | err", "followup-status-witness", "Commit & Push:"]
+          assertPublished sandbox good [("a", Modified)]
+          committed sandbox (repoPath rejected) >>= (@?= [("a", Modified)])
+          fixtureGit sandbox (repoRemote rejected) ["show-ref"] >>= (@?= remoteBefore)
+          snapshot sandbox (repoPath refused) >>= assertUnchanged "refused candidate" refusedBefore
+          snapshot sandbox (repoPath failing) >>= assertUnchanged "failed commit and rollback" badBefore
+          refreshes sandbox >>= (@?= sort (map repoPath repositories))
+          send terminal "x" >> menu terminal
+          settled terminal ["failing | Commit & Push | err", "rejected | Commit & Push | err", "green | Status | err"]
   , testCase "known secret fragments and unknown authorities stay masked at both stream retention cuts" $
       withSandbox $ \sandbox -> do
         repo <- newRepo sandbox "masked"
@@ -1670,5 +1721,5 @@ publishTransportTests = testGroup "publication transport"
         calls <- recordedCalls sandbox
         publishWrites calls @?= [["update-index", "--add", "-z", "--stdin"]]
 
-publishWrites :: [Call] -> [[String]]
+publishWrites :: [Call] -> [[ByteString]]
 publishWrites calls = [args | Call _ args@(name : _) <- calls, name `elem` ["update-index", "commit", "push"]]
