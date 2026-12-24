@@ -1,0 +1,101 @@
+{-# LANGUAGE OverloadedStrings #-}
+
+module DashboardTests (dashboardTests) where
+
+import Capture (Captured(..), CommandResult(..), Stream(..), StreamEnd(..))
+import Dashboard
+import Data.List (isInfixOf)
+import qualified Data.Map.Strict as Map
+import Publish.Model (Decision(..), Outcome(..))
+import Publish.Text (Charset(..))
+import System.Exit (ExitCode(..))
+import Test.Tasty
+import Test.Tasty.HUnit
+
+dashboardTests :: TestTree
+dashboardTests = testGroup "dashboard decisions"
+  [ testCase "action keys construct distinct choices" $
+      map actionSelection "fpsclmx" @?=
+        [ Chosen (Run Fetch), Chosen (Run Pull), EnterBranch, Chosen CommitAndPush
+        , Chosen (Run Lazygit), EnterManual, Chosen NoWork ]
+  , testCase "manual collisions preserve each original line" $ do
+      let lines' =
+            [ "git switch -c feature-x", " git switch -c feature-x", "git switch topic", "git switch topic "
+            , "git switch \"topic\"", "git switch topic && touch CHAINED", "git commit-and-push msg", "git fetch --all"
+            , "tag add X", "tag clear", "update", "lazygit", "git switch main && touch marker"
+            , "git commit-and-push text", "tag remove X", "./sync.sh", " " ]
+      map manualChoice lines' @?= map (Run . Manual) lines'
+      manualChoice "" @?= NoWork
+  , testCase "startup, tag edits, and actions refresh only the chosen scope" $ do
+      let selected = ["one", "two"]
+          tasks =
+            [ (startupChoice True, selected), (startupChoice False, [])
+            , (Update, selected), (Run Fetch, selected), (Run Pull, selected)
+            , (Run (Switch "-Ctopic"), selected), (Run Lazygit, selected)
+            , (manualChoice "./sync.sh", selected), (manualChoice "", [])
+            , (EditTags (AddTag "github"), []), (EditTags (RemoveTag "git"), []), (EditTags ClearTags, []) ]
+      mapM_ (\(choice, expected) -> refreshTargets choice selected Nothing @?= expected) tasks
+      mapM_ (\(choice, _) -> refreshTargets choice [] Nothing @?= []) tasks
+  , testCase "publication refresh comes from confirmation only" $ do
+      refreshTargets CommitAndPush ["now visible"] Nothing @?= []
+      refreshTargets CommitAndPush ["now visible"] (Just ["preview candidate"]) @?= ["preview candidate"]
+  , testCase "switch operands cannot become options or shell programs" $ do
+      switchArguments "-Cexisting" @?= ["switch", "--", "-Cexisting"]
+      switchArguments "main && touch marker" @?= ["switch", "--", "main && touch marker"]
+  , testCase "action and refresh outcomes compose in all four combinations" $ do
+      let check actionFailed refreshFailed = do
+            let action = if actionFailed then failedAction else cleanAction
+                refresh = if refreshFailed then Just failedRefresh else Nothing
+                combined = recordStatus (onAlpha refresh) (recordActions (onAlpha (Just action)) emptyResults)
+            failedAt alpha combined @?= (actionFailed || refreshFailed)
+            let expected = case (actionFailed, refreshFailed) of
+                  (False, True) -> [failedRefresh, cleanAction]
+                  (_, True) -> [action, failedRefresh]
+                  (_, False) -> [action]
+            map (result . snd) (reports combined) @?= expected
+      sequence_ [check a s | a <- [False, True], s <- [False, True]]
+  , testCase "refresh only clears its own failure and later action replaces an earlier failure" $ do
+      let bothFailed = recordStatus (onAlpha (Just failedRefresh)) (recordActions (onAlpha (Just failedAction)) emptyResults)
+          refreshed = recordStatus (onAlpha Nothing) bothFailed
+      reports (recordStatus (onAlpha Nothing) refreshed) @?= [(alpha, Recent False failedAction)]
+      failedAt alpha (recordActions (onAlpha (Just cleanAction)) bothFailed) @?= True
+      reports (recordActions (onAlpha (Just cleanAction)) refreshed) @?= [(alpha, Recent False cleanAction)]
+  , testCase "unrelated targets and no work preserve a failure even at a hidden path" $ do
+      let known = recordActions (onAlpha (Just failedAction)) emptyResults
+          other = recordActions (Map.singleton "elsewhere/alpha" (Just cleanAction)) known
+      recordActions Map.empty known @?= known
+      recordStatus Map.empty known @?= known
+      reports other @?= [(alpha, Recent True failedAction), ("elsewhere/alpha", Recent False cleanAction)]
+      reports (recordActions (Map.singleton "third/alpha" (Just cleanAction)) other) @?=
+        [(alpha, Recent True failedAction), ("third/alpha", Recent False cleanAction)]
+  , testCase "publication attempts replace actions while preview-only candidates and status coexist" $ do
+      let known = recordStatus (onAlpha (Just failedRefresh)) (recordActions (onAlpha (Just failedAction)) emptyResults)
+          refused = Report "Commit & Push" True ["changed since the preview"] []
+      publicationResult (AsPreviewed (NothingToDo 0 [])) @?= Nothing
+      publicationResult (ChangedSince []) @?= Just False
+      publicationResult (Published Nothing 1) @?= Just True
+      reports (recordActions (onAlpha Nothing) known) @?=
+        [(alpha, Recent True failedAction), (alpha, Recent False failedRefresh)]
+      reports (recordActions (onAlpha (Just refused)) known) @?=
+        [(alpha, Recent False refused), (alpha, Recent False failedRefresh)]
+  , testCase "reports keep stream labels, escape raw bytes, and disclose both limits" $ do
+      let out = Stream ["fetch noise\n", "\ESC[2J\255\n"] ["CONFLICT (content): in file"] True PipeStillOpen
+          err = Stream ["stderr witness\n"] [] False Complete
+          report = commandReport Utf8 "Pull" (Exited (ExitFailure 9) (Captured out err Nothing))
+      summary report @?=
+        [ "Exited with status 9", "stdout | CONFLICT (content): in file", "stdout | output truncated"
+        , "stdout | capture incomplete: pipe still open after exit", "stderr | stderr witness" ]
+      assertBool "the program cannot clear the screen with a diagnostic" $
+        "stdout | \\x1b[2J\\xff" `elem` detail report && not (any (isInfixOf "\ESC") (detail report))
+      map (failed . commandReport Utf8 "Manual")
+        [ LaunchFailed "missing", Exited (ExitFailure 7) emptyCapture
+        , Exited ExitSuccess (Captured (out { streamTruncated = False }) err Nothing)
+        , Exited ExitSuccess emptyCapture ] @?= [True, True, True, False]
+  ]
+  where
+    alpha = "left/alpha"
+    onAlpha = Map.singleton alpha
+    failedAction = Report "Pull" True ["conflict"] []
+    cleanAction = Report "Pull" False [] []
+    failedRefresh = Report "Status" True ["Git did not start"] []
+    emptyCapture = let silent = Stream [] [] False Complete in Captured silent silent Nothing

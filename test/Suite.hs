@@ -1,5 +1,7 @@
 module Main (main) where
 
+import CaptureTests (captureHost, captureTests, isolationWorker)
+import DashboardTests (dashboardTests)
 import GHC.IO.Encoding (mkTextEncoding, setFileSystemEncoding, setForeignEncoding, setLocaleEncoding)
 import System.Environment (getArgs, lookupEnv)
 import Sandbox (withSharedTools)
@@ -23,4 +25,7 @@ main = do
     "--exec-on-terminal" : rest         -> execOnTerminal rest
     ["--fresh-key-host", directory]     -> freshKeyHost directory
     ["--commit-host", directory]        -> commitHost directory
-    _ -> withSharedTools $ defaultMain (testGroup "repoconductor" [unitTests, sandboxTests, terminalTests])
+    ["--capture-host", mode]             -> captureHost mode
+    ["--capture-isolation-worker"]      -> isolationWorker
+    _ -> withSharedTools $ defaultMain (testGroup "repoconductor"
+      [unitTests, dashboardTests, sandboxTests, captureTests, terminalTests])

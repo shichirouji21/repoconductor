@@ -1,0 +1,237 @@
+{-# LANGUAGE OverloadedStrings #-}
+
+module CaptureTests (captureTests, captureHost, isolationWorker) where
+
+import Capture
+import Control.Concurrent.Async (wait, withAsync)
+import Control.Exception (IOException, finally, try)
+import Control.Monad (unless, void, when)
+import qualified Data.ByteString as B
+import qualified Data.ByteString.Char8 as C
+import Data.Either (isLeft)
+import Data.List (isInfixOf)
+import GHC.Clock (getMonotonicTime)
+import Sandbox (Sandbox(..), eventually, productEnvironment, withSandbox)
+import System.Directory (doesFileExist)
+import System.Environment (getExecutablePath)
+import System.Exit (ExitCode(..))
+import System.FilePath ((</>))
+import System.IO (stdin, stderr)
+import System.Posix.IO (OpenMode(ReadWrite), closeFd, defaultFileFlags, dupTo, openFd, stdInput)
+import System.Posix.Signals (nullSignal, signalProcess)
+import System.Posix.Terminal (getTerminalAttributes)
+import System.Posix.Types (Fd(..), ProcessID)
+import System.Process (CreateProcess(..), proc)
+import System.Timeout (timeout)
+import Terminal (Terminal, interrupt, onTerminal, waitExit, waitFor)
+import Test.Tasty
+import Test.Tasty.HUnit
+
+captureTests :: TestTree
+captureTests = testGroup "capture"
+  [ testCase "concurrent floods drain both streams and retain causes and fast-exit tails" $
+      withSandbox $ \sandbox -> do
+        let flood = "head -c 100000 /dev/zero | tr '\\000' x; printf '\\n'"
+            script = unlines
+              [ "emit() { printf '%s\\n' \"$1\"; " ++ flood ++ "; printf '%s\\n' \"$2\"; "
+                  ++ flood ++ "; printf '%s\\n' \"$3\"; }"
+              , "emit stdout-start 'CONFLICT (content): merge this' stdout-tail &"
+              , "emit stderr-start 'fatal: remote refused this' stderr-tail >&2 &"
+              , "wait"
+              , "exit 29"
+              ]
+        command <- within "both streams" (runShell sandbox Diagnostics script)
+        output <- expectExit (ExitFailure 29) command
+        checkFlood "stdout-start" "stdout-tail" "CONFLICT (content): merge this" (capturedOut output)
+        checkFlood "stderr-start" "stderr-tail" "fatal: remote refused this" (capturedErr output)
+        completeStdout output @?= Nothing
+  , testCase "complete machine stdout exceeds the diagnostic budget" $
+      withSandbox $ \sandbox -> do
+        let bytes = 40000
+        output <- expectExit ExitSuccess =<< within "machine stdout"
+          (runShell sandbox MachineStdout ("head -c " ++ show bytes ++ " /dev/zero; printf '\\nend'"))
+        completeStdout output @?= Just (B.replicate bytes 0 <> "\nend")
+        streamTruncated (capturedOut output) @?= True
+        streamEnd (capturedOut output) @?= Complete
+  , testCase "pipes reaching EOF first do not settle a live child" $
+      withSandbox $ \sandbox -> do
+        let script = unlines
+              [ "printf 'before close\\n'"
+              , "exec 1>&- 2>&-"
+              , ": > closed"
+              , awaitRelease
+              , "exit 30"
+              ]
+        withAsync (runShell sandbox Diagnostics script) $ \job -> do
+          waitForFile sandbox "closed"
+          state <- timeout (2 * drainGrace) (wait job)
+          case state of
+            Nothing -> return ()
+            Just _ -> assertFailure "capture returned before the direct child exited"
+          writeFile (sandboxRoot sandbox </> "release") ""
+          output <- expectExit (ExitFailure 30) =<< within "child exit after EOF" (wait job)
+          streamEnd (capturedOut output) @?= Complete
+          streamPieces (capturedOut output) @?= ["before close\n"]
+  , testCase "silent holder does not delay direct exit or supply complete data" $
+      withSandbox $ \sandbox -> heldPipe sandbox False
+  , testCase "continuing writer does not extend the drain deadline" $
+      withSandbox $ \sandbox -> heldPipe sandbox True
+  , testCase "launch errors are distinct from silent nonzero exits" $
+      withSandbox $ \sandbox -> do
+        let missing = sandboxRoot sandbox </> "missing-program"
+        failed <- within "missing launch" $ capture IsolatedInput Diagnostics (fixtureCommand sandbox missing [])
+        case failed of
+          LaunchFailed reason -> assertBool reason ("missing-program" `isInfixOf` reason)
+          _ -> assertFailure ("expected invocation error, got " ++ show failed)
+        output <- expectExit (ExitFailure 7) =<< within "silent exit" (runShell sandbox Diagnostics "exit 7")
+        streamPieces (capturedOut output) @?= []
+        streamPieces (capturedErr output) @?= []
+  , testCase "new session has EOF, no controlling terminal and no inherited tty fd" $
+      withSandbox $ \sandbox -> onCaptureTerminal sandbox "isolation" $ \terminal -> do
+        waitFor terminal "isolated: ExitSuccess; stdout=EOF, no tty, no extra fd; stderr=separate"
+        waitExit terminal >>= (@?= ExitSuccess)
+  , testCase "Ctrl-C retires the active isolated process group" $
+      withSandbox $ \sandbox -> do
+        let cleanup = do
+              writeFile (sandboxRoot sandbox </> "release") ""
+              recorded <- doesFileExist (sandboxRoot sandbox </> "child-pids")
+              when recorded (readPids sandbox >>= waitGone)
+        flip finally cleanup $ onCaptureTerminal sandbox "interrupt" $ \terminal -> do
+          waitFor terminal "capture host"
+          waitForFile sandbox "child-pids"
+          ids <- within "both owned processes recorded" (readPids sandbox)
+          mapM_ (\pid -> do
+            alive <- exists pid
+            assertBool "the isolated process must be live before the interrupt" alive) ids
+          interrupt terminal
+          status <- waitExit terminal
+          assertBool ("expected SIGINT or its exit status: " ++ show status) $
+            status `elem` [ExitFailure (-2), ExitFailure 130]
+          waitGone ids
+  ]
+
+runShell :: Sandbox -> StdoutMode -> String -> IO CommandResult
+runShell sandbox mode script = capture IsolatedInput mode (fixtureCommand sandbox "/bin/sh" ["-c", script])
+
+fixtureCommand :: Sandbox -> FilePath -> [String] -> CreateProcess
+fixtureCommand sandbox executable arguments = (proc executable arguments)
+  { cwd = Just (sandboxRoot sandbox), env = Just (productEnvironment sandbox) }
+
+within :: String -> IO a -> IO a
+within label action = do
+  answer <- timeout 4000000 action
+  maybe (assertFailure ("timed out: " ++ label)) return answer
+
+expectExit :: ExitCode -> CommandResult -> IO Captured
+expectExit expected command = case command of
+  LaunchFailed reason -> assertFailure reason
+  Exited code output -> (code @?= expected) >> return output
+
+checkFlood :: B.ByteString -> B.ByteString -> B.ByteString -> Stream -> Assertion
+checkFlood start tailMarker cause output = do
+  streamEnd output @?= Complete
+  streamTruncated output @?= True
+  assertBool "retained the beginning" (any (B.isPrefixOf start) (streamPieces output))
+  assertBool "retained the fast-exit tail" (any (B.isSuffixOf (tailMarker <> "\n")) (streamPieces output))
+  assertBool "retained the cause from between floods" (cause `elem` streamImportant output)
+  assertBool "retained only the byte budget" $
+    sum (map B.length (streamPieces output ++ streamImportant output)) <= retainedBytes
+
+awaitRelease :: String
+awaitRelease = "count=0; while [ ! -f release ] && [ \"$count\" -lt 400 ]; do count=$((count+1)); sleep 0.02; done"
+
+heldPipe :: Sandbox -> Bool -> Assertion
+heldPipe sandbox writer = do
+  let script = unlines
+        [ "(trap '' PIPE; exec 3>&2; : > holder-started;"
+          ++ (if writer then " printf 'still writing\\n' >&2;" else "")
+          ++ " " ++ holderLoop ++ "; : > holder-finished) &"
+        , "while [ ! -f holder-started ]; do sleep 0.02; done"
+        , "printf 'direct stdout\\n'; printf 'direct stderr\\n' >&2; exit 27"
+        ]
+      holderLoop
+        | writer = "count=0; while [ ! -f release ] && [ \"$count\" -lt 400 ]; do "
+            ++ "printf 'still writing\\n' >&3 2>/dev/null; count=$((count+1)); sleep 0.02; done"
+        | otherwise = awaitRelease
+      settle = do
+        writeFile (sandboxRoot sandbox </> "release") ""
+        started <- doesFileExist (sandboxRoot sandbox </> "holder-started")
+        when started (waitForFile sandbox "holder-finished")
+  flip finally settle $ do
+    start <- getMonotonicTime
+    output <- expectExit (ExitFailure 27) =<< within "held diagnostic pipes" (runShell sandbox MachineStdout script)
+    elapsed <- subtract start <$> getMonotonicTime
+    assertBool ("held pipes delayed return: " ++ show elapsed) (elapsed < 3)
+    premature <- doesFileExist (sandboxRoot sandbox </> "holder-finished")
+    assertBool "the holder must still be waiting on its own release" (not premature)
+    streamEnd (capturedOut output) @?= PipeStillOpen
+    streamEnd (capturedErr output) @?= PipeStillOpen
+    streamPieces (capturedOut output) @?= ["direct stdout\n"]
+    assertBool "direct stderr before deadline" (any (B.isInfixOf "direct stderr") (streamPieces (capturedErr output)))
+    when writer $ assertBool "writer continued writing after inheriting the pipe" $
+      length (filter (== "still writing") (concatMap C.lines (streamPieces (capturedErr output)))) >= 2
+    completeStdout output @?= Nothing
+
+onCaptureTerminal :: Sandbox -> String -> (Terminal -> IO a) -> IO a
+onCaptureTerminal sandbox mode action = do
+  self <- getExecutablePath
+  onTerminal (productEnvironment sandbox) (sandboxRoot sandbox) self ["--capture-host", mode] action
+
+captureHost :: String -> IO ()
+captureHost "isolation" = do
+  self <- getExecutablePath
+  control <- openFd "/dev/tty" ReadWrite defaultFileFlags
+  void (dupTo control (Fd 56))
+  void (getTerminalAttributes (Fd 56))
+  closeFd control
+  output <- capture IsolatedInput Diagnostics (proc self ["--capture-isolation-worker"]) `finally` closeFd (Fd 56)
+  case output of
+    Exited code streams -> putStrLn ("isolated: " ++ show code ++ "; stdout="
+      ++ C.unpack (C.strip (B.concat (streamPieces (capturedOut streams)))) ++ "; stderr="
+      ++ C.unpack (C.strip (B.concat (streamPieces (capturedErr streams)))))
+    LaunchFailed message -> fail message
+captureHost "interrupt" = do
+  putStrLn "capture host"
+  let command = unlines
+        [ "(" ++ awaitRelease ++ ") &"
+        , "printf '%s %s\\n' \"$$\" \"$!\" > child-pids.tmp && mv child-pids.tmp child-pids"
+        , "wait"
+        ]
+  resultOfCommand <- capture IsolatedInput Diagnostics (proc "/bin/sh" ["-c", command])
+  print resultOfCommand
+captureHost invalid = fail ("unknown capture fixture " ++ invalid)
+
+isolationWorker :: IO ()
+isolationWorker = do
+  eof <- B.null <$> B.hGetSome stdin 1
+  terminal <- tryIO (openFd "/dev/tty" ReadWrite defaultFileFlags)
+  mapM_ closeFd terminal
+  fd <- tryIO (getTerminalAttributes (Fd 56))
+  ttyInput <- tryIO (getTerminalAttributes stdInput)
+  unless (eof && isLeft terminal && isLeft fd && isLeft ttyInput) (fail "isolation failed")
+  putStrLn "EOF, no tty, no extra fd"
+  C.hPutStrLn stderr "separate"
+
+waitForFile :: Sandbox -> FilePath -> Assertion
+waitForFile sandbox name = void $ within name $
+  eventually name $ do
+    ready <- doesFileExist (sandboxRoot sandbox </> name)
+    return (if ready then Just () else Nothing)
+
+readPids :: Sandbox -> IO [ProcessID]
+readPids sandbox = do
+  ids <- map read . words <$> readFile (sandboxRoot sandbox </> "child-pids")
+  length ids @?= 2
+  return ids
+
+waitGone :: [ProcessID] -> IO ()
+waitGone ids = within "isolated worker and its group member are gone" $
+  eventually "the isolated processes to exit" $ do
+    alive <- or <$> mapM exists ids
+    return (if alive then Nothing else Just ())
+
+exists :: ProcessID -> IO Bool
+exists pid = either (const False) (const True) <$> tryIO (signalProcess nullSignal pid)
+
+tryIO :: IO a -> IO (Either IOException a)
+tryIO = try

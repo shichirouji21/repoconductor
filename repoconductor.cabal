@@ -14,7 +14,7 @@ common warnings
 -- The modules of the dashboard, compiled into the executable and into its test suite.
 common dashboard
     hs-source-dirs:   app
-    other-modules:    Core, Purity, OS, Taggy, Static, Types, Concurrency,
+    other-modules:    Core, Purity, OS, Taggy, Static, Types, Concurrency, Capture, Dashboard,
                       Publish.Model, Publish.Parse, Publish.Decide, Publish.Text, Publish.Git,
                       Publish.Run, Publish.Screen, Publish.Confirm
     -- Win32 >=2.14.0.0,
@@ -48,7 +48,7 @@ test-suite suite
     type:               exitcode-stdio-1.0
     main-is:            Suite.hs
     hs-source-dirs:     test
-    other-modules:      Sandbox, Terminal, Fixtures, UnitTests, SandboxTests, TerminalTests
+    other-modules:      Sandbox, Terminal, Fixtures, UnitTests, SandboxTests, TerminalTests, DashboardTests, CaptureTests
     ghc-options:        -threaded -rtsopts "-with-rtsopts=-N"
     build-depends:      tasty >=1.4, tasty-hunit >=0.10
     build-tool-depends: repoconductor:repoconductor
