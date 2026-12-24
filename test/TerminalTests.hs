@@ -1816,6 +1816,72 @@ dashboardIntegrationTests = testGroup "settled dashboard"
           checkLookups [tagCall, describeCall]
           recovered <- screen terminal
           assertBool (C.unpack recovered) (not (heading `B.isInfixOf` recovered))
+  , testCase "failed exact-tag queries keep high-byte tag names out of diagnostics" $
+      forM_ [False, True] $ \debug ->
+        forM_ ["files", "reftable"] $ \backend -> withSandbox $ \sandbox -> do
+          repo <- newRepo sandbox "queried"
+          let path = repoPath repo
+              root = sandboxRoot sandbox
+              flag = root </> "tag-byte-fault"
+              heading = "queried | Status exact tag | err"
+              stderrReason = "stderr | fatal: independent tag inspection failure"
+              stdoutReason = "stdout | cat: ./absent-tag-byte-operand: No such file or directory"
+              bytes = if backend == "reftable" then B.singleton 160 else B.pack [215, 160]
+              tag = "connection" <> bytes <> "refused"
+              rendered = if backend == "reftable" then ["\"connection\\xa0refused\""]
+                else [tag, "\"connection\\u{5e0}refused\""]
+              withoutName frame = assertBool (C.unpack frame)
+                (not (any (`B.isInfixOf` frame) ["connection", "refused"]))
+          when (backend == "reftable") $
+            void (fixtureGit sandbox path ["refs", "migrate", "--ref-format=reftable"])
+          fixtureGit sandbox path ["rev-parse", "--show-ref-format"] >>= (@?= C.pack backend)
+          _ <- fixtureGit sandbox path ["switch", "--detach"]
+          oid <- fixtureGit sandbox path ["rev-parse", "HEAD"]
+          let tagCall = ["tag", "--no-column", "--points-at", oid]
+              describeCall = ["describe", "--tags", "--exact-match", oid]
+              checkLookups expected = do
+                refreshes sandbox >>= (@?= [path])
+                calls <- recordedCalls sandbox
+                sort [args | Call _ ("-C" : dir : args@(name : _)) <- calls, dir == C.pack path,
+                  name `elem` ["tag", "describe"]] @?= sort expected
+          installGitWrapper sandbox
+            [ "if [ \"$1\" = -C ] && [ -f \"$root/tag-byte-fault\" ] && [ \"$3\" = \"$(cat \"$root/tag-byte-fault\")\" ]; then"
+            , "  \"$root/bin/git-recorder\" \"$@\" > \"$root/forwarded-tag-bytes\" || exit \"$?\""
+            , "  cat \"$root/forwarded-tag-bytes\"; cat ./absent-tag-byte-operand 2>&1"
+            , "  echo 'fatal: independent tag inspection failure' >&2; exit 73; fi" ]
+          withProductWindow 40 120 sandbox ["--debug" | debug] $ \terminal -> do
+            menu terminal
+            checkRow terminal "queried" "HEAD"
+            checkRow terminal "queried" "ok"
+            _ <- fixtureGitInput sandbox path ["update-ref", "--stdin", "-z"] ("create refs/tags/" <> tag <> "\0" <> oid <> "\0")
+            fixtureGit sandbox path (map C.unpack tagCall) >>= (@?= tag)
+            fixtureGit sandbox path (map C.unpack describeCall) >>= (@?= tag)
+            write path "a" "modified while tag inspection fails\n"
+            forM_ [("tag", [tagCall]), ("describe", [tagCall, describeCall])] $ \(fault, expected) -> do
+              writeFile flag fault
+              forgetCalls sandbox
+              send terminal "u" >> menu terminal
+              let reasons = [heading, "Exited with status 73", stderrReason, stdoutReason]
+              settled terminal reasons
+              checkRow terminal "queried" "HEAD"
+              checkRow terminal "queried" "ok"
+              checkRow terminal "queried" "err"
+              screen terminal >>= withoutName
+              details <- B.intercalate "\n" <$> linesOfDetails terminal
+              assertBool (C.unpack details) (all (`B.isInfixOf` details) reasons)
+              withoutName details
+              send terminal "d" >> menu terminal
+              B.readFile (root </> "forwarded-tag-bytes") >>= (@?= tag <> "\n")
+              checkLookups expected
+            removeFile flag
+            forgetCalls sandbox
+            send terminal "u" >> menu terminal
+            checkRow terminal "queried" "1"
+            checkLookups [tagCall, describeCall]
+            recovered <- screen terminal
+            assertBool (C.unpack recovered) (not (heading `B.isInfixOf` recovered))
+            details <- linesOfDetails terminal
+            assertBool (show details) (any (\name -> ("  Branch " <> name) `elem` details) rendered)
   , testCase "a non-Git script refreshes frozen targets, and tags and empty selection do not" $
       withSandbox $ \sandbox -> do
         one <- newRepo sandbox "target-one"

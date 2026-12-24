@@ -133,6 +133,29 @@ captureTests = testGroup "capture"
           not (any (`B.isInfixOf` projected) ["unclassified-output", "false-sample-boundary", "errorless"])
         raw <- within "raw diff-style reply" (runShell sandbox MachineStdout "cat index-stdout; exit 42")
         readbackComplaint PathReadback raw @?= "stdout | Unclassified stdout was withheld"
+  , testCase "ref-line diagnostics require genuine ASCII separators in retained pieces" $
+      withSandbox $ \sandbox -> do
+        let rawName = "connection" <> B.singleton 160 <> "refused"
+            utf8Name = "connection" <> B.pack [215, 160] <> "refused"
+            noAscii = "fatal:" <> B.singleton 160 <> B.replicate 720 120 <> "nonseparator-tail"
+            leadingTab = "warning:\t" <> B.replicate 720 121 <> "tab-in-source"
+            endingSpace = "warning:" <> B.singleton 160 <> B.replicate 720 122 <> " space-in-source"
+            raw = C.unlines [rawName, utf8Name, "Connection refused", B.replicate 18000 113,
+              noAscii, leadingTab, endingSpace, B.replicate 17000 113]
+        B.writeFile (sandboxRoot sandbox </> "ref-stdout") raw
+        result <- within "retained ref diagnostics" (runShell sandbox MachineStdout
+          "cat ref-stdout; echo 'fatal: independent stderr witness' >&2; exit 42")
+        output <- expectExit (ExitFailure 42) result
+        completeStdout output @?= Just raw
+        let saved = streamImportant (capturedOut output)
+            report = readbackComplaint RefLines result
+        assertBool "all three long lines really supplied bounded samples" $
+          all ((`elem` saved) . sampledLine) [noAscii, leadingTab, endingSpace]
+        assertBool (C.unpack report) (all (`B.isInfixOf` report)
+          ["stdout | Connection refused", sampledLine leadingTab, sampledLine endingSpace,
+           "output truncated", "stderr | fatal: independent stderr witness"])
+        assertBool "high bytes and generated sample gap cannot serve as ASCII separators" $
+          not (any (`B.isInfixOf` report) [rawName, utf8Name, "nonseparator-tail"])
   , testCase "readback diagnostics use genuine complete edges and ordered middle samples" $
       withSandbox $ \sandbox -> do
         let literal = "fatal: long edge with caf\xc3\xa9 [line middle omitted] " <> B.replicate 680 97 <> " Permission denied"

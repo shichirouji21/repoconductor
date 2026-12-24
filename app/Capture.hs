@@ -132,7 +132,7 @@ stdoutDiagnostics format output =
     eligible line
       | needsTerminator && not (sampleTerminated line) = False
       | format == PorcelainLines && porcelainRecord leading = False
-      | format == RefLines && not (C.any isSpace leading || C.any isSpace ending) = False
+      | format == RefLines && not (hasAsciiSpace leading || hasAsciiSpace ending) = False
       | sampleHasGap line =
           (toolDiagnosticContext text && sampleConventionalCue line) || explicitDiagnostic text (C.unpack ending)
       | otherwise =
@@ -143,6 +143,8 @@ stdoutDiagnostics format output =
         ending = if sampleHasGap line then B.drop (lineHeadBytes + B.length lineGap) (sampleText line) else B.empty
         text = C.unpack leading
     needsTerminator = streamEnd output /= Complete || format == PathReadback
+    -- Git refs cannot contain ASCII whitespace, but may contain high bytes.
+    hasAsciiSpace = B.any (\byte -> byte == 32 || (byte >= 9 && byte <= 13))
     porcelainRecord line = any (`B.isPrefixOf` line) ["# ", "1 ", "2 ", "u ", "? ", "! "]
 streamDisplayPieces :: Stream -> [ByteString]
 streamDisplayPieces output = case streamPieces output of
