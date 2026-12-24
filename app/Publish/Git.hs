@@ -53,8 +53,8 @@ machineResponse result = case result of
 complaint :: CommandResult -> Trouble
 complaint = describeFailure False
 
-readbackComplaint :: CommandResult -> Trouble
-readbackComplaint = describeFailure True . failedReadbackDiagnostics
+readbackComplaint :: ReadbackFormat -> CommandResult -> Trouble
+readbackComplaint format = describeFailure True . failedReadbackDiagnostics format
 
 describeFailure :: Bool -> CommandResult -> Trouble
 describeFailure _ (LaunchFailed reason) = pathBytes reason

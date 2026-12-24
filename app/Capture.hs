@@ -4,7 +4,7 @@
 -- | The direct child determines the exit status. Its pipes may belong to other processes by then.
 module Capture
   ( Input(..), InputStatus(..), StdoutMode(..), CommandResult(..), Captured(..), Stream(..), StreamEnd(..)
-  , LineSample(..), streamImportant
+  , LineSample(..), ReadbackFormat(..), streamImportant
   , capture, captureMasked, withoutMachineStdout, failedReadbackDiagnostics, retainedBytes, drainGrace
   ) where
 
@@ -18,7 +18,8 @@ import qualified Data.ByteString.Char8 as C
 import Data.Char (isAlphaNum, isSpace)
 import Data.IORef (IORef, modifyIORef', newIORef, readIORef, writeIORef)
 import qualified Data.Map.Strict as Map
-import DiagnosticEvidence (SamplePriority(DiagnosticSample), conventionalCue, diagnosticCue, evidenceText, explicitDiagnostic, samplePriority)
+import DiagnosticEvidence (SamplePriority(DiagnosticSample), conventionalCue, diagnosticCue, evidenceText, explicitDiagnostic,
+                           samplePriority, standaloneConventional, toolDiagnosticContext)
 import System.Exit (ExitCode(..))
 import Publish.Diagnostic (Redactor, redact, redactor)
 import System.IO (BufferMode(NoBuffering), Handle, IOMode(ReadMode), hClose, hSetBuffering, openBinaryFile)
@@ -61,7 +62,11 @@ data LineSample = LineSample
   , sampleText :: !ByteString
   , sampleHasGap :: !Bool
   , sampleConventionalCue :: !Bool
+  , sampleTerminated :: !Bool
   } deriving (Eq, Show)
+
+data ReadbackFormat = PathReadback | CountReadback
+  deriving (Eq)
 
 streamImportant :: Stream -> [ByteString]
 streamImportant = map sampleText . streamSamples
@@ -82,15 +87,15 @@ withoutMachineStdout result = case result of
 -- | Nonzero Git readbacks can report human errors on stdout. Check the
 -- original reply for record boundaries, but display only recognizable
 -- diagnostics from complete masked lines or authentic bounded samples.
-failedReadbackDiagnostics :: CommandResult -> CommandResult
-failedReadbackDiagnostics result = case result of
+failedReadbackDiagnostics :: ReadbackFormat -> CommandResult -> CommandResult
+failedReadbackDiagnostics format result = case result of
   Exited code@(ExitFailure _) output ->
     let stdoutProjection = capturedOut output
         stderrProjection = capturedErr output
         raw = completeStdout output
         candidates
           | Just bytes <- raw, not (B.elem 0 bytes || ":" `B.isPrefixOf` bytes || "\n:" `B.isInfixOf` bytes) =
-              stdoutDiagnostics stdoutProjection
+              stdoutDiagnostics format stdoutProjection
           | otherwise = []
         emitted = maybe (any (not . B.null) (streamPieces stdoutProjection)) (not . B.null) raw
         noStderr = all (C.all isSpace) (streamPieces stderrProjection ++ streamImportant stderrProjection)
@@ -104,19 +109,22 @@ failedReadbackDiagnostics result = case result of
 
 -- Prefer a complete edge line over the bounded sample taken from that same
 -- projected occurrence. A sampled gap is metadata, not a string heuristic.
-stdoutDiagnostics :: Stream -> [ByteString]
-stdoutDiagnostics output =
+stdoutDiagnostics :: ReadbackFormat -> Stream -> [ByteString]
+stdoutDiagnostics format output =
   [ sampleText line | line <- Map.elems (byOffset edgeLines `Map.union` byOffset (streamSamples output))
   , eligible line ]
   where
     eligible line
+      | format == PathReadback && not (sampleTerminated line) = False
       | sampleHasGap line =
           let text = sampleText line
-          in sampleConventionalCue line || explicitDiagnostic (C.unpack (B.take lineHeadBytes text))
-               (C.unpack (B.drop (lineHeadBytes + B.length lineGap) text))
+              leading = C.unpack (B.take lineHeadBytes text)
+          in (toolDiagnosticContext leading && sampleConventionalCue line)
+               || explicitDiagnostic leading (C.unpack (B.drop (lineHeadBytes + B.length lineGap) text))
       | otherwise =
           let text = C.unpack (sampleText line)
-          in explicitDiagnostic text "" || conventionalCue (evidenceText text)
+          in explicitDiagnostic text "" || standaloneConventional text
+               || (toolDiagnosticContext text && conventionalCue (evidenceText text))
     byOffset = Map.fromList . map (\line -> (sampleOffset line, line))
     edgeLines = case streamPieces output of
       [complete] -> completeLines True 0 complete
@@ -133,8 +141,8 @@ stdoutDiagnostics output =
 completeLines :: Bool -> Int -> ByteString -> [LineSample]
 completeLines final offset bytes = case C.break (== '\n') bytes of
   (line, rest)
-    | B.null rest -> [LineSample offset line False False | final && not (B.null line)]
-    | otherwise -> LineSample offset line False False : completeLines final (offset + B.length line + 1) (B.drop 1 rest)
+    | B.null rest -> [LineSample offset line False False False | final && not (B.null line)]
+    | otherwise -> LineSample offset line False False True : completeLines final (offset + B.length line + 1) (B.drop 1 rest)
 
 -- | Time for both pipes together once the direct exit has been observed, in microseconds.
 drainGrace :: Int
@@ -326,7 +334,7 @@ collectLines at partial seen bytes =
       nextOffset = at + B.length part + 1
   in case B.uncons remaining of
        Nothing -> (line, seen)
-       Just (_, next) -> collectLines nextOffset (emptyLine nextOffset) (remember line seen) next
+       Just (_, next) -> collectLines nextOffset (emptyLine nextOffset) (remember True line seen) next
 
 extendLine :: ByteString -> PendingLine -> PendingLine
 extendLine fragment (PendingLine offset beginning ending omitted) =
@@ -358,8 +366,8 @@ lineEvidence (PendingLine _ beginning ending omitted)
 
 -- Protect stronger evidence from later progress. Samples stay newest first
 -- so eviction can prefer the oldest peer without changing saved order.
-remember :: PendingLine -> [(SamplePriority, LineSample)] -> [(SamplePriority, LineSample)]
-remember pending@(PendingLine offset _ _ omitted) seen = case rank of
+remember :: Bool -> PendingLine -> [(SamplePriority, LineSample)] -> [(SamplePriority, LineSample)]
+remember terminated pending@(PendingLine offset _ _ omitted) seen = case rank of
   Just priority
     | any ((== line) . sampleText . snd) seen -> seen
     | length seen < importantLines -> keep priority seen
@@ -368,7 +376,9 @@ remember pending@(PendingLine offset _ _ omitted) seen = case rank of
   where
     (line, rank, conventional) = lineEvidence pending
     weakest = minimum (map fst seen)
-    keep priority samples = let !sample = LineSample offset (B.copy line) omitted conventional in (priority, sample) : samples
+    keep priority samples =
+      let !sample = LineSample offset (B.copy line) omitted conventional terminated
+      in (priority, sample) : samples
     evict [] = []
     evict (sample : older)
       | fst sample == weakest = older
@@ -378,7 +388,7 @@ stream :: Buffer -> Stream
 stream buffer = Stream
   { streamPieces = filter (not . B.null) $
       if clipped buffer then [front buffer, back buffer] else [front buffer <> back buffer]
-  , streamSamples = map snd (reverse (remember (partialLine buffer) (interesting buffer)))
+  , streamSamples = map snd (reverse (remember False (partialLine buffer) (interesting buffer)))
   , streamTruncated = clipped buffer
   , streamEnd = end buffer
   , streamTail = (projectedBytes buffer - B.length (back buffer), tailAtBoundary buffer)

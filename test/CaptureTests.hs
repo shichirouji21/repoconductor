@@ -124,7 +124,7 @@ captureTests = testGroup "capture"
         B.writeFile (sandboxRoot sandbox </> "index-stdout") rejected
         good <- within "settled diagnostic readback"
           (runShell sandbox MachineStdout "cat labelled-stdout; echo 'actual stderr' >&2; exit 42")
-        let projected = readbackComplaint good
+        let projected = readbackComplaint PathReadback good
         assertBool "the original stdout labels and stderr survived" $ all (`B.isInfixOf` projected)
           [ "stdout | fatal: genuine diagnostic\nwarning: independent warning\ncat: ./missing: No such file or directory"
           , "worker: resource temporarily unavailable", "tool: input/output error", "mkdir: file exists"
@@ -132,7 +132,7 @@ captureTests = testGroup "capture"
         assertBool "ordinary output and a split line did not become diagnostics" $
           not (any (`B.isInfixOf` projected) ["unclassified-output", "false-sample-boundary", "errorless"])
         raw <- within "raw diff-style reply" (runShell sandbox MachineStdout "cat index-stdout; exit 42")
-        readbackComplaint raw @?= "stdout | Unclassified stdout was withheld"
+        readbackComplaint PathReadback raw @?= "stdout | Unclassified stdout was withheld"
   , testCase "readback diagnostics use genuine complete edges and ordered middle samples" $
       withSandbox $ \sandbox -> do
         let literal = "fatal: long edge with caf\xc3\xa9 [line middle omitted] " <> B.replicate 680 97 <> " Permission denied"
@@ -152,7 +152,8 @@ captureTests = testGroup "capture"
             collect = within "ordered readback" (runShell sandbox MachineStdout "cat retained-readback; exit 42")
         B.writeFile path short
         uncut <- collect
-        C.lines (readbackComplaint uncut) @?= ("stdout | " <> literal) : replicate 8 repeated ++ [finalLine]
+        C.lines (readbackComplaint CountReadback uncut) @?= ("stdout | " <> literal) : replicate 8 repeated ++ [finalLine]
+        C.lines (readbackComplaint PathReadback uncut) @?= ("stdout | " <> literal) : replicate 8 repeated
         forM_ [False, True] $ \atBoundary -> do
           let gap = B.replicate 20000 120 <> if atBoundary then "\n" else ""
               raw = original <> gap <> tailStart <> fill <> tailEnd
@@ -160,7 +161,22 @@ captureTests = testGroup "capture"
                 ++ [tailBoundaryWitness | atBoundary] ++ [tailLong, repeated, finalLine, "output truncated"]
           B.writeFile path raw
           cut <- collect
-          C.lines (readbackComplaint cut) @?= expected
+          C.lines (readbackComplaint CountReadback cut) @?= expected
+          C.lines (readbackComplaint PathReadback cut) @?= filter (/= finalLine) expected
+  , testCase "path readbacks require authentic diagnostic line endings and context" $
+      withSandbox $ \sandbox -> do
+        let path = sandboxRoot sandbox </> "format-readback"
+            toolLine = "cat: long/" <> B.replicate 700 120 <> ": Permission denied"
+            complete = C.unlines ["Permission denied", "0notes/file exists locally", "fatal: genuine warning", toolLine]
+            machinePrefix = "0notes/file exists locally"
+            collect = within "path readback framing" (runShell sandbox MachineStdout "cat format-readback; exit 67")
+        B.writeFile path (complete <> "fatal: unterminated path")
+        response <- collect
+        C.lines (readbackComplaint PathReadback response) @?= ["stdout | Permission denied", "fatal: genuine warning", toolLine]
+        B.writeFile path machinePrefix
+        fragment <- collect
+        readbackComplaint PathReadback fragment @?= "stdout | Unclassified stdout was withheld"
+        readbackComplaint CountReadback fragment @?= "stdout | Unclassified stdout was withheld"
   , testCase "complete machine stdout exceeds the diagnostic budget" $
       withSandbox $ \sandbox -> do
         let bytes = 40000

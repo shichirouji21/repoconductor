@@ -1,7 +1,7 @@
 -- | Recognize conventional diagnostic evidence without changing stored output.
 module DiagnosticEvidence
   ( SamplePriority(..), samplePriority, specificGitCause, explicitDiagnostic
-  , diagnosticCue, conventionalCue, diagnosticFields, evidenceText
+  , diagnosticCue, conventionalCue, standaloneConventional, toolDiagnosticContext, diagnosticFields, evidenceText
   ) where
 
 import Data.Char (isAlphaNum, isHexDigit, isSpace, toLower)
@@ -66,6 +66,15 @@ diagnosticCue (context, payload) =
 conventionalCue :: String -> Bool
 conventionalCue text =
   any (\rest -> any (`isPrefixOf` rest) diagnosticPhrases) (tails (diagnosticTokens text))
+
+standaloneConventional :: String -> Bool
+standaloneConventional text = diagnosticTokens (evidenceText text) `elem` diagnosticPhrases
+
+toolDiagnosticContext :: String -> Bool
+toolDiagnosticContext text = case break (== ':') (evidenceText text) of
+  (tool, ':' : space : _) -> isSpace space && any isAlphaNum tool && all toolCharacter tool
+  _ -> False
+  where toolCharacter char = isAlphaNum char || char `elem` ("./_+-" :: String)
 
 diagnosticTokens :: String -> [String]
 diagnosticTokens = words . map separate

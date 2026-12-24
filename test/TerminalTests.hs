@@ -1192,7 +1192,76 @@ clearFilters terminal = do
 
 dashboardIntegrationTests :: TestTree
 dashboardIntegrationTests = testGroup "settled dashboard"
-  [ testCase "mixed real fetch keeps the specific failure through Update and clears it on a relevant retry" $
+  [ testCase "short ready frames keep a marked row, current causes and the real selected count" $
+      forM_ [False, True] $ \debug -> forM_ [11, 12] $ \height ->
+        forM_ [False, True] $ \many -> withSandbox $ \sandbox -> do
+          first <- newRepo sandbox "alpha"
+          when many $ forM_ [1 .. 7 :: Int] $ \number -> void (newRepo sandbox ("second-" ++ show number))
+          let marker = sandboxRoot sandbox </> "force-status"
+              manual = "case $PWD in */alpha) echo index-blocked >&2; exit 29;; esac"
+          installGitWrapper sandbox
+            [ "case $2 in */alpha) if [ \"$3\" = status ] && [ -f \"$root/force-status\" ]; then"
+            , "  echo 'fatal: status-blocked' >&2; exit 67; fi;; esac" ]
+          withProductWindow height 120 sandbox ["--debug" | debug] $ \terminal -> do
+            menu terminal
+            manualByMenu terminal manual
+            settled terminal ["alpha | Manual | err | index-blocked", "(D)etails"]
+            writeFile marker ""
+            send terminal "u" >> menu terminal
+            settled terminal ["alpha | Manual | err | index-blocked", "alpha | Status | err | fatal: status-blocked"]
+            let checkFrame expected = do
+                  frame <- screen terminal
+                  let lines' = C.lines frame
+                      table = takeWhile (\row -> not (B.null row || " | " `B.isInfixOf` row)
+                        && not (any (`B.isPrefixOf` row) ["Showing ", "(D)etails", "(F)ilter"])) (drop 4 lines')
+                  assertBool (C.unpack frame) (screenLineCount 120 frame < height)
+                  assertBool (C.unpack frame) (any (\row -> "alpha " `B.isPrefixOf` row && "err" `elem` C.words row) table)
+                  if expected > length table
+                    then assertBool (C.unpack frame) (("Showing " <> C.pack (show (length table)) <> " of "
+                      <> C.pack (show expected) <> " selected repositories") `elem` lines')
+                    else assertBool (C.unpack frame) (not (any (B.isPrefixOf "Showing ") lines'))
+            checkFrame (if many then 8 else 1 :: Int)
+            checkRow terminal "alpha" "main"
+            readDetails terminal ["alpha | Manual | err", "index-blocked", "alpha | Status | err", "status-blocked"]
+            send terminal "d" >> menu terminal
+            checkFrame (if many then 8 else 1 :: Int)
+            when many $ do
+              filterBy terminal "n" "alpha"
+              checkFrame 1
+              clearFilters terminal
+              checkFrame 8
+            removeFile marker
+            forgetCalls sandbox
+            send terminal "u" >> menu terminal
+            recovered <- screen terminal
+            assertBool (C.unpack recovered) ("alpha | Manual | err | index-blocked" `B.isInfixOf` recovered
+              && not ("alpha | Status | err" `B.isInfixOf` recovered))
+            targetCalls <- refreshes sandbox
+            assertBool "the fresh next Update reached the repository" (repoPath first `elem` targetCalls)
+  , testCase "a compact publish failure and its notice fit the short ready frame" $
+      forM_ [False, True] $ \debug -> withSandbox $ \sandbox -> do
+        repo <- newRepo sandbox "alpha"
+        let path = repoPath repo
+        write path "a" "modified\n"
+        writeHook (path </> ".git") "pre-commit" ["echo 'fatal: hook-blocked' >&2; exit 1"]
+        before <- snapshot sandbox path
+        withProductWindow 11 120 sandbox ["--debug" | debug] $ \terminal -> do
+          menu terminal
+          _ <- ask terminal "blocked"
+          forgetCalls sandbox
+          _ <- confirmed terminal
+          settled terminal ["alpha | Commit & Push | err", "hook-blocked", "(D)etails"]
+          checkRow terminal "alpha" "err"
+          ready <- screen terminal
+          assertBool (C.unpack ready) (screenLineCount 120 ready < 11)
+          readDetails terminal ["Commit & Push:", "commit not created", "fatal: hook-blocked"]
+          send terminal "d" >> menu terminal
+          snapshot sandbox path >>= assertUnchanged "index, worktree and refs" before
+          calls <- recordedCalls sandbox
+          publishWrites calls @?= [["commit", "-a", "-m", "blocked"]]
+          send terminal "q"
+          waitExit terminal >>= (@?= ExitSuccess)
+  , testCase "mixed real fetch keeps the specific failure through Update and clears it on a relevant retry" $
       withSandbox $ \sandbox -> do
         good <- newRepo sandbox "good-fetch"
         bad <- newRepo sandbox "bad-fetch"
@@ -2579,7 +2648,8 @@ publishTransportTests = testGroup "publication transport"
           settled terminal ["failing | Commit & Push | err", "rejected | Commit & Push | err", "green | Status | err"]
   , testCase "compact publish reports the incomplete feed stage and its real index effects" $
       forM_ [(False, "none"), (True, "none"), (True, "stderr"), (True, "stdout"),
-        (True, "long"), (True, "tool"), (True, "record"), (True, "malformed" :: String)] $ \(cleanup, readbackFault) ->
+        (True, "long"), (True, "tool"), (True, "record"), (True, "prefix"), (True, "unterminated"),
+        (True, "malformed" :: String)] $ \(cleanup, readbackFault) ->
         withSandbox $ \sandbox -> do
           repo <- newRepo sandbox "alpha"
           let path = repoPath repo
@@ -2598,12 +2668,21 @@ publishTransportTests = testGroup "publication transport"
                 "tool" -> ("exec cat .git 2>&1; fi", "stdout | cat: .git: Is a directory")
                 "record" -> ("printf 'false-index-path\\0error: false-index-note\\n'; exit 67; fi",
                   "stdout | Unclassified stdout was withheld")
+                "prefix" -> ("\"$root/bin/real-git\" ls-files -z --cached | head -c 26; exit 67; fi",
+                  "stdout | Unclassified stdout was withheld")
+                "unterminated" -> ("printf 'cat: ./missing: No such file or directory'; exit 67; fi",
+                  "stdout | Unclassified stdout was withheld")
                 _ -> ("printf 'invalid-index-record BEGIN-QUERY-CREDENTIAL-END'; exit 0; fi",
                   "Git ls-files returned incomplete or invalid index data")
           when unreadable $ do
             _ <- fixtureGit sandbox path ["config", "remote.origin.pushurl",
               "file://owner:BEGIN-QUERY-%43REDENTIAL-END@localhost" ++ repoRemote repo]
             return ()
+          when (readbackFault == "prefix") $ do
+            write path "0notes/file exists locally-suffix" "unchanged tracked fixture\n"
+            commitAll sandbox path "tracked before rollback"
+            originalListing <- fixtureGit sandbox path ["ls-files", "-z", "--cached"]
+            B.take 26 originalListing @?= "0notes/file exists locally"
           write path "a" "change\n"
           forM_ ("alpha" : files) $ \name -> write path name ""
           writeHook (path </> ".git") "pre-commit"
@@ -2666,7 +2745,8 @@ publishTransportTests = testGroup "publication transport"
               assertQueryCanariesHidden terminal
               raw <- transcript terminal
               assertBool "machine index contents reached the terminal" $
-                not (any (`B.isInfixOf` raw) ["invalid-index-record", "false-index-path", "false-index-note", "said nothing"])
+                not (any (`B.isInfixOf` raw) ["invalid-index-record", "false-index-path", "false-index-note", "said nothing",
+                  "0notes/file exists locally", "cat: ./missing: No such file or directory"])
   , testCase "partial index cleanup is reported and never retried" $
       withSandbox $ \sandbox -> do
         repo <- newRepo sandbox "cleanup-prefix"

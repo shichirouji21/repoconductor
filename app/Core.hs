@@ -483,13 +483,16 @@ redraw charset fresh page = do
       inOrder = sortOn (\(_, entry) -> (earlier entry, Down (resultState (latestReport entry)))) entries
       (attention, good) = partition ((/= Succeeded) . resultState . latestReport . snd) inOrder
       body = concatMap (expanded entryTitle) attention ++ detailNotice ++ concatMap (expanded entryTitle) good
-      menu = lines mainOptions
+      menu = lines mainOptions ++ [""]
+      tightMenu = filter (not . null) menu
       tableHead = [header, "", tableHeader widths, ""]
-      selectionLine = "Showing " ++ show (length rowLines) ++ " of " ++ show (length rowLines) ++ " selected repositories"
-      reserved = tableHead ++ [selectionLine, "", "(D)etails"] ++ menu ++ [""]
-      mainRoom = max 1 (height - screenRows width reserved)
-      (table, shownBody, overflow)
-        | fits width mainRoom (rowLines ++ body) = (rowLines, body, False)
+      -- Printing the last newline advances the cursor to a further row.
+      frameRoom = max 0 (height - 1)
+      hasDetails = not (null tableDetails) || any (not . null . detail . latestReport . snd) entries
+      detailsLink = "(D)etails"
+      fullFrame = tableHead ++ rowLines ++ [""] ++ body ++ [detailsLink | hasDetails] ++ menu
+      (dashboard, overflow)
+        | fits width frameRoom fullFrame = (fullFrame, False)
         | otherwise =
             let compact (path, entry) =
                   let heading = compactTitle path entry
@@ -499,7 +502,7 @@ redraw charset fresh page = do
                         _ -> rankCauses causes
                       distinct = distinctCauses ranked
                       (row, remaining) = compactCauses width heading distinct
-                  in (row, map (associated path entry . labelCause) remaining)
+                  in (row, [(cause, associated path entry (labelCause cause)) | cause <- remaining])
                 associated path entry fact =
                   let heading = compactTitle path entry
                       room = width - lineWidth heading - 3
@@ -511,30 +514,56 @@ redraw charset fresh page = do
                   first : _ -> ([clipLine width first], False)
                   [] -> ([], False)
                 currentUnits = currentRows ++ noticeHead
-                tableReserve = if null rowLines then 0 else min (screenRows width rowLines) (max 1 (mainRoom `div` 3))
-                reportCapacity = mainRoom - tableReserve
-                reportNotice
-                  | not publicationNotice = []
-                  | fits width (reportCapacity - screenRows width currentUnits) detailNotice = detailNotice
-                  | otherwise = ["Commit & Push:"]
-                facts (path, entry) = let report = latestReport entry
-                                      in map (associated path entry) (captureWarnings report ++ outcomeFacts report)
+                olderUnits = map (fst . compact) older
+                facts field (path, entry) = map (associated path entry) (field (latestReport entry))
                 extra (path, entry) =
                   let report = latestReport entry
                       shown = Set.fromList (summary report ++ captureWarnings report ++ outcomeFacts report)
                   in map (associated path entry) (filter (`Set.notMember` shown) (detail report))
                 previews = if optionDebug (options state) then concatMap extra (current ++ good) else []
-                reportRows = currentUnits ++ reportNotice ++ concat otherCauses ++ map (fst . compact) older
-                  ++ concatMap facts current ++ previews ++ map (clipLine width) (concatMap brief good)
-                displayed = fitLines width reportCapacity reportRows
-                reportRoom = screenRows width displayed
-                prioritized =
-                  [getPrint charset widths (captions Map.! path) row | (path, row) <-
-                    sortOn (Down . settledResult . fst) (Map.toAscList marked)]
-            in (fitLines width (mainRoom - reportRoom) prioritized, displayed, True)
-      scope = ["Showing " ++ show (length table) ++ " of " ++ show (length rowLines)
-        ++ " selected repositories" | length table < length rowLines]
-      more = overflow || not (null tableDetails) || any (not . null . detail . latestReport . snd) entries
+                (additional, supplemental) = partition ((< RepeatedLine) . importance . fst) (concat otherCauses)
+                supporting = map snd additional ++ concatMap (facts captureWarnings) current ++ olderUnits
+                metadata = map snd supplemental ++ concatMap (facts outcomeFacts) current ++ previews
+                  ++ map (clipLine width) (concatMap brief good)
+                orderedRows = sortOn (Down . settledResult . fst) (Map.toAscList marked)
+                prioritized = map printRow orderedRows
+                printRow (path, row) = getPrint charset widths (captions Map.! path) row
+                tableCost = screenRows width prioritized
+                firstRowCost = screenRows width (take 1 prioritized)
+                markedCost = screenRows width (map printRow (takeWhile ((/= Succeeded) . settledResult . fst) orderedRows))
+                noticeTitle = ["Commit & Push:" | publicationNotice]
+                scope table =
+                  ["Showing " ++ show (length table) ++ " of " ++ show (length rowLines)
+                    ++ " selected repositories" | length table < length rowLines]
+                layout heading gap footer =
+                  let available = frameRoom - screenRows width (heading ++ gap ++ [detailsLink] ++ footer)
+                      place countSpace =
+                        let room = max 0 (available - screenRows width countSpace)
+                            primary = fitLines width (room - firstRowCost) (currentUnits ++ noticeTitle)
+                            markedSpace = min (room - screenRows width primary) (max firstRowCost markedCost)
+                            reportNotice
+                              | not publicationNotice = []
+                              | fits width (room - markedSpace - screenRows width currentUnits) detailNotice = detailNotice
+                              | otherwise = noticeTitle
+                            important = currentUnits ++ reportNotice ++ supporting
+                            protected = fitLines width (room - markedSpace) important
+                            tableReserve = min tableCost (room - screenRows width protected)
+                            visibleReports = fitLines width (room - tableReserve) (important ++ metadata)
+                            visibleTable = fitLines width (room - screenRows width visibleReports) prioritized
+                        in (visibleTable, visibleReports)
+                      (withoutScope, _) = place []
+                      (table, displayed) = place (scope withoutScope)
+                      score = ( length (filter (`elem` currentUnits) displayed)
+                              , length (filter (`elem` olderUnits) displayed)
+                              , publicationNotice && "Commit & Push:" `elem` displayed
+                              , not (null displayed) )
+                  in (score, heading ++ table ++ scope table ++ gap ++ displayed ++ [detailsLink] ++ footer)
+                choose best smaller = if fst smaller > fst best then smaller else best
+                spaced = layout tableHead [""] menu
+                tighter = [ layout tableHead [""] tightMenu, layout tableHead [] tightMenu
+                          , layout (filter (not . null) tableHead) [] tightMenu ]
+            in (snd (List.foldl' choose spaced tighter), True)
+      more = overflow || hasDetails
       referencedPaths = concatMap repositoryDetails tableDetails
       repositoryDetails path =
         let status = visible Map.! path
@@ -545,15 +574,26 @@ redraw charset fresh page = do
         ++ concatMap (expanded referencedTitle) good
         ++ (if overflow then "Repositories" : map stripColors rowLines else [])
         ++ (if null referencedPaths then [] else "Repository paths" : referencedPaths))
-      pageRoom = max 1 (height - length menu - 7)
+      controls = "(N)ext, (P)revious, (D)ashboard"
+      pageTitle n m = "Details " ++ show n ++ "/" ++ show m
+      styledHead title = [header, "", title, ""]
+      tightHead title = [header, title]
+      styledFooter = ["", controls] ++ menu
+      tightFooter = controls : tightMenu
+      detailRoom heading footer = frameRoom - screenRows width (heading (pageTitle textLimit textLimit) ++ footer)
+      textLimit = max 1 (length detailBody)
+      (detailHeading, detailFooter)
+        | detailRoom styledHead styledFooter > 0 = (styledHead, styledFooter)
+        | detailRoom styledHead tightFooter > 0 = (styledHead, tightFooter)
+        | otherwise = (tightHead, tightFooter)
+      pageRoom = max 1 (detailRoom detailHeading detailFooter)
       lastPage = max 1 ((length detailBody + pageRoom - 1) `div` pageRoom)
       pageNumber = min lastPage page
       top
-        | pageNumber > 0 = [header, "", "Details " ++ show pageNumber ++ "/" ++ show lastPage, ""]
+        | pageNumber > 0 = detailHeading (pageTitle pageNumber lastPage)
             ++ take pageRoom (drop ((pageNumber - 1) * pageRoom) detailBody)
-            ++ ["", "(N)ext, (P)revious, (D)ashboard"]
-        | otherwise = tableHead ++ table
-            ++ scope ++ [""] ++ shownBody ++ ["(D)etails" | more]
+            ++ detailFooter
+        | otherwise = dashboard
   liftIO $ do
     putStr clearScreen
     if mode state == "normal" then mapM_ putStrLn top
@@ -636,7 +676,6 @@ redraw charset fresh page = do
           process NoWork
     getFeedback more pageNumber _ = do
       shown <- notice <$> get
-      liftIO $ putStrLn mainOptions
       userAction <- liftIO $ if fresh || maybe False noticeFreshKey shown
         then getFreshKey >>= maybe (ioError (mkIOError eofErrorType "the main menu" Nothing Nothing)) return
         else getSingleChar

@@ -8,7 +8,7 @@ import qualified Data.ByteString as B
 import qualified Data.ByteString.Char8 as C
 import Data.Char (toLower)
 import qualified Data.Set as Set
-import Capture (CommandResult(..), Captured(..), InputStatus(..))
+import Capture (CommandResult(..), Captured(..), InputStatus(..), ReadbackFormat(..))
 import System.Exit (ExitCode(..))
 import Publish.Decide
 import Publish.Git
@@ -69,7 +69,7 @@ commit mutate how message directory plan = do
   where
     added = [changePath change | change <- planChanges plan, changeOrigin change == FromUntracked]
     readStaging = do
-      listing <- readback how directory ["ls-files", "-z", "--cached"]
+      listing <- readback PathReadback how directory ["ls-files", "-z", "--cached"]
       return $ case listing of
         Left reason -> PossiblyStaged added reason
         Right bytes | B.null bytes -> Staged []
@@ -81,7 +81,7 @@ commit mutate how message directory plan = do
     stillStaged
       | null added = return (Staged [])
       | otherwise = do
-          listing <- readback how directory
+          listing <- readback PathReadback how directory
             ["diff-index", "--cached", "--raw", "-z", "--no-abbrev", "--no-renames", "--ignore-submodules=none", "HEAD", "--"]
           return $ case listing of
             Left reason -> PossiblyStaged added reason
@@ -120,17 +120,17 @@ push mutate how directory plan new = do
     found -> NotPushed new (HeldBack found) <$> ahead
   where
     ahead = do
-      response <- readback how directory ["rev-list", "--count", planUpstream plan <> ".." <> planBranch plan]
+      response <- readback CountReadback how directory ["rev-list", "--count", planUpstream plan <> ".." <> planBranch plan]
       return $ response >>= \text -> case C.readInt (C.strip text) of
         Just (count, rest) | B.null rest, count >= 0 -> Right count
         _ -> Left "Git rev-list returned an invalid ahead count"
 
-readback :: Git -> FilePath -> [ByteString] -> IO (Either Trouble ByteString)
-readback how directory arguments = do
+readback :: ReadbackFormat -> Git -> FilePath -> [ByteString] -> IO (Either Trouble ByteString)
+readback format how directory arguments = do
   result <- git how directory arguments
   return $ case machineResponse result of
     Right (ExitSuccess, text) -> Right text
-    _ -> Left (readbackComplaint result)
+    _ -> Left (readbackComplaint format result)
 
 -- | The commit as it really is, compared with the HEAD it was meant to follow.
 inspect :: Git -> FilePath -> CommitId -> CommitId -> IO NewCommit
