@@ -3166,7 +3166,7 @@ publishTransportTests = testGroup "publication transport"
           assertBool (show calls) (any (\(Call _ args) -> "MERGE_HEAD" `elem` args) calls)
           publishWrites calls @?= []
   , testCase "operation probes require trustworthy evidence in preview and confirmed revalidation" $
-      forM_ [("MERGE_HEAD", "stderr"), ("CHERRY_PICK_HEAD", "stdout"), ("REVERT_HEAD", "held"), ("MERGE_HEAD", "ambiguous")]
+      forM_ [("MERGE_HEAD", "stderr" :: String), ("CHERRY_PICK_HEAD", "stdout"), ("REVERT_HEAD", "held"), ("MERGE_HEAD", "ambiguous")]
         $ \(marker, fault) -> withSandbox $ \sandbox -> do
           repo <- newRepo sandbox "queried"
           let path = repoPath repo
@@ -3194,7 +3194,7 @@ publishTransportTests = testGroup "publication transport"
                 remoteBefore <- remoteReferences sandbox (repoRemote repo)
                 forgetCalls sandbox
                 withHolderCleanup sandbox $ do
-                  action
+                  void action
                   when (fault == "held") (holderLive sandbox)
                   snapshot sandbox path >>= assertUnchanged "operation refusal preserves worktree, index and refs" before
                   remoteReferences sandbox (repoRemote repo) >>= (@?= remoteBefore)
