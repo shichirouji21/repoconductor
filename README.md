@@ -227,7 +227,7 @@ sudo install -Dm644 completions/repoconductor.fish /usr/share/fish/vendor_comple
 
 A failed action stays marked after status refresh. The report names the repository, operation and cause even if the repository is filtered out. A failed refresh has its own report and leaves the previous counts in place. A later action that runs for the same repository replaces its previous action result. Update replaces status results only.
 
-Short results appear above the main menu. Use `D` when Details is offered to read retained output, with `N` and `P` to move between pages. Output is labelled by stream and terminal controls are escaped. A truncation message marks omitted output. An incomplete capture warning means a pipe could not be read to the end. A command can exit successfully with that warning.
+Short results appear above the main menu. Use `D` when Details is offered to read retained output, with `N` and `P` to move between pages. When the table is too long for the menu, Details also lists the full filtered selection, and actions still apply to that selection. Output is labelled by stream and terminal controls are escaped. A truncation message marks omitted output. An incomplete capture warning means a pipe could not be read to the end. A command can exit successfully with that warning.
 
 After startup or other work, wait for the next menu before pressing a key. RepoConductor discards earlier input at the menu boundary. Commit & Push also requires a fresh confirmation at every preview.
 

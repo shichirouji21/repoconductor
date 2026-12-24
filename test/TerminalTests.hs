@@ -20,7 +20,10 @@ import System.Posix.Files (createSymbolicLink, setFileMode)
 import System.Posix.Signals (nullSignal, sigKILL, signalProcess)
 import Fixtures
 import OS (getFreshKey, getSingleChar)
+import Publish.Decide (decide)
+import Publish.Git (observe, openGitIn)
 import Publish.Model
+import qualified Publish.Run as PublishRun
 import Sandbox
 import SandboxTests (alterations, leftNamed)
 import Terminal
@@ -426,6 +429,9 @@ scenarioTests = testGroup "scenarios"
               , "      1 untracked file, not included"
               , ""
               , "Publish 2 repositories, tracked files only? y = yes, u = include untracked files, any other key = cancel: " ]
+        let visited = sort [directory | Call directory ["rev-parse", "--show-toplevel"] <- calls]
+        assertEqual ("tracked preview began observing each candidate: " ++ show calls)
+          (sort (map repoPath [one, two, clean])) visited
         assertEqual ("tracked preview Git calls: " ++ show calls) expected text
         before <- snapshot sandbox (repoPath clean)
         report <- confirmed terminal
@@ -1345,6 +1351,36 @@ dashboardIntegrationTests = testGroup "settled dashboard"
           assertBool (C.unpack frame) (all (`elem` left) ["  stdout | left stdout", "  stderr | left stderr"])
           refreshes sandbox >>= (@?= sort [scanRoot sandbox </> "left/project", scanRoot sandbox </> "right/project"
             , scanRoot sandbox </> "left/project", scanRoot sandbox </> "right/project"])
+  , testCase "Manual reaches a fresh menu with EOF, no tty, and a live pipe holder" $
+      withSandbox $ \sandbox -> do
+        repo <- newRepo sandbox "held-manual"
+        let path = repoPath repo
+        write path "hold" (C.unlines
+          [ "if IFS= read -r line; then exit 39; fi"
+          , "if ( : < /dev/tty ) 2>/dev/null; then exit 38; fi"
+          , "(n=0; while [ ! -f release ] && [ \"$n\" -lt 400 ]; do n=$((n+1)); sleep 0.02; done; : > retired) &"
+          , "echo $! > holder.pid"
+          , "echo EOF-and-no-tty; echo descriptor-held-witness >&2"
+          ])
+        withProduct sandbox [] $ \terminal -> do
+          let releaseHeld = do
+                write path "release" ""
+                recorded <- doesFileExist (path </> "holder.pid")
+                when recorded $ void $ eventually "Manual fixture holder to retire" (appeared (path </> "retired"))
+          menu terminal
+          (do
+            manualByMenu terminal "sh hold"
+            settled terminal ["held-manual | Manual | err", "Exited successfully"
+              , "stdout | EOF-and-no-tty", "stderr | descriptor-held-witness", "capture incomplete"]
+            pid <- read <$> readFile (path </> "holder.pid")
+            signalProcess nullSignal pid
+            doesFileExist (path </> "retired") >>= (@?= False)
+            send terminal "a"
+            waitFor terminal "(M)anual"
+            waitKeyRead terminal
+            send terminal "x" >> menu terminal
+            ) `onException` void (try releaseHeld :: IO (Either SomeException ()))
+          releaseHeld
   , testCase "Debug and Details retain repeated stream lines in order" $
       withSandbox $ \sandbox -> do
         _ <- newRepo sandbox "repeated"
@@ -1654,6 +1690,40 @@ publishTransportTests = testGroup "publication transport"
           refreshes sandbox >>= (@?= sort (map repoPath repositories))
           send terminal "x" >> menu terminal
           settled terminal ["failing | Commit & Push | err", "rejected | Commit & Push | err", "green | Status | err"]
+  , testCase "partial index cleanup is reported and never retried" $
+      withSandbox $ \sandbox -> do
+        repo <- newRepo sandbox "cleanup-prefix"
+        let path = repoPath repo
+            remainder = sort ["many/" ++ show n ++ replicate 225 'a' | n <- [1 .. 4200 :: Int]]
+        forM_ ("alpha" : remainder) $ \name -> write path name ""
+        writeHook (path </> ".git") "pre-commit" ["echo rejected-before-cleanup >&2; exit 1"]
+        installGitWrapper sandbox
+          [ "if [ \"$1 $2 $3 $4\" = 'update-index --force-remove -z --stdin' ]; then"
+          , "  printf '%s\\0' \"$PWD\" \"$@\" > \"$root/calls/$$\""
+          , "  dd bs=1 count=6 2>/dev/null | \"$root/bin/real-git\" update-index --force-remove -z --stdin"
+          , "  exit \"$?\"; fi" ]
+        how <- openGitIn (sandboxRoot sandbox </> "bin/git") (productEnvironment sandbox)
+          >>= either (assertFailure . C.unpack) return
+        facts <- observe how path
+        plan <- case decide WithUntracked facts of
+          Publish offer -> return offer
+          other -> assertFailure (show other)
+        expectedHead <- fixtureGit sandbox path ["rev-parse", "HEAD"]
+        expectedRemote <- fixtureGit sandbox (repoRemote repo) ["show-ref"]
+        forgetCalls sandbox
+        outcome <- PublishRun.publish how WithUntracked "commit is refused" path plan
+        case outcome of
+          IncompleteIndexInput (Just (NotCommitted why [])) _ (Staged affected) -> do
+            assertBool (C.unpack why) ("rejected-before-cleanup" `B.isInfixOf` why)
+            affected @?= map C.pack remainder
+          other -> assertFailure (show other)
+        staged <- fixtureGit sandbox path ["diff", "--cached", "--name-only", "-z"]
+        filter (not . B.null) (B.split 0 staged) @?= map C.pack remainder
+        fixtureGit sandbox path ["rev-parse", "HEAD"] >>= (@?= expectedHead)
+        fixtureGit sandbox (repoRemote repo) ["show-ref"] >>= (@?= expectedRemote)
+        calls <- recordedCalls sandbox
+        length (filter (== ["update-index", "--force-remove", "-z", "--stdin"]) (publishWrites calls)) @?= 1
+        assertBool (show calls) (not (any (elem "push") (publishWrites calls)))
   , testCase "known secret fragments and unknown authorities stay masked at both stream retention cuts" $
       withSandbox $ \sandbox -> do
         repo <- newRepo sandbox "masked"
