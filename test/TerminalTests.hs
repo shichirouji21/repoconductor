@@ -1429,7 +1429,7 @@ dashboardIntegrationTests = testGroup "settled dashboard"
           menu terminal
           (do
             manualByMenu terminal "sh hold"
-            settled terminal ["held-manual | Manual | err", "Exited successfully"
+            settled terminal ["held-manual | Manual | warn", "Exited successfully (capture incomplete)"
               , "stdout | EOF-and-no-tty", "stderr | descriptor-held-witness", "capture incomplete"]
             pid <- read <$> readFile (path </> "holder.pid")
             signalProcess nullSignal pid
@@ -1942,7 +1942,7 @@ checkActionSucceeded terminal name operation = do
       matching = [C.words row | row <- tableRows, take 1 (C.words row) == [name]]
   assertBool (C.unpack frame) (heading `elem` lines' && (heading <> " | err") `notElem` lines')
   case matching of
-    [row] -> assertBool (C.unpack frame) ("err" `notElem` row)
+    [row] -> assertBool (C.unpack frame) ("err" `notElem` row && "warn" `notElem` row)
     _ -> assertFailure (C.unpack frame)
 
 refreshes :: Sandbox -> IO [FilePath]
@@ -2064,7 +2064,89 @@ manualCollisions = testGroup "Manual shell collisions" (map comparison cases)
 
 publishTransportTests :: TestTree
 publishTransportTests = testGroup "publication transport"
-  [ testCase "Git applies a full path prefix then closes an incomplete add feed" $
+  [ testCase "a successful Manual mutation with an incomplete capture warns beside a failed status" $
+      withSandbox $ \sandbox -> do
+        repo <- newRepo sandbox "alpha"
+        let file = repoPath repo </> "a"
+            statusMarker = sandboxRoot sandbox </> "fail-status"
+            command = C.unwords
+              [ "root=$GIT_CEILING_DIRECTORIES; printf 'mutated\\n' >> a;"
+              , "printf 'completed-work\\n'; printf 'noted-before-exit\\n' >&2;"
+              , "(" <> C.pack holder <> ") >/dev/null & echo $! > \"$root/holder.pid\"; exit 0" ]
+        installGitWrapper sandbox
+          [ "if [ \"$3\" = status ] && [ -f \"$root/fail-status\" ]; then"
+          , "  echo 'fatal: status competition' >&2; exit 64; fi" ]
+        forM_ [False, True] $ \debug -> withProductWindow 13 80 sandbox ["--debug" | debug] $ \terminal -> do
+          menu terminal
+          forM_ [False, True] $ \competing -> do
+            when competing (writeFile statusMarker "")
+            original <- B.readFile file
+            clearHolder sandbox
+            withHolderCleanup sandbox $ do
+              manualByMenu terminal command
+              settled terminal (["alpha | Manual | warn | Succeeded (capture incomplete)"]
+                ++ [text | competing, text <- ["alpha | Status | err", "status competition"]])
+              holderLive sandbox
+              checkRow terminal "alpha" (if competing then "err" else "warn")
+              B.readFile file >>= (@?= original <> "mutated\n")
+              ready <- screen terminal
+              assertBool (C.unpack ready) (screenLineCount 80 ready <= 13)
+              readDetails terminal
+                [ "  Exited successfully (capture incomplete)\n  stdout | completed-work\n  stderr | noted-before-exit"
+                , "stderr | capture incomplete: pipe still open after exit" ]
+              send terminal "d" >> menu terminal
+            when competing $ do
+              removeFile statusMarker
+              send terminal "u" >> menu terminal
+              checkRow terminal "alpha" "warn"
+            manualByMenu terminal "printf 'clean replacement\\n'"
+            settled terminal ["alpha | Manual", "clean replacement"]
+            checkActionSucceeded terminal "alpha" "Manual"
+          manualByMenu terminal "kill -TERM $$"
+          settled terminal ["alpha | Manual | err", "Terminated by signal 15"]
+  , testCase "a successful built-in switch warns, and incomplete status leaves earlier counts" $
+      withSandbox $ \sandbox -> do
+        repo <- newRepo sandbox "alpha"
+        let path = repoPath repo
+            statusMarker = sandboxRoot sandbox </> "hold-status"
+        _ <- fixtureGit sandbox path ["branch", "topic"]
+        installGitWrapper sandbox
+          [ "if { [ \"$1\" = switch ] && [ \"$3\" = topic ]; } || { [ \"$3\" = status ] && [ -f \"$root/hold-status\" ]; }; then"
+          , "  \"$root/bin/git-recorder\" \"$@\" || exit \"$?\""
+          , "  echo 'diagnostic before exit' >&2"
+          , "  (" ++ holder ++ ") >/dev/null & echo $! > \"$root/holder.pid\"; exit 0; fi" ]
+        withProductWindow 13 80 sandbox [] $ \terminal -> do
+          menu terminal
+          withHolderCleanup sandbox $ do
+            promptBy terminal [("a", "(S)witch"), ("s", "Branch:")]
+            send terminal "topic\r" >> menu terminal
+            settled terminal ["alpha | Switch | warn | Succeeded (capture incomplete)"]
+            holderLive sandbox
+            checkRow terminal "alpha" "warn"
+            fixtureGit sandbox path ["branch", "--show-current"] >>= (@?= "topic")
+            calls <- recordedCalls sandbox
+            length [() | Call from ["switch", "--", "topic"] <- calls, from == path] @?= 1
+            clear <- screen terminal
+            assertBool (C.unpack clear) (screenLineCount 80 clear <= 13)
+          clearHolder sandbox
+          write path "a" "modified while counts are stale\n"
+          writeFile statusMarker ""
+          withHolderCleanup sandbox $ do
+            send terminal "u" >> menu terminal
+            settled terminal ["alpha | Status | err | Status data unavailable (capture incomplete)"]
+            holderLive sandbox
+            checkRow terminal "alpha" "ok"
+            checkRow terminal "alpha" "err"
+            readDetails terminal ["alpha | Switch | warn", "stderr | diagnostic before exit"]
+            send terminal "d" >> menu terminal
+          removeFile statusMarker
+          send terminal "u" >> menu terminal
+          checkRow terminal "alpha" "1"
+          checkRow terminal "alpha" "warn"
+          promptBy terminal [("a", "(S)witch"), ("s", "Branch:")]
+          send terminal "main\r" >> menu terminal
+          checkActionSucceeded terminal "alpha" "Switch"
+  , testCase "Git applies a full path prefix then closes an incomplete add feed" $
       incompleteAdd False False
   , testCase "a descendant holding stdin cannot delay a known partial add or permit a commit" $
       incompleteAdd True False
@@ -2101,21 +2183,40 @@ publishTransportTests = testGroup "publication transport"
       withSandbox $ \sandbox -> do
         repo <- newRepo sandbox "pushed"
         let path = repoPath repo
-        write path "a" "changed\n"
+            forceStatus = sandboxRoot sandbox </> "fail-status"
         installGitWrapper sandbox
-          [ "if [ \"$1\" = push ]; then"
+          [ "if [ \"$3\" = status ] && [ -f \"$root/fail-status\" ]; then"
+          , "  echo 'fatal: status competition' >&2; exit 64; fi"
+          , "if [ \"$1\" = push ]; then"
           , "  \"$root/bin/git-recorder\" \"$@\" || exit \"$?\""
           , "  printf 'second stream after push witness\\n' >&2"
-          , "  (" ++ holder ++ ") & echo $! > \"$root/holder.pid\"; exit 0; fi" ]
-        withProduct sandbox [] $ \terminal -> withHolderCleanup sandbox $ do
-          menu terminal
-          _ <- ask terminal "published"
-          _ <- confirmed terminal
-          settled terminal ["pushed | Commit & Push", "and pushed to origin/main", "capture incomplete"]
-          holderLive sandbox
-          assertPublished sandbox repo [("a", Modified)]
-          calls <- recordedCalls sandbox
-          length [() | Call from ("push" : _) <- calls, from == path] @?= 1
+          , "  (" ++ holder ++ ") >/dev/null & echo $! > \"$root/holder.pid\"; exit 0; fi" ]
+        forM_ [(50, False), (13, False), (13, True)] $ \(height, debug) -> do
+          write path "a" (C.pack ("changed in " ++ show (height, debug) ++ "\n"))
+          forgetCalls sandbox
+          clearHolder sandbox
+          withProductWindow height 80 sandbox ["--debug" | debug] $ \terminal -> withHolderCleanup sandbox $ do
+            menu terminal
+            _ <- ask terminal "published"
+            when (height == 13) (writeFile forceStatus "")
+            send terminal "y" >> menu terminal
+            if height == 13
+              then do
+                settled terminal ["pushed | Commit & Push | warn | Published (capture incomplete)",
+                  "pushed | Status | err", "status competition"]
+                checkRow terminal "pushed" "err"
+                ready <- screen terminal
+                assertBool (C.unpack ready) (screenLineCount 80 ready <= 13)
+              else do
+                settled terminal ["pushed | Commit & Push | warn", "Published (capture incomplete)", "and pushed to origin/main"]
+                checkRow terminal "pushed" "warn"
+            holderLive sandbox
+            assertPublished sandbox repo [("a", Modified)]
+            calls <- recordedCalls sandbox
+            length [() | Call from ("push" : _) <- calls, from == path] @?= 1
+            readDetails terminal ["Commit & Push:", "and pushed to origin/main",
+              "Push | stderr | second stream after push witness", "Push | stderr | capture incomplete: pipe still open after exit"]
+            when (height == 13) (removeFile forceStatus)
   , testCase "incomplete status-one machine reply is not absence" $
       withSandbox $ \sandbox -> do
         repo <- newRepo sandbox "status-one"
@@ -2309,6 +2410,10 @@ publishTransportTests = testGroup "publication transport"
     holder = ": > \"$root/holder-started\"; n=0;"
       ++ " while [ ! -f \"$root/release-holder\" ] && [ \"$n\" -lt 600 ]; do n=$((n+1)); sleep 0.02; done;"
       ++ " : > \"$root/holder-finished\""
+    clearHolder sandbox = forM_ ["holder-started", "holder-finished", "holder.pid", "release-holder"] $ \name -> do
+      let path = sandboxRoot sandbox </> name
+      there <- doesFileExist path
+      when there (removeFile path)
     withHolderCleanup sandbox action = do
       let settleHolder = do
             writeFile (sandboxRoot sandbox </> "release-holder") ""

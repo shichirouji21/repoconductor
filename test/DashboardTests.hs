@@ -48,7 +48,7 @@ dashboardTests = testGroup "dashboard decisions"
             let action = if actionFailed then failedAction else cleanAction
                 refresh = if refreshFailed then Just failedRefresh else Nothing
                 combined = recordStatus (onAlpha refresh) (recordActions (onAlpha (Just action)) emptyResults)
-            failedAt alpha combined @?= (actionFailed || refreshFailed)
+            (resultAt alpha combined == Failed) @?= (actionFailed || refreshFailed)
             let expected = case (actionFailed, refreshFailed) of
                   (False, True) -> [failedRefresh, cleanAction]
                   (_, True) -> [action, failedRefresh]
@@ -59,7 +59,7 @@ dashboardTests = testGroup "dashboard decisions"
       let bothFailed = recordStatus (onAlpha (Just failedRefresh)) (recordActions (onAlpha (Just failedAction)) emptyResults)
           refreshed = recordStatus (onAlpha Nothing) bothFailed
       reports (recordStatus (onAlpha Nothing) refreshed) @?= [(alpha, Recent False failedAction)]
-      failedAt alpha (recordActions (onAlpha (Just cleanAction)) bothFailed) @?= True
+      resultAt alpha (recordActions (onAlpha (Just cleanAction)) bothFailed) @?= Failed
       reports (recordActions (onAlpha (Just cleanAction)) refreshed) @?= [(alpha, Recent False cleanAction)]
   , testCase "unrelated targets and no work preserve a failure even at a hidden path" $ do
       let known = recordActions (onAlpha (Just failedAction)) emptyResults
@@ -71,7 +71,7 @@ dashboardTests = testGroup "dashboard decisions"
         [(alpha, Recent True failedAction), ("third/alpha", Recent False cleanAction)]
   , testCase "publication attempts replace actions while preview-only candidates and status coexist" $ do
       let known = recordStatus (onAlpha (Just failedRefresh)) (recordActions (onAlpha (Just failedAction)) emptyResults)
-          refused = Report "Commit & Push" True ["changed since the preview"] [] [operationCause "changed since the preview"] [] []
+          refused = Report "Commit & Push" Failed ["changed since the preview"] [] [operationCause "changed since the preview"] [] []
       publicationResult (AsPreviewed (NothingToDo 0 [])) @?= Nothing
       publicationResult (ChangedSince []) @?= Just False
       publicationResult (Published Nothing 1) @?= Just True
@@ -93,10 +93,25 @@ dashboardTests = testGroup "dashboard decisions"
       captureWarnings report @?= ["stdout | output truncated", "stdout | capture incomplete: pipe still open after exit"]
       assertBool "the program cannot clear the screen with a diagnostic" $
         "stdout | \\x1b[2J\\xff" `elem` detail report && not (any (isInfixOf "\ESC") (detail report))
-      map (failed . commandReport Utf8 "Manual")
+      map (resultState . commandReport Utf8 "Manual")
         [ LaunchFailed "missing", Exited (ExitFailure 7) emptyCapture
+        , Exited (ExitFailure (-15)) emptyCapture
         , Exited ExitSuccess (Captured (out { streamTruncated = False }) err Nothing NoFeed)
-        , Exited ExitSuccess emptyCapture ] @?= [True, True, True, False]
+        , Exited ExitSuccess (Captured (out { streamEnd = Complete }) err Nothing NoFeed)
+        , Exited ExitSuccess emptyCapture ] @?= [Failed, Failed, Failed, SucceededWithWarning, Succeeded, Succeeded]
+  , testCase "successful action warnings coexist with failed status and survive its recovery" $ do
+      let output = Captured blank (blank { streamEnd = PipeStillOpen }) Nothing NoFeed
+          warning = commandReport Utf8 "Manual" (Exited ExitSuccess output)
+          warned = recordActions (onAlpha (Just warning)) emptyResults
+          both = recordStatus (onAlpha (Just failedRefresh)) warned
+          recovered = recordStatus (onAlpha Nothing) both
+      resultAt alpha warned @?= SucceededWithWarning
+      resultAt alpha both @?= Failed
+      resultAt alpha recovered @?= SucceededWithWarning
+      reports both @?= [(alpha, Recent False failedRefresh), (alpha, Recent False warning)]
+      lookup alpha (reports (recordActions (Map.singleton "elsewhere" (Just cleanAction)) warned)) @?=
+        Just (Recent True warning)
+      resultAt alpha (recordActions (onAlpha (Just cleanAction)) recovered) @?= Succeeded
   , testCase "ranking can find a real interior diagnostic among longer progress" $ do
       let longer = "loading application resources and repository preferences before continuing with additional checks"
           reason = "cat: settings: No such file or directory"
@@ -132,8 +147,8 @@ dashboardTests = testGroup "dashboard decisions"
   where
     alpha = "left/alpha"
     onAlpha = Map.singleton alpha
-    failedAction = Report "Pull" True ["conflict"] [] [operationCause "conflict"] [] []
-    cleanAction = Report "Pull" False [] [] [] [] []
-    failedRefresh = Report "Status" True ["Git did not start"] [] [operationCause "Git did not start"] [] []
+    failedAction = Report "Pull" Failed ["conflict"] [] [operationCause "conflict"] [] []
+    cleanAction = Report "Pull" Succeeded [] [] [] [] []
+    failedRefresh = Report "Status" Failed ["Git did not start"] [] [operationCause "Git did not start"] [] []
     blank = Stream [] [] False Complete
     emptyCapture = Captured blank blank Nothing NoFeed

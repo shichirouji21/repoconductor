@@ -2,9 +2,9 @@
 module Dashboard
   ( Choice(..), RepoAction(..), TagEdit(..), ActionSelection(..)
   , actionSelection, manualChoice, startupChoice, refreshTargets, actionName, switchArguments
-  , Report(..), Cause(..), CauseSource(..), Importance(..), operationCause, labelCause
+  , Report(..), ReportResult(..), failed, Cause(..), CauseSource(..), Importance(..), operationCause, labelCause
   , rankCauses, Recent(..), Results, emptyResults, recordActions, recordStatus
-  , reports, failedAt, publicationResult, commandReport
+  , reports, resultAt, publicationResult, commandReport
   ) where
 
 import Capture (Captured(..), CommandResult(..), Stream(..), StreamEnd(..))
@@ -213,15 +213,21 @@ evidenceText text = case dropWhile isSpace text of
   '\\' : 't' : more -> evidenceText more
   remaining -> remaining
 
+data ReportResult = Succeeded | SucceededWithWarning | Failed
+  deriving (Eq, Ord, Show)
+
 data Report = Report
   { operation :: String
-  , failed :: Bool
+  , resultState :: ReportResult
   , summary :: [String]
   , detail :: [String]
   , explanations :: [Cause]
   , outcomeFacts :: [String]
   , captureWarnings :: [String]
   } deriving (Eq, Show)
+
+failed :: Report -> Bool
+failed = (== Failed) . resultState
 
 data Recent = Recent
   { earlier :: Bool
@@ -259,13 +265,13 @@ reports :: Results -> [(FilePath, Recent)]
 reports results = failures ++ successes
   where
     allResults =
-      filter (\(_, entry) -> not (earlier entry) || failed (latestReport entry)) (Map.toAscList (actions results))
+      filter (\(_, entry) -> not (earlier entry) || resultState (latestReport entry) /= Succeeded) (Map.toAscList (actions results))
         ++ Map.toAscList (statuses results)
     (failures, successes) = partition (failed . latestReport . snd) allResults
 
-failedAt :: FilePath -> Results -> Bool
-failedAt path results =
-  any (maybe False (failed . latestReport) . Map.lookup path) [actions results, statuses results]
+resultAt :: FilePath -> Results -> ReportResult
+resultAt path results = max (at (actions results)) (at (statuses results))
+  where at = maybe Succeeded (resultState . latestReport) . Map.lookup path
 
 publicationResult :: Outcome -> Maybe Bool
 publicationResult outcome = case outcome of
@@ -277,12 +283,15 @@ commandReport :: Charset -> String -> CommandResult -> Report
 commandReport charset label resultOfCommand = case resultOfCommand of
   LaunchFailed message ->
     let cause = "Could not start: " ++ unwords (showText charset (pathBytes message))
-    in Report label True [cause] [] [operationCause cause] [] []
-  Exited code output -> Report label problem
+    in Report label Failed [cause] [] [operationCause cause] [] []
+  Exited code output -> Report label result
     (exit ++ outBrief ++ errBrief) (exit ++ outFull ++ errFull) explanationsForCommand facts (outNotes ++ errNotes)
     where
-      problem = code /= ExitSuccess || any ((/= Complete) . streamEnd) [capturedOut output, capturedErr output]
-      exit = ["Exited successfully" | code == ExitSuccess && problem] ++ statusText code
+      result
+        | code /= ExitSuccess = Failed
+        | any ((/= Complete) . streamEnd) [capturedOut output, capturedErr output] = SucceededWithWarning
+        | otherwise = Succeeded
+      exit = ["Exited successfully (capture incomplete)" | result == SucceededWithWarning] ++ statusText code
       format source stream =
         let (causes, retained) = renderStream charset source stream
             issue = streamIssue charset (streamEnd stream)
@@ -295,10 +304,11 @@ commandReport charset label resultOfCommand = case resultOfCommand of
       candidates = outCauses ++ errCauses
       issues = catMaybes [outIssue, errIssue]
       explanationsForCommand
-        | code == ExitSuccess && not (null issues) = issues ++ candidates
+        | result == SucceededWithWarning = operationCause "Succeeded (capture incomplete)" : candidates
         | null candidates = issues ++ map operationCause exit
         | otherwise = candidates
-      facts = filter (\text -> operationCause text `notElem` explanationsForCommand) exit
+      facts = [text | result /= SucceededWithWarning, text <- exit
+                    , operationCause text `notElem` explanationsForCommand]
   where
     statusText ExitSuccess = []
     statusText (ExitFailure code)

@@ -7,6 +7,7 @@ data JobState
   | JobPending
   | JobRunning
   | JobOk
+  | JobWarn
   | JobErr String
   deriving (Eq, Show)
 
@@ -15,6 +16,7 @@ jobLabel JobIdle      = ""
 jobLabel JobPending   = "wait"
 jobLabel JobRunning   = "run"
 jobLabel JobOk        = "ok"
+jobLabel JobWarn      = "warn"
 jobLabel (JobErr _)   = "err"
 
 data RepoStatus = RepoStatus {

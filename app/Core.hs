@@ -16,6 +16,7 @@ import Data.IORef (modifyIORef', newIORef, readIORef)
 import Data.List (find, isPrefixOf, mapAccumL, nubBy, partition, sortOn)
 import qualified Data.List as List
 import qualified Data.Map.Strict as Map
+import Data.Ord (Down(..))
 import qualified Data.Set as Set
 import System.Directory (doesDirectoryExist, doesPathExist, getCurrentDirectory, listDirectory, makeAbsolute, pathIsSymbolicLink)
 import System.Exit (ExitCode(..))
@@ -244,7 +245,13 @@ readRepoStatus charset directory = do
       result <- capture (Feed "") MachineStdout (proc "git" ("-C" : directory : args))
       let report = commandReport charset label result
       return $ case result of
-        Exited ExitSuccess output | not (failed report), Just bytes <- completeStdout output -> Right bytes
+        Exited ExitSuccess output
+          | resultState report == SucceededWithWarning ->
+              let reason = "Status data unavailable (capture incomplete)"
+              in Left report { resultState = Failed, summary = reason : summary report, detail = reason : detail report
+                             , explanations = [operationCause reason] }
+          | Just bytes <- completeStdout output -> Right bytes
+          | otherwise -> Left (invalid label "Git returned no complete status data")
         _ -> Left report
     readExactTag oid = do
       let label = "Status exact tag"
@@ -278,10 +285,10 @@ readRepoStatus charset directory = do
            _ -> Left (invalid "Status" "Git returned incomplete or invalid branch status")
 
 invalid :: String -> String -> Report
-invalid label message = Report label True [message] [] [operationCause message] [] []
+invalid label message = Report label Failed [message] [] [operationCause message] [] []
 
 internalFailure :: Charset -> String -> String -> Report
-internalFailure charset label reason = Report label True text [] (map operationCause text) [] []
+internalFailure charset label reason = Report label Failed text [] (map operationCause text) [] []
   where text = showText charset (pathBytes reason)
 
 -- ---------------------------------------------------------------------------
@@ -337,17 +344,25 @@ carryOut charset how message names (Confirmed inclusion decisions) = do
               (outcome, diagnostics) = Map.findWithDefault (AsPreviewed decision, []) directory attempted ]
       report = reportLines charset [(name, plan, outcome) | (_, name, plan, outcome, _) <- entries]
       recorded = Map.fromList
-        [ (directory, fmap (\success -> let body = outcomeLines charset plan outcome
-                                            warnings = concatMap diagnosticWarnings diagnostics
-                                            retained = concatMap diagnosticDetails diagnostics
-                                        in Report "Commit & Push" (not success) (take 3 body ++ warnings) (body ++ retained)
-                                             (publicationCauses charset plan outcome diagnostics) [] warnings)
-                           (publicationResult outcome))
+        [ (directory, fmap (publicationReport plan outcome diagnostics) (publicationResult outcome))
         | (directory, _, plan, outcome, diagnostics) <- entries ]
   put state { outcomes = recordActions recorded (outcomes state), notice = Just (Notice report True) }
   where
     plans = Map.fromList [(directory, plan) | (directory, Publish plan) <- decisions]
     stateOf outcome = if publicationResult outcome == Just True then JobOk else JobErr "publish"
+    publicationReport plan outcome diagnostics success =
+      let warnings = concatMap diagnosticWarnings diagnostics
+          body = ["Published (capture incomplete)" | warned] ++ outcomeLines charset plan outcome
+          warned = success && any ((== SucceededWithWarning) . resultState) diagnostics
+          result
+            | warned = SucceededWithWarning
+            | success = Succeeded
+            | otherwise = Failed
+          causes
+            | warned = [operationCause "Published (capture incomplete)"]
+            | otherwise = publicationCauses charset plan outcome diagnostics
+      in Report "Commit & Push" result (take 3 body ++ warnings) (body ++ concatMap diagnosticDetails diagnostics)
+           causes [] warnings
     diagnosticWarnings report = map ((operation report ++ " | ") ++) (captureWarnings report)
     diagnosticDetails report =
       [operation report ++ " | " ++ line | line <- if null (detail report) then summary report else detail report]
@@ -406,7 +421,10 @@ process choice = do
       Pull -> "Pulling"
       Switch _ -> "Switching"
       _ -> "Running"
-    reportState report = if failed report then JobErr (operation report) else JobOk
+    reportState report = case resultState report of
+      Failed -> JobErr (operation report)
+      SucceededWithWarning -> JobWarn
+      Succeeded -> JobOk
 
 refresh :: Charset -> [FilePath] -> ConductorStateT ()
 refresh charset targets = do
@@ -425,8 +443,12 @@ redraw charset fresh page = do
   let (width, height) = maybe (100, 40) id size
       allRepos = repoMap state
       visible = filterMap allRepos (filters state)
-      marked = Map.mapWithKey (\key old ->
-        old { statusJob = if failedAt key (outcomes state) then JobErr "" else JobIdle }) visible
+      settledResult path = resultAt path (outcomes state)
+      mark old result = old { statusJob = case result of
+        Failed -> JobErr ""
+        SucceededWithWarning -> JobWarn
+        Succeeded -> JobIdle }
+      marked = Map.mapWithKey (\path old -> mark old (settledResult path)) visible
       entries = reports (outcomes state)
       names = Map.fromList (identities charset (scanRoot state) (Map.keys allRepos))
       references = pathReferences allRepos
@@ -436,7 +458,10 @@ redraw charset fresh page = do
       rowLines = rows charset widths captions marked
       detailNotice = maybe [] noticeLines (notice state)
       phaseTitle entry = operation (latestReport entry)
-        ++ (if earlier entry then " (earlier)" else "") ++ if failed (latestReport entry) then " | err" else ""
+        ++ (if earlier entry then " (earlier)" else "") ++ case resultState (latestReport entry) of
+          Failed -> " | err"
+          SucceededWithWarning -> " | warn"
+          Succeeded -> ""
       entryTitle path entry = names Map.! path ++ " | " ++ phaseTitle entry
       referencedTitle path entry = references Map.! path ++ " " ++ entryTitle path entry
       compactTitle path entry
@@ -453,8 +478,9 @@ redraw charset fresh page = do
         where
           report = latestReport entry
           full = if null (detail report) then visibleSummary report else detail report
-      (bad, good) = partition (failed . latestReport . snd) (sortOn (earlier . snd) entries)
-      body = concatMap (expanded entryTitle) bad ++ detailNotice ++ concatMap (expanded entryTitle) good
+      inOrder = sortOn (\(_, entry) -> (earlier entry, Down (resultState (latestReport entry)))) entries
+      (attention, good) = partition ((/= Succeeded) . resultState . latestReport . snd) inOrder
+      body = concatMap (expanded entryTitle) attention ++ detailNotice ++ concatMap (expanded entryTitle) good
       menu = lines mainOptions
       tableHead = [header, "", tableHeader widths, ""]
       selectionLine = "Showing " ++ show (length rowLines) ++ " of " ++ show (length rowLines) ++ " selected repositories"
@@ -476,7 +502,7 @@ redraw charset fresh page = do
                   let heading = compactTitle path entry
                       room = width - lineWidth heading - 3
                   in heading ++ " | " ++ clipLine (max 1 room) fact
-                (current, older) = partition (not . earlier . snd) bad
+                (current, older) = partition (not . earlier . snd) attention
                 (currentRows, otherCauses) = unzip (map compact current)
                 (noticeHead, publicationNotice) = case detailNotice of
                   "Commit & Push:" : _ -> ([], True)
@@ -502,7 +528,7 @@ redraw charset fresh page = do
                 reportRoom = screenRows width displayed
                 prioritized =
                   [getPrint charset widths (captions Map.! path) row | (path, row) <-
-                    sortOn (\(path, _) -> not (failedAt path (outcomes state))) (Map.toAscList marked)]
+                    sortOn (Down . settledResult . fst) (Map.toAscList marked)]
             in (fitLines width (mainRoom - reportRoom) prioritized, displayed, True)
       scope = ["Showing " ++ show (length table) ++ " of " ++ show (length rowLines)
         ++ " selected repositories" | length table < length rowLines]
@@ -513,7 +539,7 @@ redraw charset fresh page = do
         in [ references Map.! path ++ " " ++ names Map.! path
            , "  Branch " ++ displayStatusText charset (statusBranch status)
            , "  Tag " ++ displayStatusText charset (statusTags status) ]
-      detailBody = concatMap (wrap width) (detailNotice ++ concatMap (expanded referencedTitle) bad
+      detailBody = concatMap (wrap width) (detailNotice ++ concatMap (expanded referencedTitle) attention
         ++ concatMap (expanded referencedTitle) good
         ++ (if overflow then "Repositories" : map stripColors rowLines else [])
         ++ (if null referencedPaths then [] else "Repository paths" : referencedPaths))

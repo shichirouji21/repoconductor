@@ -98,6 +98,7 @@ renderJob JobIdle      = (reset, "")
 renderJob JobPending   = (yellow, jobLabel JobPending)
 renderJob JobRunning   = (yellow, jobLabel JobRunning)
 renderJob JobOk        = (green, jobLabel JobOk)
+renderJob JobWarn      = (yellow, jobLabel JobWarn)
 renderJob (JobErr _)   = (red, "err")
 
 getRepoColor :: Int -> Int -> String
