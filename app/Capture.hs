@@ -14,8 +14,8 @@ import Control.Monad (unless, void)
 import Data.ByteString (ByteString)
 import qualified Data.ByteString as B
 import qualified Data.ByteString.Char8 as C
-import Data.Char (toLower)
 import Data.IORef (IORef, modifyIORef', newIORef, readIORef, writeIORef)
+import DiagnosticEvidence (SamplePriority, samplePriority)
 import System.Exit (ExitCode)
 import Publish.Diagnostic (Redactor, redact, redactor)
 import System.IO (BufferMode(NoBuffering), Handle, IOMode(ReadMode), hClose, hSetBuffering, openBinaryFile)
@@ -170,7 +170,7 @@ data Buffer = Buffer
   , back :: !ByteString
   , clipped :: !Bool
   , partialLine :: !ByteString
-  , interesting :: ![ByteString]
+  , interesting :: ![(SamplePriority, ByteString)]
   , chunks :: ![ByteString]
   , end :: !StreamEnd
   }
@@ -211,7 +211,7 @@ append bytes buffer = buffer
     lastBytes = back buffer <> rest
     (pending, found) = collectLines (partialLine buffer) (interesting buffer) bytes
 
-collectLines :: ByteString -> [ByteString] -> ByteString -> (ByteString, [ByteString])
+collectLines :: ByteString -> [(SamplePriority, ByteString)] -> ByteString -> (ByteString, [(SamplePriority, ByteString)])
 collectLines partial seen bytes =
   let (part, remaining) = C.break (== '\n') bytes
       line = partial <> B.take (lineBytes - B.length partial) part
@@ -219,18 +219,28 @@ collectLines partial seen bytes =
        Nothing -> (B.copy line, seen)
        Just (_, next) -> collectLines B.empty (remember line seen) next
 
-remember :: ByteString -> [ByteString] -> [ByteString]
-remember line seen
-  | any (`B.isPrefixOf` lower) ["fatal:", "error:", "conflict", "nothing to commit", "!"]
-  = if line `elem` seen then seen else B.copy line : take (importantLines - 1) seen
-  | otherwise = seen
-  where lower = C.map toLower (C.dropWhile (== ' ') line)
+-- Protect stronger evidence from later progress. Samples stay newest first
+-- so eviction can prefer the oldest peer without changing saved order.
+remember :: ByteString -> [(SamplePriority, ByteString)] -> [(SamplePriority, ByteString)]
+remember line seen = case samplePriority (C.unpack line) of
+  Just priority
+    | any ((== line) . snd) seen -> seen
+    | length seen < importantLines -> keep priority seen
+    | priority >= weakest -> keep priority (reverse (evict (reverse seen)))
+  _ -> seen
+  where
+    weakest = minimum (map fst seen)
+    keep priority samples = let !bytes = B.copy line in (priority, bytes) : samples
+    evict [] = []
+    evict (sample : older)
+      | fst sample == weakest = older
+      | otherwise = sample : evict older
 
 stream :: Buffer -> Stream
 stream buffer = Stream
   { streamPieces = filter (not . B.null) $
       if clipped buffer then [front buffer, back buffer] else [front buffer <> back buffer]
-  , streamImportant = reverse (remember (partialLine buffer) (interesting buffer))
+  , streamImportant = map snd (reverse (remember (partialLine buffer) (interesting buffer)))
   , streamTruncated = clipped buffer
   , streamEnd = end buffer
   }

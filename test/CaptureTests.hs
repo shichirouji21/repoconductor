@@ -5,12 +5,13 @@ module CaptureTests (captureTests, captureHost, isolationWorker) where
 import Capture
 import Control.Concurrent.Async (wait, withAsync)
 import Control.Exception (IOException, bracket, finally, try)
-import Control.Monad (unless, void, when)
+import Control.Monad (forM_, unless, void, when)
 import qualified Data.ByteString as B
 import qualified Data.ByteString.Char8 as C
 import Data.Either (isLeft)
 import Data.List (isInfixOf)
 import GHC.Clock (getMonotonicTime)
+import Publish.Git (complaint)
 import Sandbox (Sandbox(..), eventually, productEnvironment, withSandbox)
 import System.Directory (doesFileExist)
 import System.Environment (getExecutablePath)
@@ -45,6 +46,36 @@ captureTests = testGroup "capture"
         checkFlood "stdout-start" "stdout-tail" "CONFLICT (content): merge this" (capturedOut output)
         checkFlood "stderr-start" "stderr-tail" "fatal: remote refused this" (capturedErr output)
         completeStdout output @?= Nothing
+  , testCase "bounded sampling puts real causes ahead of older and newer progress" $
+      withSandbox $ \sandbox -> do
+        let outCause = "CONFLICT (content): merging alpha"
+            errCause = "CONFLICT (modify/delete): merging beta"
+            outSamples = [outCause, "error: refusing to merge " <> B.replicate 650 120,
+              "\ESC[31msync: phase 1: Permission denied while checking caf\xc3\xa9\ESC[0m",
+              "warning: local metadata is stale", "warning: check local state", "nothing to commit, working tree clean"]
+            errSamples = ["warning: incoming state is old", "warning: outstanding check",
+              "worker: cache: No such file or directory", "fatal: remote rejected this request",
+              " ! [rejected] main -> main (non-fast-forward)", errCause]
+            updates first = ["! update step " <> C.pack (show n) | n <- [first .. first + 12 :: Int]]
+            fill name samples = C.unlines ([name <> "-start", B.replicate 19000 122]
+              ++ updates 0 ++ samples ++ updates 13 ++ [B.replicate 20000 122, name <> "-tail"])
+        B.writeFile (sandboxRoot sandbox </> "output") (fill "stdout" outSamples)
+        B.writeFile (sandboxRoot sandbox </> "diagnostics") (fill "stderr" errSamples)
+        command <- within "sample both floods" (runShell sandbox Diagnostics
+          "cat output & cat diagnostics >&2 & wait; exit 29")
+        output <- expectExit (ExitFailure 29) command
+        let check name cause expected captured = do
+              checkFlood (name <> "-start") (name <> "-tail") cause captured
+              streamImportant captured @?= map (B.take 512) expected
+              map B.length (streamPieces captured) @?= [4096, 8192]
+        check "stdout" outCause outSamples (capturedOut output)
+        check "stderr" errCause errSamples (capturedErr output)
+        let report = complaint command
+        forM_ [("stdout", outCause, "stdout-tail"), ("stderr", errCause, "stderr-tail")] $ \(source, cause, endMarker) -> do
+          let section = snd (B.breakSubstring (source <> " | ") report)
+              afterCause = snd (B.breakSubstring cause section)
+          assertBool (C.unpack source) (not (B.null section) && endMarker `B.isInfixOf` afterCause)
+        assertBool "the report discloses truncation" ("output truncated" `B.isInfixOf` report)
   , testCase "complete machine stdout exceeds the diagnostic budget" $
       withSandbox $ \sandbox -> do
         let bytes = 40000

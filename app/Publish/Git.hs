@@ -62,9 +62,13 @@ complaint (Exited code captured) =
       FeedFailed why -> "\nGit's input feed failed: " <> pathBytes why
       _ -> ""
     shown stream = C.strip $ C.intercalate "\n"
-      (streamPieces stream ++ extra ++ notices)
+      (ordered ++ notices)
       where
-        extra = [line' | line' <- streamImportant stream, not (any (B.isInfixOf line') (streamPieces stream))]
+        pieces = streamPieces stream
+        extra = [line' | line' <- streamImportant stream, not (any (B.isInfixOf line') pieces)]
+        ordered = case pieces of
+          [front, back] | streamTruncated stream -> front : extra ++ [back]
+          _ -> pieces ++ extra
         notices = ["output truncated" | streamTruncated stream] ++ case streamEnd stream of
           Complete -> []
           PipeStillOpen -> ["capture incomplete: pipe still open after exit"]

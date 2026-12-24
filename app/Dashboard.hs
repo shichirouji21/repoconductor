@@ -9,13 +9,14 @@ module Dashboard
 
 import Capture (Captured(..), CommandResult(..), Stream(..), StreamEnd(..))
 import qualified Data.ByteString as B
-import Data.Char (isAlphaNum, isDigit, isHexDigit, isSpace, toLower)
-import Data.List (isPrefixOf, mapAccumL, partition, sortOn)
+import Data.Char (isAlphaNum, isDigit, isSpace, toLower)
+import Data.List (mapAccumL, partition, sortOn)
 import qualified Data.List as List
 import qualified Data.Map.Strict as Map
 import Data.Map.Strict (Map)
 import Data.Maybe (catMaybes, isJust, listToMaybe)
 import Data.Ord (Down(..))
+import DiagnosticEvidence (SamplePriority(ConflictSample), diagnosticCue, diagnosticFields, evidenceText, samplePriority, specificGitCause)
 import qualified Data.Set as Set
 import Publish.Model (Outcome(..))
 import Publish.Text (Charset, pathBytes, showText)
@@ -143,7 +144,7 @@ rankCauses causes = [cause | (cause, _, _, _) <- strong] ++ snd (mapAccumL facto
       let text = causeText cause
           strength = case importance cause of
             OperationFact -> 0 :: Int
-            Salient | "conflict" `isPrefixOf` map toLower text -> 1
+            Salient | samplePriority text == Just ConflictSample -> 1
             Salient -> 2
             _ | diagnosticCue content -> 3
             _ -> 4
@@ -165,53 +166,6 @@ rankCauses causes = [cause | (cause, _, _, _) <- strong] ++ snd (mapAccumL facto
     withoutCounters (char : more)
       | isDigit char = '#' : withoutCounters (dropWhile isDigit more)
       | otherwise = char : withoutCounters more
-
--- Conventional diagnostics help choose a compact preview. These cues say
--- nothing about the exit result, and the original stream text stays ordered.
-diagnosticCue :: (Maybe String, String) -> Bool
-diagnosticCue (context, payload) =
-  maybe False (severity . map toLower) context
-  || any severityPrefix (message : map (dropWhile isSpace . drop 1) (filter startsField (List.tails message)))
-  || any (\rest -> any (`isPrefixOf` rest) diagnosticPhrases) (List.tails (words (map separate message)))
-  where
-    message = map toLower (evidenceText payload)
-    severity word = word `elem` ["error", "fatal", "failed", "failure"]
-    severityPrefix text = case break (== ':') text of
-      (level, ':' : ' ' : _ : _) -> severity level
-      _ -> False
-    startsField (':' : ' ' : _) = True
-    startsField _ = False
-    separate char
-      | isAlphaNum char = char
-      | otherwise = ' '
-
-diagnosticPhrases :: [[String]]
-diagnosticPhrases = map words
-  [ "permission denied", "operation not permitted", "access denied", "no such file or directory"
-  , "not a directory", "read-only file system", "no space left on device", "device or resource busy"
-  , "resource temporarily unavailable", "input/output error", "broken pipe", "command not found"
-  , "connection refused", "connection reset", "connection timed out", "operation timed out"
-  , "failed to", "unable to", "cannot open"
-  ]
-
-diagnosticFields :: String -> Maybe (String, String, String)
-diagnosticFields text = case break (== ':') text of
-  (program, ':' : ' ' : remaining) | not (null program) -> case break (== ':') remaining of
-    (context, ':' : ' ' : message) | not (null context || null message) -> Just (program, context, message)
-    _ -> Nothing
-  _ -> Nothing
-
--- Ignore encoded control prefixes for ranking, never for retained output.
--- An escaped color or bad byte does not make the message after it opaque.
-evidenceText :: String -> String
-evidenceText text = case dropWhile isSpace text of
-  '\\' : 'x' : '1' : 'b' : '[' : more ->
-    evidenceText (drop 1 (dropWhile (\c -> c < '@' || c > '~') more))
-  '\\' : 'x' : a : b : more | isHexDigit a && isHexDigit b -> evidenceText more
-  '\\' : 'u' : '{' : more | (digits, '}' : rest) <- span isHexDigit more, not (null digits) ->
-    evidenceText rest
-  '\\' : 't' : more -> evidenceText more
-  remaining -> remaining
 
 data ReportResult = Succeeded | SucceededWithWarning | Failed
   deriving (Eq, Ord, Show)
@@ -321,9 +275,8 @@ renderStream charset source output =
   where
     pieces = streamPieces output
     rendered = concatMap (showText charset) pieces
-    selected = Set.fromList (filter specific (concatMap (showText charset) (streamImportant output)))
+    selected = Set.fromList (filter specificGitCause (concatMap (showText charset) (streamImportant output)))
     nonempty = filter (not . all isSpace)
-    specific text = text /= "fatal: Could not read from remote repository."
     readable = not . null . evidenceText
     candidates = case nonempty (filter readable rendered) of
       [] -> nonempty rendered

@@ -1233,6 +1233,37 @@ dashboardIntegrationTests = testGroup "settled dashboard"
           checkRow terminal "merging" "err"
           stages <- fixtureGit sandbox (repoPath repo) ["ls-files", "-u"]
           length (C.lines stages) @?= 3
+  , testCase "a noisy divergent pull preserves the real Git cause between output cuts" $
+      forM_ [False, True] $ \debug -> withSandbox $ \sandbox -> do
+        repo <- conflictAhead sandbox "alpha" [["pull.rebase", "false"]]
+        let path = repoPath repo
+            cause = "CONFLICT (content): Merge conflict in a"
+        installGitWrapper sandbox
+          [ "if [ \"$1\" = pull ]; then"
+          , "  head -c 19000 /dev/zero | tr '\\000' z; printf '\\n'"
+          , "  status=0; \"$root/bin/git-recorder\" \"$@\" > \"$root/pull-stdout\" || status=$?"
+          , "  printf '%s' \"$status\" > \"$root/pull-code\"; cat \"$root/pull-stdout\""
+          , "  for step in 1 2 3 4 5 6 7; do printf '! update step %s\\n' \"$step\"; done"
+          , "  head -c 20000 /dev/zero | tr '\\000' z; printf '\\nstdout tail witness\\n'"
+          , "  exit \"$status\"; fi"
+          , "if [ \"$3\" = status ] && [ -f \"$root/pull-code\" ]; then"
+          , "  \"$root/bin/git-recorder\" \"$@\" || exit \"$?\"; : > \"$root/refreshed\"; exit 0; fi" ]
+        withProductWindow 13 80 sandbox ["--debug" | debug] $ \terminal -> do
+          menu terminal
+          forgetCalls sandbox
+          act terminal "p"
+          settled terminal ["alpha | Pull | err", "CONFLICT (content)"]
+          checkRow terminal "alpha" "err"
+          frame <- screen terminal
+          assertBool (C.unpack frame) (screenLineCount 80 frame <= 13 && any
+            (\row -> all (`B.isInfixOf` row) ["alpha | Pull | err", "CONFLICT (content)"]) (C.lines frame))
+          B.readFile (sandboxRoot sandbox </> "pull-code") >>= (@?= "1")
+          actual <- B.readFile (sandboxRoot sandbox </> "pull-stdout")
+          assertBool (C.unpack actual) (cause `elem` C.lines actual)
+          fixtureGit sandbox path ["ls-files", "--unmerged"] >>= ((@?= 3) . length . C.lines)
+          doesFileExist (sandboxRoot sandbox </> "refreshed") >>= (@?= True)
+          refreshes sandbox >>= (@?= [path])
+          readDetails terminal ["stdout | " <> cause, "output truncated", "stdout | stdout tail witness", "Exited with status 1"]
   , testCase "successful pull and switch, failed dash operand and shell-looking operand" $
       withSandbox $ \sandbox -> do
         repo <- newRepo sandbox "branches"
