@@ -128,10 +128,10 @@ commandReport charset label resultOfCommand = case resultOfCommand of
   LaunchFailed message -> Report label True
     ["Could not start: " ++ unwords (showText charset (pathBytes message))] []
   Exited code output -> Report label problem
-    ([ "Exited successfully" | code == ExitSuccess && problem ]
-      ++ statusText code ++ outBrief ++ errBrief) (outDetail ++ errDetail)
+    (exit ++ outBrief ++ errBrief) (exit ++ outDetail ++ errDetail)
     where
       problem = code /= ExitSuccess || any ((/= Complete) . streamEnd) [capturedOut output, capturedErr output]
+      exit = ["Exited successfully" | code == ExitSuccess && problem] ++ statusText code
       (outBrief, outDetail) = renderStream charset problem "stdout" (capturedOut output)
       (errBrief, errDetail) = renderStream charset problem "stderr" (capturedErr output)
   where
@@ -142,7 +142,7 @@ commandReport charset label resultOfCommand = case resultOfCommand of
 
 renderStream :: Charset -> Bool -> String -> Stream -> ([String], [String])
 renderStream charset problem label output =
-  (map line (catMaybes [chosen] ++ notices), concatMap render pieces ++ extra ++ map line notices)
+  (map line (catMaybes [chosen] ++ notices), retained ++ map line notices)
   where
     pieces = streamPieces output
     rendered = concatMap (showText charset) pieces
@@ -154,10 +154,12 @@ renderStream charset problem label output =
       else nonempty rendered
     line text = label ++ " | " ++ text
     render = map line . showText charset
-    extra
-      | streamTruncated output = concatMap render
-          [candidate | candidate <- streamImportant output, not (any (B.isInfixOf candidate) pieces)]
-      | otherwise = []
+    retained = case pieces of
+      [front, back] | streamTruncated output ->
+        render front ++ [line "output omitted between retained portions"] ++ extra ++ render back
+      _ -> concatMap render pieces
+    extra = concatMap render
+      [candidate | candidate <- streamImportant output, not (any (B.isInfixOf candidate) pieces)]
     notices = ["output truncated" | streamTruncated output] ++ case streamEnd output of
       Complete -> []
       PipeStillOpen -> ["capture incomplete: pipe still open after exit"]

@@ -374,8 +374,10 @@ redraw charset fresh page = do
       entryTitle path entry = Map.findWithDefault path path names ++ " | " ++ operation (latestReport entry)
         ++ (if earlier entry then " (earlier)" else "") ++ if failed (latestReport entry) then " | err" else ""
       brief (path, entry) = entryTitle path entry : map ("  " ++) (visibleSummary (latestReport entry))
-      expanded pair@(_, entry) = brief pair
-        ++ map ("  " ++) (filter (`notElem` summary (latestReport entry)) (detail (latestReport entry)))
+      expanded (path, entry) = entryTitle path entry : map ("  " ++) full
+        where
+          report = latestReport entry
+          full = if null (detail report) then visibleSummary report else detail report
       (bad, good) = partition (failed . latestReport . snd) (sortOn (earlier . snd) entries)
       concise = concatMap brief bad ++ detailNotice ++ concatMap brief good
       body = if optionDebug (options state) then concatMap expanded bad ++ detailNotice ++ concatMap expanded good

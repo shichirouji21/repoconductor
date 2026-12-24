@@ -1124,10 +1124,11 @@ unchangedTests = testCase "fetch, pull, switch, manual, tags, filters and update
     rows >>= (@?= ([["alpha", "side", "1"]], []))
     send terminal "q"
     waitExit terminal >>= (@?= ExitSuccess)
-  where
-    clearFilters terminal = do
-      send terminal "f" >> waitFor terminal "(A)ll" >> waitKeyRead terminal
-      send terminal "a" >> menu terminal
+
+clearFilters :: Terminal -> IO ()
+clearFilters terminal = do
+  send terminal "f" >> waitFor terminal "(A)ll" >> waitKeyRead terminal
+  send terminal "a" >> menu terminal
 
 -- ---------------------------------------------------------------------------
 -- Settled action results and refresh scope
@@ -1323,6 +1324,17 @@ dashboardIntegrationTests = testGroup "settled dashboard"
           settled terminal ["alpha-one | lazygit | err", "Could not start"]
           send terminal "q"
           waitFor terminal "Thank you for using RepoConductor."
+  , testCase "Debug and Details retain repeated stream lines in order" $
+      withSandbox $ \sandbox -> do
+        _ <- newRepo sandbox "repeated"
+        forM_ [False, True] $ \debug -> withSizedProduct sandbox ["--debug" | debug] $ \terminal -> do
+          menu terminal
+          manualByMenu terminal "printf 'again\\nmiddle\\nagain\\n'; printf 'error: repeated\\nother\\nerror: repeated\\n' >&2; exit 2"
+          let inOrder =
+                [ "  stdout | again\n  stdout | middle\n  stdout | again"
+                , "  stderr | error: repeated\n  stderr | other\n  stderr | error: repeated" ]
+          when debug (settled terminal inOrder)
+          readDetails terminal inOrder
   , testCase "all selected rows are inspectable in a finite dashboard and paging changes no scope" $
       withSandbox $ \sandbox -> do
         repos <- mapM (newRepo sandbox . ("scope-" ++) . show) [10 .. 29 :: Int]
@@ -1465,6 +1477,7 @@ manualCollisions = testGroup "Manual shell collisions" (map comparison cases)
     comparison (command, expectedGit) = testCase (show command) $ withSandbox $ \sandbox -> do
       repo <- newRepo sandbox "actual"
       control <- newClone sandbox repo "control"
+      _ <- fixtureGit sandbox control ["update-ref", "--no-deref", "-d", "refs/remotes/origin/HEAD"]
       let path = repoPath repo
           environment = productEnvironment sandbox
       forM_ [path, control] $ \directory -> do
@@ -1517,9 +1530,11 @@ manualCollisions = testGroup "Manual shell collisions" (map comparison cases)
 publishTransportTests :: TestTree
 publishTransportTests = testGroup "publication transport"
   [ testCase "Git applies a full path prefix then closes an incomplete add feed" $
-      incompleteAdd False
+      incompleteAdd False False
   , testCase "a descendant holding stdin cannot delay a known partial add or permit a commit" $
-      incompleteAdd True
+      incompleteAdd True False
+  , testCase "Ctrl-C during an incomplete add feed leaves the prefix staged and stops publication" $
+      incompleteAdd False True
   , testCase "post-commit machine capture loss cannot authorize a push or index removal" $
       withSandbox $ \sandbox -> do
         repo <- newRepo sandbox "head-unclear"
@@ -1582,7 +1597,7 @@ publishTransportTests = testGroup "publication transport"
           snapshot sandbox (repoPath repo) >>= assertUnchanged "repository and remote" before
           calls <- recordedCalls sandbox
           assertBool (show calls) (any (\(Call _ args) -> "MERGE_HEAD" `elem` args) calls)
-          writingCalls calls @?= []
+          publishWrites calls @?= []
   , testCase "known secret fragments and unknown authorities stay masked at both stream retention cuts" $
       withSandbox $ \sandbox -> do
         repo <- newRepo sandbox "masked"
@@ -1619,7 +1634,7 @@ publishTransportTests = testGroup "publication transport"
       when started $ do
         _ <- eventually "the fixture holder to finish" (appeared (sandboxRoot sandbox </> "holder-finished"))
         return ()
-    incompleteAdd keepReadEnd = withSandbox $ \sandbox -> do
+    incompleteAdd keepReadEnd interruptFeed = withSandbox $ \sandbox -> do
       repo <- newRepo sandbox "short-feed"
       let path = repoPath repo
       write path "alpha" "only this is added\n"
@@ -1632,18 +1647,28 @@ publishTransportTests = testGroup "publication transport"
         , "  : > \"$root/prefix-applied\""
         ] ++
         [ "  exec 3<&0; (" ++ holder ++ ") <&3 >/dev/null 2>&1 &" | keepReadEnd ] ++
-        [ "  exit 0; fi" ]
+        [ "  exec sleep 15" | interruptFeed ] ++ [ "  exit 0; fi" ]
       headBefore <- fixtureGit sandbox path ["rev-parse", "HEAD"]
       remoteBefore <- fixtureGit sandbox (repoRemote repo) ["show-ref"]
-      withHolderCleanup sandbox $ withProduct sandbox [] $ \terminal -> do
+      let start = if interruptFeed then underShell sandbox else withProduct sandbox []
+      withHolderCleanup sandbox $ start $ \terminal -> do
         menu terminal
         _ <- ask terminal "must not commit a prefix"
-        send terminal "u" >> question terminal
-        _ <- confirmed terminal
-        settled terminal ["short-feed | Commit & Push | err", "incomplete index input", "affected paths still staged: alpha"]
+        _ <- send terminal "u" >> question terminal
+        if interruptFeed then do
+          send terminal "y"
+          _ <- eventually "the prefix to be applied" (appeared (sandboxRoot sandbox </> "prefix-applied"))
+          interrupt terminal
+          waitFor terminal "[back in the shell]"
+        else do
+          _ <- confirmed terminal
+          settled terminal ["short-feed | Commit & Push | err", "incomplete index input", "affected paths still staged: alpha"]
         doesFileExist (sandboxRoot sandbox </> "prefix-applied") >>= (@?= True)
         fixtureGit sandbox path ["diff", "--cached", "--name-only"] >>= (@?= "alpha")
         fixtureGit sandbox path ["rev-parse", "HEAD"] >>= (@?= headBefore)
         fixtureGit sandbox (repoRemote repo) ["show-ref"] >>= (@?= remoteBefore)
         calls <- recordedCalls sandbox
-        [args | Call _ args <- writingCalls calls] @?= [["update-index", "--add", "-z", "--stdin"]]
+        publishWrites calls @?= [["update-index", "--add", "-z", "--stdin"]]
+
+publishWrites :: [Call] -> [[String]]
+publishWrites calls = [args | Call _ args@(name : _) <- calls, name `elem` ["update-index", "commit", "push"]]
