@@ -260,9 +260,9 @@ readUpstream how directory branch commit = do
         | otherwise -> do
             theirs <- git how directory ["rev-parse", "--verify", "--quiet", tracking <> "^{commit}"]
             let upstream = do
-                  (code, text) <- machineResponse theirs
+                  (code, verifiedRef) <- machineResponse theirs
                   case code of
-                    ExitSuccess   -> Right (RemoteUpstream tracking (line text) remote target)
+                    ExitSuccess   -> Right (RemoteUpstream tracking (line verifiedRef) remote target)
                     ExitFailure 1 -> Right (GoneUpstream tracking)
                     _             -> Left (complaint theirs)
             mirror <- askingConfig how directory ["--type=bool", "--get", "remote." <> remote <> ".mirror"]

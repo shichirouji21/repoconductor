@@ -75,7 +75,7 @@ data Report = Report
 
 data Recent = Recent
   { earlier :: Bool
-  , result :: Report
+  , latestReport :: Report
   } deriving (Eq, Show)
 
 data Results = Results
@@ -111,11 +111,11 @@ reports results = failures ++ successes
     allResults =
       filter (\(_, entry) -> not (earlier entry) || failed (result entry)) (Map.toAscList (actions results))
         ++ Map.toAscList (statuses results)
-    (failures, successes) = partition (failed . result . snd) allResults
+    (failures, successes) = partition (failed . latestReport . snd) allResults
 
 failedAt :: FilePath -> Results -> Bool
 failedAt path results =
-  any (maybe False (failed . result) . Map.lookup path) [actions results, statuses results]
+  any (maybe False (failed . latestReport) . Map.lookup path) [actions results, statuses results]
 
 publicationResult :: Outcome -> Maybe Bool
 publicationResult outcome = case outcome of

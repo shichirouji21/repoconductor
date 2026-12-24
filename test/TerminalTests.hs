@@ -3,6 +3,7 @@
 module TerminalTests (terminalTests, freshKeyHost) where
 
 import Control.Concurrent (threadDelay)
+import Control.Exception (finally)
 import Control.Monad (forM, forM_, unless, when)
 import Data.ByteString (ByteString)
 import qualified Data.ByteString as B
@@ -15,7 +16,7 @@ import System.Exit (ExitCode(..))
 import System.FilePath (isAbsolute, takeDirectory, takeFileName, (</>))
 import System.IO (hFlush, stdout)
 import System.Process (CreateProcess(..), proc, readCreateProcessWithExitCode)
-import System.Posix.Files (createSymbolicLink)
+import System.Posix.Files (createSymbolicLink, setFileMode)
 import System.Posix.Signals (sigKILL, signalProcess)
 import Fixtures
 import OS (getFreshKey, getSingleChar)
@@ -95,7 +96,7 @@ terminalTests = testGroup "terminal"
           send terminal "\EOT"
           waitFor terminal "answer 1 Just '\\EOT'"
       ]
-  , isolationTests, cancelTests, scenarioTests, typeAheadTests, targetTests, previewTests, runTests, routeTests, unchangedTests
+  , isolationTests, cancelTests, scenarioTests, typeAheadTests, targetTests, previewTests, runTests, routeTests, unchangedTests, dashboardIntegrationTests, manualCollisions, publishTransportTests
   ]
 
 -- | The product under test: the executable built next to this suite, or the one the environment names.
@@ -919,7 +920,8 @@ runTests = testGroup "run"
         forM_ waiting $ \((_, _, change, _), repo) -> change sandbox repo
         before <- mapM (snapshot sandbox . repoPath . snd) waiting
         releaseCommand sandbox "commit"
-        report <- reported terminal
+        _ <- reported terminal
+        report <- linesOfDetails terminal
         after <- mapM (snapshot sandbox . repoPath . snd) waiting
         forM_ (zip3 waiting before after) $ \(((name, _, _, _), repo), old, new) -> do
           assertUnchanged name old new
@@ -1080,7 +1082,8 @@ unchangedTests = testCase "fetch, pull, switch, manual, tags, filters and update
   withProduct sandbox [] $ \terminal -> do
     let row name = do
           text <- C.lines <$> screen terminal
-          return (map C.words [line | line <- text, take 1 (C.words line) == [name]])
+          let entries = takeWhile (not . B.null) (drop 4 text)
+          return (map C.words [line | line <- entries, take 1 (C.words line) == [name]])
         rows = (,) <$> row "alpha" <*> row "beta"
     menu terminal
     rows >>= (@?= ([["alpha", "main", "ok"]], [["beta", "main", "ok"]]))
@@ -1125,3 +1128,486 @@ unchangedTests = testCase "fetch, pull, switch, manual, tags, filters and update
     clearFilters terminal = do
       send terminal "f" >> waitFor terminal "(A)ll" >> waitKeyRead terminal
       send terminal "a" >> menu terminal
+
+-- ---------------------------------------------------------------------------
+-- Settled action results and refresh scope
+
+dashboardIntegrationTests :: TestTree
+dashboardIntegrationTests = testGroup "settled dashboard"
+  [ testCase "mixed real fetch keeps the specific failure through Update and clears it on a relevant retry" $
+      withSandbox $ \sandbox -> do
+        good <- newRepo sandbox "good-fetch"
+        bad <- newRepo sandbox "bad-fetch"
+        advanceRemote sandbox good "upstream\n"
+        _ <- fixtureGit sandbox (repoPath bad)
+          ["remote", "set-url", "origin", sandboxRoot sandbox </> "missing-remote-witness"]
+        withProduct sandbox ["--jobs", "1"] $ \terminal -> do
+          menu terminal
+          forgetCalls sandbox
+          holdCommand sandbox "fetch"
+          send terminal "a" >> waitFor terminal "(F)etch" >> waitKeyRead terminal
+          send terminal "f"
+          waitForAll terminal ["Fetching", "wait", "run"]
+          _ <- waitHeld sandbox "fetch" 1
+          callsWhileHeld <- recordedCalls sandbox
+          length [() | Call _ ["fetch"] <- callsWhileHeld] @?= 1
+          releaseCommand sandbox "fetch"
+          menu terminal
+          settled terminal ["bad-fetch | Fetch | err", "missing-remote-witness", "does not appear to be a git repository"]
+          checkRow terminal "bad-fetch" "err"
+          checkRow terminal "good-fetch" "1"
+          fixtureGit sandbox (repoPath good) ["rev-list", "--count", "HEAD..origin/main"] >>= (@?= "1")
+          refreshes sandbox >>= (@?= sort (map repoPath [bad, good]))
+          send terminal "u" >> menu terminal
+          settled terminal ["bad-fetch | Fetch | err", "missing-remote-witness"]
+          _ <- fixtureGit sandbox (repoPath bad) ["remote", "set-url", "origin", repoRemote bad]
+          filterBy terminal "n" "bad-fetch"
+          act terminal "f"
+          settled terminal ["bad-fetch | Fetch"]
+          frame <- screen terminal
+          assertBool (C.unpack frame) (not ("missing-remote-witness" `B.isInfixOf` frame))
+  , testCase "a real divergent pull leaves the conflicted index and the stdout cause" $
+      withSandbox $ \sandbox -> do
+        repo <- conflictAhead sandbox "merging" [["pull.rebase", "false"]]
+        withProduct sandbox [] $ \terminal -> do
+          menu terminal
+          act terminal "p"
+          settled terminal ["merging | Pull | err", "stdout | CONFLICT"]
+          checkRow terminal "merging" "err"
+          stages <- fixtureGit sandbox (repoPath repo) ["ls-files", "-u"]
+          length (C.lines stages) @?= 3
+  , testCase "successful pull and switch, failed dash operand and shell-looking operand" $
+      withSandbox $ \sandbox -> do
+        repo <- newRepo sandbox "branches"
+        advanceRemote sandbox repo "pull-target\n"
+        let path = repoPath repo
+        _ <- fixtureGit sandbox path ["branch", "topic"]
+        withProduct sandbox [] $ \terminal -> do
+          menu terminal
+          act terminal "p"
+          settled terminal ["branches | Pull"]
+          B.readFile (path </> "a") >>= (@?= "pull-target\n")
+          switchByMenu terminal "topic"
+          fixtureGit sandbox path ["branch", "--show-current"] >>= (@?= "topic")
+          checkRow terminal "branches" "topic"
+          before <- snapshot sandbox path
+          forM_ ["-Cmain", "main && touch marker"] $ \input -> do
+            switchByMenu terminal input
+            settled terminal ["branches | Switch | err", input]
+            snapshot sandbox path >>= assertUnchanged "the worktree, index, local and remote refs" before
+  , testCase "startup, explicit and follow-up status failures are independent of action results" $
+      withSandbox $ \sandbox -> do
+        repo <- newRepo sandbox "statusy"
+        let path = repoPath repo
+            failStatus = sandboxRoot sandbox </> "status-failure"
+        installGitWrapper sandbox
+          [ "if [ -f \"$root/status-failure\" ] && [ \"$3\" = status ]; then"
+          , "printf '%s\\0' \"$PWD\" \"$@\" > \"$root/calls/$$\""
+          , "printf 'fatal: status injection witness\\n' >&2; exit 78; fi" ]
+        writeFile failStatus ""
+        withProduct sandbox [] $ \terminal -> do
+          menu terminal
+          settled terminal ["statusy | Status | err", "status injection witness"]
+          refreshes sandbox >>= (@?= [path])
+          send terminal "u" >> menu terminal
+          settled terminal ["statusy | Status | err", "status injection witness"]
+          manualByMenu terminal "printf 'action succeeded witness\\n'"
+          settled terminal ["statusy | Status | err", "status injection witness", "stdout | action succeeded witness"]
+          manualByMenu terminal "echo action stdout; echo action stderr >&2; exit 43"
+          settled terminal ["statusy | Status | err", "status injection witness", "statusy | Manual | err"
+            , "action stdout", "action stderr", "Exited with status 43"]
+          removeFile failStatus
+          send terminal "u" >> menu terminal
+          settled terminal ["statusy | Manual | err", "action stderr"]
+          frame <- screen terminal
+          assertBool (C.unpack frame) (not ("status injection witness" `B.isInfixOf` frame))
+          checkRow terminal "statusy" "main"
+          manualByMenu terminal "exit 17"
+          settled terminal ["statusy | Manual | err", "Exited with status 17"]
+          manualByMenu terminal "git commit -m empty"
+          settled terminal ["statusy | Manual | err", "stdout | nothing to commit"]
+  , testCase "complete large porcelain and exact detached tag selection with query failure and recovery" $
+      withSandbox $ \sandbox -> do
+        repo <- newRepo sandbox "detached"
+        let path = repoPath repo
+            failTag = sandboxRoot sandbox </> "fail-tag-lookup"
+        installGitWrapper sandbox
+          [ "if [ \"$3\" = describe ] && [ -f \"$root/fail-tag-lookup\" ]; then"
+          , "printf '%s\\0' \"$PWD\" \"$@\" > \"$root/calls/$$\""
+          , "printf 'fatal: tag probe failed witness\\n' >&2; exit 128; fi" ]
+        _ <- fixtureGit sandbox path ["switch", "--detach"]
+        forM_ [1 .. 180 :: Int] $ \n -> write path (show n ++ replicate 120 'x') ""
+        porcelain <- fixtureGit sandbox path ["status", "--porcelain=v2", "--branch"]
+        assertBool "status exceeds diagnostic capacity" (B.length porcelain > 15360)
+        withProduct sandbox [] $ \terminal -> do
+          menu terminal
+          checkRow terminal "detached" "HEAD"
+          checkRow terminal "detached" "180"
+          _ <- fixtureGit sandbox path ["tag", "first"]
+          send terminal "u" >> menu terminal
+          checkRow terminal "detached" "first"
+          _ <- fixtureGit sandbox path ["tag", "-am", "release marker", "release"]
+          choice <- fixtureGit sandbox path ["describe", "--tags", "--exact-match", "HEAD"]
+          choice @?= "release"
+          send terminal "u" >> menu terminal
+          checkRow terminal "detached" choice
+          forgetCalls sandbox
+          writeFile failTag ""
+          send terminal "u" >> menu terminal
+          settled terminal ["detached | Status exact tag | err", "tag probe failed witness"]
+          checkRow terminal "detached" "release"
+          checkRow terminal "detached" "err"
+          refreshes sandbox >>= (@?= [path])
+          calls <- recordedCalls sandbox
+          assertBool (show calls) (any (\(Call _ args) -> "describe" `elem` args) calls)
+          removeFile failTag
+          send terminal "u" >> menu terminal
+          checkRow terminal "detached" "release"
+          frame <- screen terminal
+          assertBool (C.unpack frame) (not ("tag probe failed witness" `B.isInfixOf` frame))
+  , testCase "a non-Git script refreshes frozen targets, and tags and empty selection do not" $
+      withSandbox $ \sandbox -> do
+        one <- newRepo sandbox "target-one"
+        two <- newRepo sandbox "target-two"
+        forM_ [one, two] $ \repo -> do
+          let path = repoPath repo
+          write path "sync.sh" "#!/bin/sh\nprintf 'sync ran\\n'; git switch -c moved; echo dirty > a; exit 11\n"
+          setFileMode (path </> "sync.sh") 0o700
+          commitAll sandbox path "script"
+        withProduct sandbox ["--no-startup-refresh"] $ \terminal -> do
+          menu terminal
+          refreshes sandbox >>= (@?= [])
+          send terminal "u" >> menu terminal
+          refreshes sandbox >>= (@?= sort (map repoPath [one, two]))
+          filterBy terminal "n" "target-one"
+          filterBy terminal "b" "main"
+          forgetCalls sandbox
+          manualByMenu terminal "./sync.sh"
+          settled terminal ["target-one | Manual | err", "stdout | sync ran", "Exited with status 11"]
+          refreshes sandbox >>= (@?= [repoPath one])
+          fixtureGit sandbox (repoPath one) ["branch", "--show-current"] >>= (@?= "moved")
+          fixtureGit sandbox (repoPath two) ["branch", "--show-current"] >>= (@?= "main")
+          forgetCalls sandbox
+          act terminal "f"
+          refreshes sandbox >>= (@?= [])
+          send terminal "f" >> waitFor terminal "(N)ame" >> waitKeyRead terminal
+          send terminal "a" >> menu terminal
+          addDashboardTag terminal "github"
+          refreshes sandbox >>= (@?= [])
+          checkRow terminal "target-one" "github"
+          settled terminal ["target-one | Manual | err"]
+  , testCase "lazygit uses the terminal in order, restores modes and reports exit and launch failures" $
+      withSandbox $ \sandbox -> do
+        _ <- newRepo sandbox "alpha-one"
+        _ <- newRepo sandbox "beta-two"
+        let standIn = sandboxRoot sandbox </> "bin" </> "lazygit"
+        withProduct sandbox [] $ \terminal -> do
+          menu terminal
+          act terminal "l"
+          settled terminal ["alpha-one | lazygit | err", "beta-two | lazygit | err", "Could not start"]
+          writeFile standIn $ unlines
+            [ "#!/bin/sh", "test -t 0 && test -t 1 && test -t 2 || exit 49"
+            , "printf 'lazygit fixture %s\\n' \"${PWD##*/}\""
+            , "IFS= read -r answer; test \"$answer\" = quit || exit 48"
+            , "stty -icanon -echo"
+            , "case $PWD in *alpha-one) exit 0;; *) exit 47;; esac" ]
+          setFileMode standIn 0o700
+          send terminal "a" >> waitFor terminal "(L)azygit" >> waitKeyRead terminal
+          send terminal "l" >> waitFor terminal "lazygit fixture alpha-one" >> waitLineRead terminal
+          send terminal "quit\r" >> waitFor terminal "lazygit fixture beta-two" >> waitLineRead terminal
+          send terminal "quit\r"
+          menu terminal
+          settled terminal ["alpha-one | lazygit", "beta-two | lazygit | err", "Exited with status 47"]
+          writeFile standIn "#!/path/that/does/not/exist\n"
+          act terminal "l"
+          settled terminal ["alpha-one | lazygit | err", "Could not start"]
+          send terminal "q"
+          waitFor terminal "Thank you for using RepoConductor."
+  , testCase "small dashboard prioritizes failure and can page to retained Manual output" $
+      withSandbox $ \sandbox -> do
+        _ <- newRepo sandbox "alpha-good"
+        _ <- newRepo sandbox "beta-bad"
+        forM_ [[], ["--debug"]] $ \arguments -> withSizedProduct sandbox arguments $ \terminal -> do
+          menu terminal
+          manualByMenu terminal $ C.intercalate " "
+            [ "case $PWD in *beta-bad) printf 'failure at beta with sufficiently long wrapped diagnostic output\\n' >&2;"
+            , "printf '\\377\\033[2J\\n' >&2; exit 36;; esac;"
+            , "i=0; while [ $i -lt 50 ]; do echo successful-output-line-$i; i=$((i+1)); done"
+            ]
+          settled terminal ["beta-bad | Manual | err", "failure at beta with sufficiently long", "(D)etails"]
+          checkRow terminal "beta-bad" "err"
+          frame <- screen terminal
+          assertBool (C.unpack frame) (length (C.lines frame) <= 23)
+          readDetails terminal ["successful-output-line-49", "\\xff\\x1b[2J"]
+          send terminal "d" >> menu terminal
+          send terminal "u" >> menu terminal
+          settled terminal ["beta-bad | Manual | err"]
+  ]
+  where
+    switchByMenu terminal branch = do
+      promptBy terminal [("a", "(S)witch"), ("s", "Branch:")]
+      send terminal (branch <> "\r") >> menu terminal
+
+manualByMenu :: Terminal -> ByteString -> IO ()
+manualByMenu terminal command = do
+  promptBy terminal [("a", "(M)anual"), ("m", "Command:")]
+  send terminal (command <> "\r") >> menu terminal
+
+addDashboardTag :: Terminal -> ByteString -> IO ()
+addDashboardTag terminal tag = do
+  promptBy terminal [("t", "(A)dd"), ("a", "Tag:")]
+  send terminal (tag <> "\r") >> menu terminal
+
+settled :: Terminal -> [ByteString] -> Assertion
+settled terminal expected = do
+  frame <- screen terminal
+  assertBool (C.unpack frame) ("(Q)uit" `B.isInfixOf` frame && all (`B.isInfixOf` frame) expected)
+
+checkRow :: Terminal -> ByteString -> ByteString -> Assertion
+checkRow terminal name expected = do
+  frame <- screen terminal
+  let entries = takeWhile (not . B.null) (drop 4 (C.lines frame))
+  assertBool (C.unpack frame)
+    (any (\row -> name `B.isPrefixOf` row && expected `elem` C.words row) entries)
+
+refreshes :: Sandbox -> IO [FilePath]
+refreshes sandbox = do
+  calls <- recordedCalls sandbox
+  return (sort [path | Call _ ("-C" : path : "status" : _) <- calls])
+
+withSizedProduct :: Sandbox -> [String] -> (Terminal -> IO a) -> IO a
+withSizedProduct sandbox arguments action = do
+  productPath <- productExecutable
+  let environment = productEnvironment sandbox
+  requireSafeRepositories sandbox environment (scanRoot sandbox)
+  onTerminal environment (sandboxRoot sandbox) "/bin/sh"
+    (["-c", "stty rows 23 cols 68 && exec \"$@\"", "sh", productPath, "--path", scanRoot sandbox] ++ arguments) action
+
+readDetails :: Terminal -> [ByteString] -> Assertion
+readDetails terminal expected = do
+  visible <- B.intercalate "\n" <$> linesOfDetails terminal
+  assertBool (C.unpack visible) (all (`B.isInfixOf` visible) expected)
+
+linesOfDetails :: Terminal -> IO [ByteString]
+linesOfDetails terminal = do
+  send terminal "d" >> waitFor terminal "Details 1/" >> waitKeyRead terminal
+  first <- screen terminal
+  let tailOfPages = case [count | row <- C.lines first, Just count <- [B.stripPrefix "Details 1/" row]] of
+        [count] -> C.readInt count
+        _ -> Nothing
+  total <- case tailOfPages of
+    Just (count, _) -> return count
+    Nothing -> assertFailure (C.unpack first)
+  following <- forM [2 .. total] $ \index -> do
+    send terminal "n"
+    waitFor terminal ("Details " <> C.pack (show index) <> "/")
+    waitKeyRead terminal
+    screen terminal
+  return (concatMap (takeWhile (not . ("(N)ext" `B.isPrefixOf`)) . drop 4 . C.lines) (first : following))
+
+
+manualCollisions :: TestTree
+manualCollisions = testGroup "Manual shell collisions" (map comparison cases)
+  where
+    cases :: [(String, [String])]
+    cases =
+      [ ("git switch -c feature-x", ["switch", "-c", "feature-x"])
+      , (" git switch -c feature-x", ["switch", "-c", "feature-x"])
+      , ("git switch topic", ["switch", "topic"])
+      , ("git switch topic ", ["switch", "topic"])
+      , ("git switch \"topic\"", ["switch", "topic"])
+      , ("git switch topic && touch CHAINED", ["switch", "topic"])
+      , ("git commit-and-push msg", ["commit-and-push", "msg"])
+      , ("git fetch --all", ["fetch", "--all"])
+      , ("tag add X", [])
+      , ("tag clear", [])
+      , ("update", [])
+      , ("lazygit", [])
+      , ("git switch main && touch marker", ["switch", "main"])
+      , ("git commit-and-push text", ["commit-and-push", "text"])
+      , ("tag remove seeded", []) ]
+    comparison (command, expectedGit) = testCase (show command) $ withSandbox $ \sandbox -> do
+      repo <- newRepo sandbox "actual"
+      control <- newClone sandbox repo "control"
+      let path = repoPath repo
+          environment = productEnvironment sandbox
+      forM_ [path, control] $ \directory -> do
+        _ <- fixtureGit sandbox directory ["branch", "topic"]
+        return ()
+      forM_ ["tag", "update", "lazygit"] $ \helper -> do
+        let bin = sandboxRoot sandbox </> "bin" </> helper
+        writeFile bin ("#!/bin/sh\nprintf '%s\\n' \"$0\" \"$@\" > helper-ran\nprintf 'shell helper " ++ helper ++ "\\n'\n")
+        setFileMode bin 0o700
+      requireSafeRepositories sandbox environment control
+      remoteBefore <- fixtureGit sandbox (repoRemote repo) ["show-ref"]
+      (code, out, err) <- readCreateProcessWithExitCode
+        (proc "/bin/sh" ["-c", command]) { cwd = Just control, env = Just environment } ""
+      forgetCalls sandbox
+      withProduct sandbox ["--no-startup-refresh"] $ \terminal -> do
+        menu terminal
+        refreshes sandbox >>= (@?= [])
+        addDashboardTag terminal "seeded"
+        refreshes sandbox >>= (@?= [])
+        manualByMenu terminal (C.pack command)
+        settled terminal $ ["actual | Manual"] ++ case code of
+          ExitSuccess -> []
+          ExitFailure n -> ["Exited with status " <> C.pack (show n)]
+        let wanted = filter (not . null) (lines out ++ lines err)
+        frame <- screen terminal
+        case wanted of
+          [] -> return ()
+          _ -> do
+            body <- if all ((`B.isInfixOf` frame) . C.pack) wanted then return frame else do
+              send terminal "d" >> waitFor terminal "Details 1/" >> waitKeyRead terminal
+              screen terminal
+            assertBool (C.unpack body) (all ((`B.isInfixOf` body) . C.pack) wanted)
+        refreshes sandbox >>= (@?= [path])
+        calls <- recordedCalls sandbox
+        let invocations = [args | Call directory args <- calls, directory == path]
+        invocations @?= [expectedGit | not (null expectedGit)]
+        checkRow terminal "actual" "seeded"
+      forM_ [["symbolic-ref", "HEAD"], ["for-each-ref", "--format=%(refname) %(objectname)"]
+            , ["ls-files", "--stage"], ["status", "--porcelain"]] $ \query -> do
+        expected <- fixtureGit sandbox control query
+        fixtureGit sandbox path query >>= (@?= expected)
+      forM_ ["CHAINED", "marker", "helper-ran"] $ \file -> do
+        let actualFile = path </> file
+            expectedFile = control </> file
+        expected <- doesFileExist expectedFile
+        doesFileExist actualFile >>= (@?= expected)
+        when expected $ B.readFile expectedFile >>= \bytes -> B.readFile actualFile >>= (@?= bytes)
+      fixtureGit sandbox (repoRemote repo) ["show-ref"] >>= (@?= remoteBefore)
+
+publishTransportTests :: TestTree
+publishTransportTests = testGroup "publication transport"
+  [ testCase "Git applies a full path prefix then closes an incomplete add feed" $
+      incompleteAdd False
+  , testCase "a descendant holding stdin cannot delay a known partial add or permit a commit" $
+      incompleteAdd True
+  , testCase "post-commit machine capture loss cannot authorize a push or index removal" $
+      withSandbox $ \sandbox -> do
+        repo <- newRepo sandbox "head-unclear"
+        let path = repoPath repo
+        write path "a" "modified\n"
+        write path "new" "untracked\n"
+        installGitWrapper sandbox
+          [ "if [ \"$1\" = commit ]; then"
+          , "  \"$root/bin/git-recorder\" \"$@\" || exit \"$?\"; : > \"$root/committed\"; exit 0; fi"
+          , "if [ -f \"$root/committed\" ] && [ \"$1 $2 $3 $4\" = 'rev-parse --verify --quiet HEAD^{commit}' ]; then"
+          , "  \"$root/bin/git-recorder\" \"$@\" || exit \"$?\""
+          , "  (" ++ holder ++ ") & exit 0; fi" ]
+        baseline <- fixtureGit sandbox path ["rev-parse", "HEAD"]
+        remoteBefore <- fixtureGit sandbox (repoRemote repo) ["show-ref"]
+        withHolderCleanup sandbox $ withProduct sandbox [] $ \terminal -> do
+          menu terminal
+          _ <- ask terminal "made before read loss"
+          send terminal "u" >> question terminal
+          _ <- confirmed terminal
+          settled terminal ["head-unclear | Commit & Push | err", "nothing was pushed"]
+          fixtureGit sandbox path ["rev-parse", "HEAD~1"] >>= (@?= baseline)
+          committed sandbox path >>= (@?= [("a", Modified), ("new", Added)])
+          fixtureGit sandbox (repoRemote repo) ["show-ref"] >>= (@?= remoteBefore)
+          calls <- recordedCalls sandbox
+          assertBool (show calls) (any (\(Call _ args) -> args == ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"]) calls)
+          assertBool (show calls) (not (any (\(Call _ args) -> any (`elem` args) ["push", "--force-remove"]) calls))
+  , testCase "diagnostic loss after successful push leaves a truthful published outcome" $
+      withSandbox $ \sandbox -> do
+        repo <- newRepo sandbox "pushed"
+        let path = repoPath repo
+        write path "a" "changed\n"
+        installGitWrapper sandbox
+          [ "if [ \"$1\" = push ]; then"
+          , "  \"$root/bin/git-recorder\" \"$@\" || exit \"$?\""
+          , "  printf 'second stream after push witness\\n' >&2"
+          , "  (" ++ holder ++ ") & exit 0; fi" ]
+        withHolderCleanup sandbox $ withProduct sandbox [] $ \terminal -> do
+          menu terminal
+          _ <- ask terminal "published"
+          _ <- confirmed terminal
+          settled terminal ["pushed | Commit & Push", "and pushed to origin/main", "capture incomplete"]
+          assertPublished sandbox repo [("a", Modified)]
+          calls <- recordedCalls sandbox
+          length [() | Call from ("push" : _) <- calls, from == path] @?= 1
+  , testCase "incomplete status-one machine reply is not absence" $
+      withSandbox $ \sandbox -> do
+        repo <- newRepo sandbox "status-one"
+        write (repoPath repo) "a" "modified\n"
+        installGitWrapper sandbox
+          [ "if [ \"$1 $2 $3 $4 $5\" = 'rev-parse --verify --quiet --symbolic-full-name MERGE_HEAD' ]; then"
+          , "  printf '%s\\0' \"$PWD\" \"$@\" > \"$root/calls/$$\""
+          , "  printf 'machine query witness\\n' >&2; (" ++ holder ++ ") & exit 1; fi" ]
+        before <- snapshot sandbox (repoPath repo)
+        withHolderCleanup sandbox $ withProduct sandbox [] $ \terminal -> do
+          menu terminal
+          text <- ask terminal "no update allowed"
+          assertBool (show text) (any ("machine query witness" `B.isInfixOf`) text
+            && "Nothing to publish." `B.isPrefixOf` last text)
+          send terminal "y" >> menu terminal
+          snapshot sandbox (repoPath repo) >>= assertUnchanged "repository and remote" before
+          calls <- recordedCalls sandbox
+          assertBool (show calls) (any (\(Call _ args) -> "MERGE_HEAD" `elem` args) calls)
+          writingCalls calls @?= []
+  , testCase "known secret fragments and unknown authorities stay masked at both stream retention cuts" $
+      withSandbox $ \sandbox -> do
+        repo <- newRepo sandbox "masked"
+        let path = repoPath repo
+            secret = "BEGIN-CREDENTIAL-END"
+        _ <- fixtureGit sandbox path
+          ["config", "remote.origin.pushurl", "file://owner:" ++ secret ++ "@localhost" ++ repoRemote repo]
+        write path "a" "modified\n"
+        writeHook (path </> ".git") "pre-commit"
+          [ "emit() { head -c 4091 /dev/zero | tr '\\000' '.'; printf ' " ++ secret ++ " \\n';"
+              ++ "echo 'fatal: masked diagnostic witness';"
+              ++ "head -c 50000 /dev/zero | tr '\\000' '.'; printf '\\n file://owner:UNKNOWN-AUTHORITY@localhost/path \\n';"
+              ++ "printf ' " ++ secret ++ " '; head -c 8184 /dev/zero | tr '\\000' '.'; printf '\\n'; }"
+          , "emit & emit >&2 & wait; exit 1" ]
+        before <- snapshot sandbox path
+        forM_ [[], ["--debug"]] $ \arguments -> withProduct sandbox arguments $ \terminal -> do
+          menu terminal
+          _ <- ask terminal "never pushed"
+          send terminal "y" >> menu terminal
+          settled terminal ["masked | Commit & Push | err"]
+          readDetails terminal ["masked diagnostic witness", "output truncated"]
+          everything <- transcript terminal
+          assertBool "sensitive bytes reached the terminal" $
+            not (any (`B.isInfixOf` everything) ["BEGIN-CRED", "ENTIAL-END", "UNKNOWN-AUTHORITY"])
+          snapshot sandbox path >>= assertUnchanged "index, worktree and refs" before
+  ]
+  where
+    holder = ": > \"$root/holder-started\"; n=0;"
+      ++ " while [ ! -f \"$root/release-holder\" ] && [ \"$n\" -lt 600 ]; do n=$((n+1)); sleep 0.02; done;"
+      ++ " : > \"$root/holder-finished\""
+    withHolderCleanup sandbox action = action `finally` do
+      writeFile (sandboxRoot sandbox </> "release-holder") ""
+      started <- doesFileExist (sandboxRoot sandbox </> "holder-started")
+      when started $ do
+        _ <- eventually "the fixture holder to finish" (appeared (sandboxRoot sandbox </> "holder-finished"))
+        return ()
+    incompleteAdd keepReadEnd = withSandbox $ \sandbox -> do
+      repo <- newRepo sandbox "short-feed"
+      let path = repoPath repo
+      write path "alpha" "only this is added\n"
+      forM_ [1 .. 4200 :: Int] $ \n ->
+        write path ("remaining/" ++ show n ++ replicate 225 'a') ""
+      installGitWrapper sandbox $
+        [ "if [ \"$1 $2 $3 $4\" = 'update-index --add -z --stdin' ]; then"
+        , "  printf '%s\\0' \"$PWD\" \"$@\" > \"$root/calls/$$\""
+        , "  dd bs=1 count=6 2>/dev/null | \"$root/bin/real-git\" update-index --add -z --stdin || exit \"$?\""
+        , "  : > \"$root/prefix-applied\""
+        ] ++
+        [ "  exec 3<&0; (" ++ holder ++ ") <&3 >/dev/null 2>&1 &" | keepReadEnd ] ++
+        [ "  exit 0; fi" ]
+      headBefore <- fixtureGit sandbox path ["rev-parse", "HEAD"]
+      remoteBefore <- fixtureGit sandbox (repoRemote repo) ["show-ref"]
+      withHolderCleanup sandbox $ withProduct sandbox [] $ \terminal -> do
+        menu terminal
+        _ <- ask terminal "must not commit a prefix"
+        send terminal "u" >> question terminal
+        _ <- confirmed terminal
+        settled terminal ["short-feed | Commit & Push | err", "incomplete index input", "affected paths still staged: alpha"]
+        doesFileExist (sandboxRoot sandbox </> "prefix-applied") >>= (@?= True)
+        fixtureGit sandbox path ["diff", "--cached", "--name-only"] >>= (@?= "alpha")
+        fixtureGit sandbox path ["rev-parse", "HEAD"] >>= (@?= headBefore)
+        fixtureGit sandbox (repoRemote repo) ["show-ref"] >>= (@?= remoteBefore)
+        calls <- recordedCalls sandbox
+        [args | Call _ args <- writingCalls calls] @?= [["update-index", "--add", "-z", "--stdin"]]

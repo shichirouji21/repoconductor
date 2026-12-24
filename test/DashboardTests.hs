@@ -52,7 +52,7 @@ dashboardTests = testGroup "dashboard decisions"
                   (False, True) -> [failedRefresh, cleanAction]
                   (_, True) -> [action, failedRefresh]
                   (_, False) -> [action]
-            map (result . snd) (reports combined) @?= expected
+            map (latestReport . snd) (reports combined) @?= expected
       sequence_ [check a s | a <- [False, True], s <- [False, True]]
   , testCase "refresh only clears its own failure and later action replaces an earlier failure" $ do
       let bothFailed = recordStatus (onAlpha (Just failedRefresh)) (recordActions (onAlpha (Just failedAction)) emptyResults)

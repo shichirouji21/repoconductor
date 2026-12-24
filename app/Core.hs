@@ -13,7 +13,7 @@ import qualified Data.ByteString as B
 import qualified Data.ByteString.Char8 as C
 import Data.Char (isHexDigit)
 import Data.IORef (modifyIORef', newIORef, readIORef)
-import Data.List (isInfixOf, partition, sortOn)
+import Data.List (isInfixOf, isPrefixOf, partition, sortOn)
 import qualified Data.Map.Strict as Map
 import System.Directory (doesDirectoryExist, doesPathExist, getCurrentDirectory, listDirectory, makeAbsolute, pathIsSymbolicLink)
 import System.Exit (ExitCode(..))
@@ -256,7 +256,7 @@ commitAndPush candidates = do
       notify text = do
         put state { notice = Just (Notice text True) }
         return Nothing
-  if not (usableMessage message) then notify ["Commit & Push cancelled. Nothing was changed."]
+  if not (usableMessage message) then notify ["Commit & Push cancelled: no message. Nothing was changed."]
     else if null candidates then notify ["Commit & Push: no repository is shown. Nothing was changed."]
     else do
       charset <- liftIO terminalCharset
@@ -371,12 +371,12 @@ redraw charset fresh page = do
       names = Map.fromList (identities charset (scanRoot state) (map fst entries))
       rowLines = rows allRepos marked
       detailNotice = maybe [] noticeLines (notice state)
-      entryTitle path entry = Map.findWithDefault path path names ++ " | " ++ operation (result entry)
-        ++ (if earlier entry then " (earlier)" else "") ++ if failed (result entry) then " | err" else ""
-      brief (path, entry) = entryTitle path entry : map ("  " ++) (visibleSummary (result entry))
-      expanded (path, entry) = entryTitle path entry
-        : map ("  " ++) (visibleSummary (result entry) ++ detail (result entry))
-      (bad, good) = partition (failed . result . snd) entries
+      entryTitle path entry = Map.findWithDefault path path names ++ " | " ++ operation (latestReport entry)
+        ++ (if earlier entry then " (earlier)" else "") ++ if failed (latestReport entry) then " | err" else ""
+      brief (path, entry) = entryTitle path entry : map ("  " ++) (visibleSummary (latestReport entry))
+      expanded pair@(_, entry) = brief pair
+        ++ map ("  " ++) (filter (`notElem` summary (latestReport entry)) (detail (latestReport entry)))
+      (bad, good) = partition (failed . latestReport . snd) entries
       concise = concatMap brief bad ++ detailNotice ++ concatMap brief good
       body = if optionDebug (options state) then concatMap expanded bad ++ detailNotice ++ concatMap expanded good
                                            else concise
@@ -387,13 +387,16 @@ redraw charset fresh page = do
         | otherwise =
             let reportRoom = min (screenRows width body) (max 1 (mainRoom - 2))
                 tableRoom = mainRoom - reportRoom
-                (_, visibleRows) = partition (\(path, _) -> not (failedAt path (outcomes state))) (Map.toAscList marked)
-                prioritized = if null visibleRows then rowLines else
+                prioritized =
                   [getPrint (getMaxLength allRepos) path row | (path, row) <-
                     sortOn (\(path, _) -> not (failedAt path (outcomes state))) (Map.toAscList marked)]
-            in (fitLines width tableRoom prioritized, take reportRoom (concatMap (wrap width) concise), True)
-      more = overflow || any (not . null . detail . result . snd) entries
-      detailBody = concatMap (wrap width) (concatMap expanded bad ++ detailNotice ++ concatMap expanded good)
+                firstReports = case detailNotice of
+                  "Commit & Push:" : _ -> "Commit & Push:" : concatMap brief bad ++ concatMap brief good
+                  _ -> concise
+            in (fitLines width tableRoom prioritized, take reportRoom (concatMap (wrap width) firstReports), True)
+      more = overflow || any (not . null . detail . latestReport . snd) entries
+      detailBody = concatMap (wrap width) (detailNotice ++ concatMap expanded bad ++ concatMap expanded good
+        ++ (if overflow then "Repositories" : map stripColors rowLines else []))
       pageRoom = max 1 (height - length menu - 7)
       lastPage = max 1 ((length detailBody + pageRoom - 1) `div` pageRoom)
       pageNumber = min lastPage page
@@ -410,9 +413,10 @@ redraw charset fresh page = do
     hFlush stdout
   getFeedback more pageNumber (mode state)
   where
-    visibleSummary report
-      | null (summary report) = ["Succeeded"]
-      | otherwise = summary report
+    visibleSummary report = case summary report of
+      [] -> ["Succeeded"]
+      line : rest | "Exited with status " `isPrefixOf` line && not (null rest) -> rest ++ [line]
+      lines' -> lines'
     fits width height text = screenRows width text <= height
     screenRows width = sum . map (length . wrap width . stripColors)
     fitLines _ remaining _ | remaining <= 0 = []

@@ -12,7 +12,7 @@ module Sandbox
   , Repo(..), newRepo, newClone, bareRemote, cloneOf, write, writeHook, commitAll, advanceRemote
   , Snapshot, snapshot, snapshotWithGitDirectory, assertUnchanged, differences
   , Call(..), recordedCalls, forgetCalls, writingCalls
-  , holdCommand, releaseCommand, releaseOne, waitHeld, eventually
+  , holdCommand, releaseCommand, releaseOne, waitHeld, eventually, installGitWrapper
   ) where
 
 import Control.Concurrent (threadDelay)
@@ -121,6 +121,15 @@ standIn =
 -- | Every hook is a link to this script; what it does lies next to the link.
 hookRunner :: [String]
 hookRunner = ["#!/bin/sh", ". \"$0.sh\""]
+
+-- | Give one fixture additional Git behavior without editing the shared recorder.
+installGitWrapper :: Sandbox -> [String] -> IO ()
+installGitWrapper sandbox body = do
+  let program = tools sandbox </> "git"
+  renameFile program (tools sandbox </> "git-recorder")
+  writeFile program (unlines (["#!/bin/sh", "root=${0%/bin/*}"] ++ body
+    ++ ["exec \"$root/bin/git-recorder\" \"$@\""]))
+  setFileMode program 0o755
 
 -- | The environment of the product. Nothing of the caller's environment is in it.
 productEnvironment :: Sandbox -> [(String, String)]
