@@ -28,9 +28,9 @@ You need:
 
 - GHC and Cabal on your `PATH`. CI uses GHC 9.10.3 and Cabal 3.18.1.0. With another GHC the known compiler messages can differ, and the check then fails.
 - A Git that knows the reftable format and `git refs migrate`. The script tries both before it builds anything.
-- Python 3.9 or later. It is not part of `nix develop`.
+- Python 3.9 or later. The flake does not name it for the development shell, so use the one of your system.
 - The locale `en_US.UTF-8`, on Linux also `C.UTF-8`.
-- The usual command-line tools in `/bin` and `/usr/bin`. The tests look nowhere else.
+- The system's command-line tools in `/bin`, `/usr/bin`, `/sbin` and `/usr/sbin`, on macOS including `lsof`. The tests take their tools from there, and Git from your `PATH`.
 
 At the start of any run Cabal may contact its package servers to get Haskell packages. The build and the tests after that need no network.
 
@@ -48,13 +48,13 @@ The suite and the program under test get an environment made from nothing: a tem
 
 ### Open files and leftover processes
 
-The suite runs with at most 1024 open files. The build and your shell keep their own limit. Many tests start a program that must not inherit any open file, and for that every possible file number is closed first. On a Mac with a limit of about a million, this held up the suite for a tenth of a second each time.
+The suite runs with at most 1024 open files. The build and your shell keep their own limit. Many tests start a program that must not inherit any open file, and for that every possible file number is closed first. With a limit of about a million, such starts took about a tenth of a second when they were measured on one Mac.
 
-After each run of the suite the check waits up to three minutes for processes that still work in the temporary directory. If it still finds one, the run fails, and the message names the directory and the process numbers. It does not kill them, because a number can belong to another program by then. A process that has moved to another directory is not found.
+After each run of the suite the check looks for processes that still work in the temporary directory. It gives them about three minutes to end; a look that has begun by then is finished first. If it still finds one, the run fails, and the message names the directory and the process numbers. It does not kill them, because a number can belong to another program by then. A process that has moved to another directory is not found.
 
 ## CI
 
-The [Verify workflow](../.github/workflows/verify.yml) runs for every pushed branch and every pull request, not for tags. It has one job for each platform, each on a machine of that kind and without emulation:
+The [Verify workflow](../.github/workflows/verify.yml) runs when a branch is pushed and when a pull request is opened, updated or reopened, not for tags. GitHub does not start it for a pull request with merge conflicts, and it can ask a maintainer to approve the run first. It has one job for each platform, each on a machine of that kind and without emulation:
 
 | Job | Runner |
 |---|---|
@@ -71,7 +71,7 @@ The versions of GHC, Cabal, the package index and the four direct dependencies o
 Open the run under **Actions**, then the job of the platform, then the step that failed. If that is **Build and test**, its last lines name what went wrong:
 
 - `FAILED: whole suite: FAIL: '…'` names a test. Search the step's log for that name to find the test's message.
-- `FAILED: whole suite: no result: '…'` means that the suite ended before that test. The record shows the last test with a result.
+- `FAILED: whole suite: no result: '…'` means that no result of that test was seen, for example because the suite reached its time limit. The record shows the last test with a result.
 - `FAILED: new compiler message …` names the component, file and message code.
 - `FAILED: missing here: …` lists what the machine lacks.
 
