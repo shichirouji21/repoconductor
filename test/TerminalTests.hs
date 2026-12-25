@@ -668,7 +668,7 @@ scenarioTests = testGroup "scenarios"
         after <- mapM (snapshot sandbox) [lone, repoPath branch]
         sequence_ (zipWith (assertUnchanged "a repository without upstream") before after)
   , testCase "chain-default" $ withSandbox $ \sandbox -> do
-      repo <- conflictAhead sandbox "chain" []
+      repo <- conflictAhead sandbox "chain" inForeground
       withProduct sandbox [] $ \terminal -> do
         menu terminal
         filterBy terminal "n" "chain"
@@ -737,8 +737,12 @@ scenarioTests = testGroup "scenarios"
 
     resolve sandbox path = write path "a" "resolved\n" >> () <$ fixtureGit sandbox path ["add", "a"]
 
+    -- For a repository that the program fetches or pulls into before all of it is compared: Git's maintenance still
+    -- runs, but it is over when the command returns.
+    inForeground = [["maintenance.autoDetach", "false"], ["gc.autoDetach", "false"]]
+
     chain settings operation abort = withSandbox $ \sandbox -> do
-      repo <- conflictAhead sandbox "chain" settings
+      repo <- conflictAhead sandbox "chain" (settings ++ inForeground)
       let path = repoPath repo
       withProduct sandbox [] $ \terminal -> do
         menu terminal
