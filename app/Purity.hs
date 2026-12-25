@@ -1,14 +1,16 @@
 module Purity
-  ( getRepoName, filterMap, TableWidths(..), tableHeader, getPrint
-  , displayStatusText, cellWidth, lineWidth, takeCells, getRepoColor
+  ( getRepoName, filterMap, selectionLine, TableWidths(..), tableHeader, getPrint, shareCells
+  , displayStatusText, showCount, cellWidth, lineWidth, takeCells, getRepoColor
   , toLowerCase, parseTagLine, safeInit
   ) where
 
 import qualified Data.Map as Map
 import System.FilePath (dropTrailingPathSeparator, splitPath)
 import Data.List (intercalate, isInfixOf)
+import qualified Data.List as List
 import Data.Char (toLower)
 import Publish.Text (Charset, pathBytes, showName)
+import Reading
 import Static
 import Types (RepoFilters(..), RepoMap, RepoStatus(..), JobState(..), jobLabel)
 
@@ -23,11 +25,22 @@ filterMap repos repoFilters =
   where
     applyFilters :: FilePath -> RepoStatus -> RepoFilters -> Bool
     applyFilters key status filters =
-      let passesDirty = not (filterDirty filters) || (statusPulls status > 0 || statusPushes status > 0 || statusModified status > 0)
+      let passesDirty = not (filterDirty filters) || not (measuredOk (statusObservation status))
           passesName = matchesFilterText (filterName filters) (getRepoName key)
-          passesBranch = matchesFilterText (filterBranch filters) (statusBranch status)
+          passesBranch = matchesFilterText (filterBranch filters) (branchText (statusObservation status))
           passesTag = matchesFilterText (filterTag filters) (statusTags status)
       in  passesDirty && passesName && passesBranch && passesTag
+
+-- | What the next action would apply to, said before it is chosen. Dirty can select repositories for which nothing
+-- current says that they differ from an upstream.
+selectionLine :: RepoMap -> RepoFilters -> String
+selectionLine repos repoFilters =
+  "Selected: " ++ show (Map.size selected) ++ " of " ++ show (Map.size repos) ++ " repositories"
+    ++ if filterDirty repoFilters && uncompared > 0
+         then ". Dirty includes " ++ show uncompared ++ " without a current comparison." else "."
+  where
+    selected = filterMap repos repoFilters
+    uncompared = Map.size (Map.filter (not . comparedNow . statusObservation) selected)
 
 matchesFilterText :: String -> String -> Bool
 matchesFilterText filterText target = all matchesToken (words filterText)
@@ -39,38 +52,65 @@ matchesFilterText filterText target = all matchesToken (words filterText)
 data TableWidths = TableWidths
   { nameCells :: Int
   , branchCells :: Int
+  , statusCells :: Int
   , countCells :: Int
   , tagCells :: Int
   }
 
 tableHeader :: TableWidths -> String
 tableHeader widths = cursive ++ tableLine widths
-  [("", "Name"), ("", "Branch"), ("", "<-"), ("", "->"), ("", "M"), ("", "Job"), ("", "Tag")] ++ reset
+  [("", "Name"), ("", "Branch"), ("", "Status"), ("", "<-"), ("", "->"), ("", "M"), ("", "Job"), ("", "Tag")] ++ reset
 
 getPrint :: Charset -> TableWidths -> String -> RepoStatus -> String
 getPrint charset widths repoName status =
-  let pulls = statusPulls status
-      pushes = statusPushes status
-      modified = statusModified status
-      repoColor = getRepoColor pulls modified
+  let observation = statusObservation status
+      pulls = behindCell observation
+      modified = changedCell observation
+      repoColor = getRepoColor (counted pulls) (counted modified)
       (jobColor, jobText) = renderJob (statusJob status)
-      count n = if n == 0 then "" else show n
-      behind = if pulls == 0 && pushes == 0 && modified == 0 then "ok" else count pulls
   in tableLine widths
        [ (repoColor, repoName)
-       , (repoColor, displayStatusText charset (statusBranch status))
-       , (if pulls == 0 then reset else green, behind)
-       , (reset, count pushes)
-       , (if modified == 0 then reset else red, count modified)
+       , (repoColor, displayStatusText charset (branchText observation))
+       , (toneColor (statusTone observation), fst (statusLabel (statusCells widths) observation))
+       , (if counted pulls == 0 then reset else green, showCount pulls)
+       , (reset, showCount (aheadCell observation))
+       , (if counted modified == 0 then reset else red, showCount modified)
        , (jobColor, jobText)
        , (reset, displayStatusText charset (statusTags status))
        ] ++ reset
+  where
+    counted cell = case cell of
+      Counted number -> number
+      _              -> 0
+    toneColor tone = case tone of
+      Good     -> green
+      Plain    -> reset
+      Doubtful -> yellow
+      Urgent   -> red
+
+-- | A dash where there is nothing to count against, and a question mark where nothing was measured.
+showCount :: CountCell -> String
+showCount cell = case cell of
+  Counted 0      -> ""
+  Counted number -> show number
+  NotApplicable  -> "-"
+  Unknown        -> "?"
+
+-- | Shares the cells of a row among its columns: each demand in turn raises its column to a width, as far as there are
+-- cells left.
+shareCells :: Ord column => Int -> [(column, Int)] -> Map.Map column Int
+shareCells room = fst . List.foldl' grant (Map.empty, max 0 room)
+  where
+    grant (given, left) (column, width) =
+      let has = Map.findWithDefault 0 column given
+          more = max 0 (min left (width - has))
+      in (Map.insert column (has + more) given, left - more)
 
 tableLine :: TableWidths -> [(String, String)] -> String
 tableLine widths values =
   intercalate " " [color ++ cell size text | (size, (color, text)) <- zip sizes values, size > 0]
   where
-    sizes = [nameCells widths, branchCells widths, countCells widths, countCells widths, countCells widths, 5, tagCells widths]
+    sizes = [nameCells widths, branchCells widths, statusCells widths, countCells widths, countCells widths, countCells widths, 5, tagCells widths]
     cell size text =
       let shown | lineWidth text <= size = text
                 | size >= 4 = takeCells (size - 3) text ++ "..."

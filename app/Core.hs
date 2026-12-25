@@ -9,8 +9,6 @@ import Control.Exception (IOException, SomeException, try)
 import Control.Monad (filterM, when)
 import Control.Monad.State (StateT, get, liftIO, put)
 import Data.ByteString (ByteString)
-import qualified Data.ByteString as B
-import qualified Data.ByteString.Char8 as C
 import Data.IORef (modifyIORef', newIORef, readIORef)
 import Data.List (find, isPrefixOf, mapAccumL, nubBy, partition, sortOn)
 import qualified Data.List as List
@@ -18,7 +16,6 @@ import qualified Data.Map.Strict as Map
 import Data.Ord (Down(..))
 import qualified Data.Set as Set
 import System.Directory (doesDirectoryExist, doesPathExist, getCurrentDirectory, listDirectory, makeAbsolute, pathIsSymbolicLink)
-import System.Exit (ExitCode(..))
 import System.FilePath ((</>))
 import System.IO (hFlush, stdout)
 import System.IO.Error (eofErrorType, mkIOError)
@@ -26,19 +23,20 @@ import System.Process (CreateProcess(..), proc, shell, waitForProcess, withCreat
 import Capture
 import Concurrency (jobLimit, runBounded)
 import Dashboard
+import Measure (Scope(..), measure, ownRepository, troubleReport)
 import Taggy (readTags, addTagFiltered, removeTagFiltered, clearTagsFiltered)
 import OS (getFreshKey, getSingleChar, terminalSize, withTerminalModes)
 import Publish.Confirm (Confirmed(..), confirm, terminalCharset)
 import Publish.Decide (usableMessage)
-import Publish.Git (Git, asBytes, openGit)
-import Publish.Model (Decision(..), Outcome(..), Plan, PushFailure(..))
-import Publish.Parse (parseExactTag, parseStatusSummary)
+import Publish.Git (Git, asBytes, forObservation, gitCommand, openGit)
+import Publish.Model (Decision(..), Outcome(..), Plan, PushFailure(..), Trouble)
 import Publish.Run (publishReporting)
 import Publish.Screen (compactOutcome, identities, outcomeLines, reportLines)
-import Publish.Text (Charset, pathBytes, pathString, showRepository, showText)
+import Publish.Text (Charset, pathBytes, showRepository, showText)
 import Purity
   ( TableWidths(..), tableHeader, displayStatusText, cellWidth, lineWidth, takeCells
-  , filterMap, getRepoName, getPrint, safeInit )
+  , filterMap, getRepoName, getPrint, safeInit, selectionLine, shareCells, showCount )
+import Reading
 import Static
 import Types (RepoFilters(..), RepoMap, RepoStatus(..), JobState(..), ConductorOptions(..), Notice(..))
 
@@ -82,10 +80,7 @@ initialize gitFolders = do
   tags <- liftIO $ readTags gitFolders
   let updatedRepoMap = Map.fromList
             [ (folder, RepoStatus {
-                statusBranch = "",
-                statusPulls = 0,
-                statusPushes = 0,
-                statusModified = 0,
+                statusObservation = NotRead,
                 statusTags = tagString,
                 statusJob = JobIdle
               })
@@ -124,19 +119,27 @@ discoverGitRepos recurse root = makeAbsolute root >>= go
           isLink <- pathIsSymbolicLink path
           return (not isLink)
 
-runRepoAction :: Charset -> RepoAction -> FilePath -> IO Report
-runRepoAction charset action directory = commandReport charset (actionName action) <$> case action of
-  Fetch -> git ["fetch"]
-  Pull -> git ["pull"]
-  Switch branch -> git (switchArguments branch)
-  Manual text -> capture IsolatedInput Diagnostics (inDirectory (shell text))
-  Lazygit -> do
+-- | Fetch, Pull and Switch work on the selected directory's own repository or not at all: Git would otherwise go on to
+-- a repository above, or to one that a variable or a setting names. Fetch does not need the working tree. Manual and
+-- lazygit are started in the directory, and what they do there is theirs.
+runRepoAction :: Charset -> Either Trouble Git -> RepoAction -> FilePath -> IO Report
+runRepoAction charset acquired action directory = case action of
+  Fetch -> git OwnRepository ["fetch"]
+  Pull -> git OwnWorktree ["pull"]
+  Switch branch -> git OwnWorktree (switchArguments branch)
+  Manual text -> reported <$> capture IsolatedInput Diagnostics (inDirectory (shell text))
+  Lazygit -> reported <$> do
     invoked <- tryIO $ withTerminalModes $ withCreateProcess (inDirectory (proc "lazygit" [])) $ \_ _ _ child ->
       waitForProcess child
     return $ either (LaunchFailed . show) (\code -> Exited code noOutput) invoked
   where
     inDirectory processSpec = processSpec { cwd = Just directory }
-    git arguments = capture TerminalInput Diagnostics (inDirectory (proc "git" arguments))
+    reported = commandReport charset (actionName action)
+    git scope arguments = case acquired of
+      Left trouble -> return (notStarted trouble)
+      Right how -> ownRepository (forObservation how) directory scope >>= either (return . notStarted)
+        (const (reported <$> capture TerminalInput Diagnostics (gitCommand how directory arguments)))
+    notStarted trouble = troubleReport charset (actionName action) ("Not started. " <> trouble)
     noOutput = let empty = Stream [] [] False Complete (0, True) False in Captured empty empty Nothing NoFeed
 
 tryIO :: IO a -> IO (Either IOException a)
@@ -193,6 +196,9 @@ pathReferences repos = Map.fromList (zip (Map.keys repos) ["[#" ++ show n ++ "]"
 duplicateNames :: RepoMap -> Map.Map String Int
 duplicateNames repos = Map.fromListWith (+) [(getRepoName path, 1) | path <- Map.keys repos]
 
+data Column = NameColumn | BranchColumn | StatusColumn | TagColumn
+  deriving (Eq, Ord)
+
 -- Geometry depends only on the visible repositories. References belong to
 -- the whole scan and are never part of filtering or action selection.
 tableLayout :: Charset -> Int -> RepoMap -> RepoMap
@@ -202,16 +208,29 @@ tableLayout charset width allRepos visible = (widths, captions, map fst (filter 
     references = pathReferences allRepos
     duplicates = duplicateNames allRepos
     statuses = Map.elems visible
-    numberWidth = maximum (4 : [length (show n) | status <- statuses,
-                            n <- [statusPulls status, statusPushes status, statusModified status]])
+    observations = map statusObservation statuses
+    -- In a narrow terminal the state needs the cells more than small numbers do.
+    numberWidth = maximum ((if width < 60 then 2 else 4) : [length (showCount (cell observation)) | observation <- observations
+                                                         , cell <- [behindCell, aheadCell, changedCell]])
     referenceWidth = maximum (4 : [lineWidth (references Map.! path) | path <- Map.keys visible])
-    flexible = max referenceWidth (width - (3 * numberWidth + 5 + 6))
-    branchWidth = min 15 (flexible - referenceWidth)
-    tagWidth = min 12 (flexible - referenceWidth - branchWidth)
-    nameLimit = flexible - branchWidth - tagWidth
+    branchName = displayStatusText charset . branchText . statusObservation
+    tagNames = displayStatusText charset . statusTags
+    widest title texts = maximum (map lineWidth (title : texts))
+    wantedName = widest "Name" [if duplicated path then references Map.! path ++ " " ++ plain path else plain path | path <- Map.keys visible]
+    wantedBranch = widest "Branch" (map branchName statuses)
+    wantedStatus = widest "Status" (map (fst . statusLabel maxBound) observations)
+    wantedTag = widest "Tag" (map tagNames statuses)
+    -- What tells a repository and its state apart comes first, and the rest of a long name last.
+    granted = shareCells (max referenceWidth (width - (3 * numberWidth + 5 + 7)))
+      [ (NameColumn, referenceWidth), (StatusColumn, min 11 wantedStatus), (NameColumn, min 16 wantedName)
+      , (BranchColumn, min 8 wantedBranch), (TagColumn, min 5 wantedTag), (StatusColumn, min 24 wantedStatus)
+      , (BranchColumn, min 15 wantedBranch), (TagColumn, min 12 wantedTag), (NameColumn, wantedName) ]
+    cells column = Map.findWithDefault 0 column granted
+    (nameLimit, branchWidth, statusWidth, tagWidth) = (cells NameColumn, cells BranchColumn, cells StatusColumn, cells TagColumn)
     shown = Map.toAscList visible
     plain path = showRepository charset (pathBytes (getRepoName path))
-    refer path = Map.findWithDefault 0 (getRepoName path) duplicates > 1 || lineWidth (plain path) > nameLimit
+    duplicated path = Map.findWithDefault 0 (getRepoName path) duplicates > 1
+    refer path = duplicated path || lineWidth (plain path) > nameLimit
     caption path _
       | not (refer path) = plain path
       | otherwise =
@@ -220,62 +239,14 @@ tableLayout charset width allRepos visible = (widths, captions, map fst (filter 
           in ref ++ if remainder > 0 then " " ++ clipLine remainder (plain path) else ""
     captions = Map.mapWithKey caption visible
     nameWidth = maximum (4 : map lineWidth (Map.elems captions))
-    widths = TableWidths nameWidth branchWidth numberWidth tagWidth
+    widths = TableWidths nameWidth branchWidth statusWidth numberWidth tagWidth
     needsDetails (path, status) = refer path
-      || lineWidth (displayStatusText charset (statusBranch status)) > branchWidth
-      || lineWidth (displayStatusText charset (statusTags status)) > tagWidth
-
--- | Required data always comes from a successfully read machine stream.
-readRepoStatus :: Charset -> FilePath -> IO (Either Report (RepoStatus -> RepoStatus))
-readRepoStatus charset directory = do
-  porcelain <- query PorcelainLines "Status" ["status", "--porcelain=v2", "--branch", "--ahead-behind"]
-    (const parseStatusSummary)
-  case porcelain of
-    Left report -> return (Left report)
-    Right (branch, oid, behind, ahead, modified) -> do
-      displayed <- if branch == "(detached)" || branch == "HEAD"
-        then readExactTag oid
-        else return (Right branch)
-      return $ fmap (\name existing -> existing
-        { statusBranch = pathString name
-        , statusPulls = behind
-        , statusPushes = ahead
-        , statusModified = modified }) displayed
-  where
-    query format label args validate = do
-      result <- capture (Feed "") MachineStdout (proc "git" ("-C" : directory : args))
-      let report = commandReport charset label (machineFailureDiagnostics format result)
-          unavailable diagnostic reason compactReason =
-            let context = filter ((/= OperationCause) . causeSource) (explanations diagnostic)
-            in Left diagnostic { resultState = Failed, summary = reason : summary diagnostic, detail = reason : detail diagnostic
-                           , explanations = operationCause compactReason : context }
-      return $ case result of
-        Exited ExitSuccess output
-          | resultState report == SucceededWithWarning ->
-              unavailable report "Status data unavailable (capture incomplete)" "Unavailable (capture incomplete)"
-          | Just bytes <- completeStdout output -> case validate output bytes of
-              Right value -> Right value
-              Left reason ->
-                let text = C.unpack reason
-                in unavailable (commandReport charset label (machineFailureDiagnostics OpaqueFacts result)) text text
-          | otherwise -> unavailable report "Git returned no complete status data" "Git returned no complete status data"
-        _ -> Left report
-    readExactTag oid = do
-      let label = "Status exact tag"
-          object = C.unpack oid
-      tags <- query RefLines label ["tag", "--no-column", "--points-at", object] tagPresent
-      case tags of
-        Left problem -> return (Left problem)
-        Right False -> return (Right "HEAD")
-        Right True -> query RefLines label ["describe", "--tags", "--exact-match", object] (const parseExactTag)
-    tagPresent output bytes
-      | not (B.null bytes) = Right True
-      | streamHadBytes (capturedErr output) = Left "Git returned an empty exact-tag list with stderr output"
-      | otherwise = Right False
+      || lineWidth (branchName status) > branchWidth
+      || not (snd (statusLabel statusWidth (statusObservation status)))
+      || lineWidth (tagNames status) > tagWidth
 
 internalFailure :: Charset -> String -> String -> Report
-internalFailure charset label reason = Report label Failed text [] (map operationCause text) [] []
-  where text = showText charset (pathBytes reason)
+internalFailure charset label reason = troubleReport charset label (pathBytes reason)
 
 -- ---------------------------------------------------------------------------
 -- Commit & Push
@@ -379,6 +350,12 @@ process choice = do
   state <- get
   let shown = filterMap (repoMap state) (filters state)
       targets = Map.keys shown
+      -- One environment for the whole action. The variables with which Git selects a repository are left out.
+      acquire action = case action of
+        _ | null targets -> return (Left "no repository is selected")
+        Manual _ -> return (Left "not used")
+        Lazygit  -> return (Left "not used")
+        _        -> openGit
   charset <- liftIO terminalCharset
   confirmed <- case choice of
     NoWork -> return Nothing
@@ -391,15 +368,16 @@ process choice = do
       put state { repoMap = updated }
       return Nothing
     Run action -> do
+      acquired <- liftIO (acquire action)
       result <- case action of
-        Lazygit -> liftIO $ mapM (\path -> (,) path . Right <$> runRepoAction charset action path) targets
-        _ -> runWithProgress (progressLabel action) targets reportState (runRepoAction charset action)
+        Lazygit -> liftIO $ mapM (\path -> (,) path . Right <$> runRepoAction charset acquired action path) targets
+        _ -> runWithProgress (progressLabel action) targets reportState (runRepoAction charset acquired action)
       let recorded = Map.fromList
             [(path, Just (either (internalFailure charset (actionName action)) id outcome)) | (path, outcome) <- result]
       put state { outcomes = recordActions recorded (outcomes state) }
       return Nothing
     CommitAndPush -> commitAndPush targets
-  refresh charset (refreshTargets choice targets confirmed)
+  refresh charset (refreshTargets choice (Map.keys (repoMap state)) targets confirmed)
   redraw charset (choice /= NoWork) 0
   where
     progressLabel action = case action of
@@ -412,14 +390,21 @@ process choice = do
       SucceededWithWarning -> JobWarn
       Succeeded -> JobOk
 
+-- | Measures these repositories once. Each settles by itself: a success replaces its reading and clears its status
+-- error, and a failure leaves the last reading, marked as stale.
 refresh :: Charset -> [FilePath] -> ConductorStateT ()
+refresh _ [] = return ()
 refresh charset targets = do
-  result <- runWithProgress "Refreshing" targets (either (JobErr . operation) (const JobOk)) (readRepoStatus charset)
+  acquired <- liftIO openGit
+  result <- runWithProgress "Refreshing" targets (either (JobErr . operation) (const JobOk)) $ \path ->
+    either (return . Left . troubleReport charset "Status") (\how -> measure charset how path) acquired
   state <- get
-  let (updated, reportsByPath) = foldr apply (repoMap state, Map.empty) result
-      apply (path, item) (repos, recent) = case either (Left . internalFailure charset "Status") id item of
-        Left problem -> (repos, Map.insert path (Just problem) recent)
-        Right update -> (Map.adjust update path repos, Map.insert path Nothing recent)
+  let settled = Map.fromList [(path, either (Left . internalFailure charset "Status") id item) | (path, item) <- result]
+      observe path status = case Map.lookup path settled of
+        Nothing -> status
+        Just outcome -> status { statusObservation = settle (either (const Nothing) Just outcome) (statusObservation status) }
+      updated = Map.mapWithKey observe (repoMap state)
+      reportsByPath = Map.map (either Just (const Nothing)) settled
   put state { repoMap = updated, outcomes = recordStatus reportsByPath (outcomes state) }
 
 redraw :: Charset -> Bool -> Int -> ConductorStateT ()
@@ -540,7 +525,8 @@ redraw charset fresh page = do
                       score = ( length (filter (`elem` currentUnits) displayed)
                               , length (filter (`elem` olderUnits) displayed)
                               , publicationNotice && "Commit & Push:" `elem` displayed
-                              , not (null displayed) )
+                              , not (null displayed)
+                              , not (null table) )
                   in (score, heading ++ table ++ scope table ++ gap ++ displayed ++ [detailsLink] ++ footer)
                 choose best smaller = if fst smaller > fst best then smaller else best
                 spaced = layout tableHead [""] menu
@@ -552,7 +538,8 @@ redraw charset fresh page = do
       repositoryDetails path =
         let status = visible Map.! path
         in [ references Map.! path ++ " " ++ names Map.! path
-           , "  Branch " ++ displayStatusText charset (statusBranch status)
+           , "  Branch " ++ displayStatusText charset (branchText (statusObservation status))
+           , "  Status " ++ statusDetail (statusObservation status)
            , "  Tag " ++ displayStatusText charset (statusTags status) ]
       detailBody = concatMap (wrap width) (detailNotice ++ concatMap (expanded referencedTitle) attention
         ++ concatMap (expanded referencedTitle) good
@@ -687,6 +674,7 @@ redraw charset fresh page = do
             _ -> return ()
           process NoWork
         'a' -> do
+          liftIO $ putStrLn (selectionLine (repoMap state) currentFilters)
           liftIO $ putStrLn actionOptions
           key <- liftIO getSingleChar
           choice <- case actionSelection key of
@@ -701,6 +689,7 @@ redraw charset fresh page = do
           process choice
         'u' -> process Update
         't' -> do
+          liftIO $ putStrLn (selectionLine (repoMap state) currentFilters)
           liftIO $ putStrLn "(A)dd, (R)emove, (C)lear"
           key <- liftIO getSingleChar
           choice <- case key of

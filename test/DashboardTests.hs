@@ -4,6 +4,7 @@ module DashboardTests (dashboardTests) where
 
 import Capture (Captured(..), CommandResult(..), InputStatus(..), LineSample(..), Stream(..), StreamEnd(..))
 import Dashboard
+import Control.Monad (forM_)
 import qualified Data.ByteString as B
 import Data.List (isInfixOf)
 import qualified Data.Map.Strict as Map
@@ -35,11 +36,15 @@ dashboardTests = testGroup "dashboard decisions"
             , (Run (Switch "-Ctopic"), selected), (Run Lazygit, selected)
             , (manualChoice "./sync.sh", selected), (manualChoice "", [])
             , (EditTags (AddTag "github"), []), (EditTags (RemoveTag "git"), []), (EditTags ClearTags, []) ]
-      mapM_ (\(choice, expected) -> refreshTargets choice selected Nothing @?= expected) tasks
-      mapM_ (\(choice, _) -> refreshTargets choice [] Nothing @?= []) tasks
+          scanned = ["one", "three", "two"]
+          measuresAll = (`elem` [startupChoice True, Update])
+      forM_ tasks $ \(choice, expected) ->
+        refreshTargets choice scanned selected Nothing @?= if measuresAll choice then scanned else expected
+      forM_ tasks $ \(choice, _) ->
+        refreshTargets choice scanned [] Nothing @?= if measuresAll choice then scanned else []
   , testCase "publication refresh comes from confirmation only" $ do
-      refreshTargets CommitAndPush ["now visible"] Nothing @?= []
-      refreshTargets CommitAndPush ["now visible"] (Just ["preview candidate"]) @?= ["preview candidate"]
+      refreshTargets CommitAndPush ["hidden", "now visible"] ["now visible"] Nothing @?= []
+      refreshTargets CommitAndPush ["hidden", "now visible"] ["now visible"] (Just ["preview candidate"]) @?= ["preview candidate"]
   , testCase "switch operands cannot become options or shell programs" $ do
       switchArguments "-Cexisting" @?= ["switch", "--", "-Cexisting"]
       switchArguments "main && touch marker" @?= ["switch", "--", "main && touch marker"]

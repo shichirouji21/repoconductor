@@ -2,9 +2,11 @@
 
 -- | The Git calls of Commit & Push.
 module Publish.Git
-  ( Git, openGit, openGitIn, forPlan, succeeded, complaint, readbackComplaint, git, gitAction, machineResponse
+  ( Git, openGit, openGitIn, forPlan, forObservation, gitCommand
+  , succeeded, complaint, readbackComplaint, git, gitAction, machineResponse, silentReply
   , asking, askingAs, askingValidatedAs, askingIfAnyAs, askingConfig, askingConfigValidated, validationContext, line, asBytes
   , observe, readAddresses
+  , Marker, referenceMarkers, fileMarkers, markerFile, fileName
   ) where
 
 import Control.Exception (IOException, evaluate, try)
@@ -36,6 +38,19 @@ data Git = Git FilePath [(String, String)] [Address]
 
 forPlan :: Git -> Plan -> Git
 forPlan (Git program variables _) plan = Git program variables (planAddresses plan)
+
+-- | For looking only: no lock that Git could do without, so no index is rewritten, and no transport, so nothing is
+-- fetched, not even an object that a partial clone lacks. The empty list of protocols holds that for a Git that does not
+-- know the switch for lazy fetches. The processes that Git starts for submodules inherit all of it.
+forObservation :: Git -> Git
+forObservation (Git program variables addresses) = Git program (restrictions ++ filter ((`notElem` map fst restrictions) . fst) variables) addresses
+  where
+    restrictions = [("GIT_OPTIONAL_LOCKS", "0"), ("GIT_ALLOW_PROTOCOL", ""), ("GIT_NO_LAZY_FETCH", "1"), ("GIT_TERMINAL_PROMPT", "0")]
+
+-- | Git in a directory, with the environment of this acquisition.
+gitCommand :: Git -> FilePath -> [String] -> CreateProcess
+gitCommand (Git program variables _) directory arguments =
+  (proc program arguments) { cwd = Just directory, env = Just variables }
 
 succeeded :: CommandResult -> Bool
 succeeded (Exited ExitSuccess _) = True
@@ -112,26 +127,29 @@ diagnosticText labelSingle captured =
           ReadFailed why -> ["capture incomplete: " <> pathBytes why]
 
 -- | The environment for every Git process of a Commit & Push. Variables with which Git selects a repository are left
--- out, so that each command works on the repository it is started in; Git itself names them. The ones that carry
--- configuration stay.
+-- out, so that each command works on the repository it is started in; Git itself names them, and the known ones go
+-- even if it does not. The ones that carry configuration stay.
 openGit :: IO (Either Trouble Git)
 openGit = getEnvironment >>= openGitIn "git"
 
 openGitIn :: FilePath -> [(String, String)] -> IO (Either Trouble Git)
 openGitIn program inherited = do
-  result <- askingAs RefLines (Git program inherited []) "." ["rev-parse", "--local-env-vars"]
+  result <- askingValidatedAs RefLines (Git program inherited []) "." ["rev-parse", "--local-env-vars"] parseVariableNames
   case result of
     Left trouble -> return (Left trouble)
-    Right text -> do
+    Right names -> do
       -- Materialize the machine reply and its selected environment at this
       -- acquisition. Parallel candidates and later previews share the result.
-      inventory <- evaluate text
+      inventory <- evaluate names
       let variables = [variable | variable@(name, _) <- inherited, name `notElem` selecting inventory]
       _ <- evaluate (foldr forceVariable () variables)
       return (Right (Git program variables []))
   where
     forceVariable (name, value) rest = foldr seq (foldr seq rest value) name
-    selecting names = filter (`notElem` carryConfiguration) (map C.unpack (C.lines names))
+    selecting names = filter (`notElem` carryConfiguration) (map C.unpack names) ++ knownToSelect
+    knownToSelect =
+      [ "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_OBJECT_DIRECTORY", "GIT_DIR", "GIT_WORK_TREE", "GIT_IMPLICIT_WORK_TREE", "GIT_GRAFT_FILE"
+      , "GIT_INDEX_FILE", "GIT_NO_REPLACE_OBJECTS", "GIT_REPLACE_REF_BASE", "GIT_PREFIX", "GIT_SHALLOW_FILE", "GIT_COMMON_DIR" ]
     carryConfiguration = ["GIT_CONFIG", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT"]
 
 git :: Git -> FilePath -> [ByteString] -> IO CommandResult
@@ -143,12 +161,11 @@ gitAction :: Git -> FilePath -> [ByteString] -> ByteString -> IO CommandResult
 gitAction how directory arguments input = runGit how directory arguments input Diagnostics
 
 runGit :: Git -> FilePath -> [ByteString] -> ByteString -> StdoutMode -> IO CommandResult
-runGit (Git program variables addresses) directory arguments input mode = do
+runGit how@(Git _ _ addresses) directory arguments input mode = do
   words' <- mapM argument arguments
   case sequence words' of
     Nothing -> return (LaunchFailed "a name cannot be passed to Git exactly in this locale")
-    Just strings -> captureMasked addresses (Feed input) mode
-      (proc program strings) { cwd = Just directory, env = Just variables }
+    Just strings -> captureMasked addresses (Feed input) mode (gitCommand how directory strings)
 
 -- | The string that becomes exactly these bytes as an argument of a process; none when there is no such string.
 -- Arguments are encoded with the foreign encoding, which leaves out what it cannot represent without a word: a branch
@@ -245,21 +262,18 @@ readOperations :: Git -> FilePath -> IO (Either Trouble [InProgress])
 readOperations how directory = do
   answer <- askingValidatedAs OpaqueFacts how directory
     ("rev-parse" : concat [["--git-path", marker] | (marker, _) <- markers]) locateMarkers
-  references <- mapM resolves pseudoReferences
+  references <- mapM resolves referenceMarkers
   case answer of
     Left trouble -> return (Left trouble)
     Right paths -> do
-      found <- mapM present (zip markers paths)
+      found <- mapM (uncurry (markerFile directory)) (zip markers paths)
       return (merge <$> sequence found <*> sequence references)
   where
     locateMarkers text
       | length paths == length markers = Right paths
       | otherwise = Left "the location of the Git directory cannot be read exactly"
       where paths = C.lines text
-    pseudoReferences = [("MERGE_HEAD", Merge), ("CHERRY_PICK_HEAD", CherryPick), ("REVERT_HEAD", Revert)]
-    markers = pseudoReferences ++
-      [ ("rebase-merge", Rebase), ("rebase-apply", RebaseOrApplyPatches), ("sequencer", Sequence)
-      , ("BISECT_LOG", Bisect) ]
+    markers = referenceMarkers ++ fileMarkers
     merge paths references = Set.toAscList (Set.fromList (concat (paths ++ references)))
 
     -- A branch may be called MERGE_HEAD, too: then Git resolves the name to that branch.
@@ -277,19 +291,30 @@ readOperations how directory = do
         Right _ -> Left (failed <> ": " <> machineComplaint RefLines result)
         Left trouble -> Left (failed <> ": " <> trouble)
 
-    present ((marker, operation), path) = do
-      there <- exists path
-      case there of
-        Right True | operation == RebaseOrApplyPatches -> do
-          applying <- exists (path <> "/applying")
-          rebasing <- exists (path <> "/rebasing")
-          return . Right . (: []) . (`InProgress` marker) $ case (applying, rebasing) of
-            (Right True, Right False) -> ApplyPatches
-            (Right False, Right True) -> Rebase
-            _                         -> RebaseOrApplyPatches
-        _ -> return ((\is -> [InProgress operation marker | is]) <$> there)
+-- | What Git leaves in a working tree's own Git directory while an operation is unfinished.
+type Marker = (ByteString, Operation)
 
-    exists path = fileName path >>= \name -> case name of
+-- | The first are references as well, and the second are files or directories only.
+referenceMarkers, fileMarkers :: [Marker]
+referenceMarkers = [("MERGE_HEAD", Merge), ("CHERRY_PICK_HEAD", CherryPick), ("REVERT_HEAD", Revert)]
+fileMarkers =
+  [("rebase-merge", Rebase), ("rebase-apply", RebaseOrApplyPatches), ("sequencer", Sequence), ("BISECT_LOG", Bisect)]
+
+-- | Looks for a marker at its path, which Git may give relative to the directory.
+markerFile :: FilePath -> Marker -> ByteString -> IO (Either Trouble [InProgress])
+markerFile directory (marker, operation) path = do
+  there <- exists path
+  case there of
+    Right True | operation == RebaseOrApplyPatches -> do
+      applying <- exists (path <> "/applying")
+      rebasing <- exists (path <> "/rebasing")
+      return . Right . (: []) . (`InProgress` marker) $ case (applying, rebasing) of
+        (Right True, Right False) -> ApplyPatches
+        (Right False, Right True) -> Rebase
+        _                         -> RebaseOrApplyPatches
+    _ -> return ((\is -> [InProgress operation marker | is]) <$> there)
+  where
+    exists place = fileName place >>= \name -> case name of
       Nothing     -> return (Left "the location of the Git directory cannot be handled exactly in this locale")
       Just string -> do
         presence <- pathPresence (directory </> string)

@@ -1,6 +1,7 @@
 module Types (RepoFilters(..), RepoMap, RepoStatus(..), JobState(..), jobLabel, ConductorOptions(..), defaultOptions, Notice(..)) where
 
 import Data.Map (Map)
+import Reading (Observation)
 
 data JobState
   = JobIdle
@@ -20,12 +21,9 @@ jobLabel JobWarn      = "warn"
 jobLabel (JobErr _)   = "err"
 
 data RepoStatus = RepoStatus {
-  statusBranch   :: String,
-  statusPulls    :: Int,
-  statusPushes   :: Int,
-  statusModified :: Int,
-  statusTags     :: String,
-  statusJob      :: JobState
+  statusObservation :: Observation,
+  statusTags        :: String,
+  statusJob         :: JobState
 } deriving (Eq, Show)
 
 type RepoMap = Map FilePath RepoStatus

@@ -1,6 +1,12 @@
 {-# LANGUAGE OverloadedStrings #-}
 
-module TerminalTests (terminalTests, freshKeyHost, keepProgram) where
+module TerminalTests
+  ( terminalTests, freshKeyHost, keepProgram
+  -- Driving the dashboard, for the other terminal tests.
+  , withProduct, withProductOn, withProductWindow, menu, promptBy, ask, confirmed, about, assertPublished, takesKeys
+  , act, filterBy, toggleDirty, clearFilters, manualByMenu, addDashboardTag
+  , settled, rowOf, refreshes, readDetails, linesOfDetails, screenLineCount
+  ) where
 
 import Control.Concurrent (threadDelay)
 import Control.Concurrent.Async (cancel, race, wait, withAsync)
@@ -40,8 +46,9 @@ import Test.Tasty hiding (after)
 import Test.Tasty.HUnit
 import Test.Tasty.Providers (IsTest(..), singleTest, testFailed, testPassed)
 
-terminalTests :: TestTree
-terminalTests = testGroup "terminal"
+-- | The other terminal tests are given, so that they belong to the same group.
+terminalTests :: [TestTree] -> TestTree
+terminalTests others = testGroup "terminal" $ (++ others)
   [ singleTest "the executable under test" Identity
   , testGroup "driver"
       [ testCase "reads while it waits, so that a program can write more than the terminal holds" $ withSandbox $ \sandbox ->
@@ -1153,7 +1160,7 @@ typeAheadTests = testGroup "h5-type-ahead"
       stillHeld sandbox "manual"
       releaseCommand sandbox "manual"
       endedByRelease sandbox "manual"
-      waitHeld sandbox "status" 1 >>= (@?= [sandboxRoot sandbox])
+      waitHeld sandbox "status" 1 >>= (@?= [scanRoot sandbox </> "repo"])
       send terminal second
       stillHeld sandbox "status"
       releaseCommand sandbox "status"
@@ -1555,42 +1562,51 @@ unchangedTests = testCase "fetch, pull, switch, manual, tags, filters and update
     menu terminal
     rows >>= (@?= ([["alpha", "main", "ok"]], [["beta", "main", "ok"]]))
     act terminal "f"
-    rows >>= (@?= ([["alpha", "main", "1"]], [["beta", "main", "ok"]]))
+    rows >>= (@?= ([["alpha", "main", "behind", "1"]], [["beta", "main", "ok"]]))
     act terminal "p"
     rows >>= (@?= ([["alpha", "main", "ok"]], [["beta", "main", "ok"]]))
     B.readFile (repoPath alpha </> "a") >>= (@?= "theirs\n")
     promptBy terminal [("a", "(S)witch"), ("s", "Branch:")]
     send terminal "side\r" >> menu terminal
-    rows >>= (@?= ([["alpha", "side", "ok"]], [["beta", "side", "ok"]]))
+    let side name more = C.words name ++ ["side", "no", "upstream", "-", "-"] ++ more
+    rows >>= (@?= ([side "alpha" []], [side "beta" []]))
     fixtureGit sandbox (repoPath beta) ["symbolic-ref", "HEAD"] >>= (@?= "refs/heads/side")
     filterBy terminal "n" "!beta alp"
-    rows >>= (@?= ([["alpha", "side", "ok"]], []))
+    rows >>= (@?= ([side "alpha" []], []))
     promptBy terminal [("a", "(M)anual"), ("m", "Command:")]
     send terminal "echo x > made\r" >> menu terminal
     mapM (\repo -> doesFileExist (repoPath repo </> "made")) [alpha, beta] >>= (@?= [True, False])
     send terminal "u" >> menu terminal
-    rows >>= (@?= ([["alpha", "side", "1"]], []))
+    rows >>= (@?= ([side "alpha" ["1"]], []))
     promptBy terminal [("t", "(A)dd"), ("a", "Tag:")]
     send terminal "work\r" >> menu terminal
     clearFilters terminal
-    rows >>= (@?= ([["alpha", "side", "1", "work"]], [["beta", "side", "ok"]]))
+    rows >>= (@?= ([side "alpha" ["1", "work"]], [side "beta" []]))
     filterBy terminal "t" "work"
-    rows >>= (@?= ([["alpha", "side", "1", "work"]], []))
+    rows >>= (@?= ([side "alpha" ["1", "work"]], []))
     clearFilters terminal
     promptBy terminal [("t", "(A)dd"), ("a", "Tag:")]
     send terminal "all\r" >> menu terminal
     promptBy terminal [("t", "(A)dd"), ("r", "Tag:")]
     send terminal "work\r" >> menu terminal
-    rows >>= (@?= ([["alpha", "side", "1", "all"]], [["beta", "side", "ok", "all"]]))
+    rows >>= (@?= ([side "alpha" ["1", "all"]], [side "beta" ["all"]]))
     filterBy terminal "b" "side"
     send terminal "t" >> waitFor terminal "(C)lear" >> waitKeyRead terminal
     send terminal "c" >> menu terminal
-    rows >>= (@?= ([["alpha", "side", "1"]], [["beta", "side", "ok"]]))
-    send terminal "f" >> waitFor terminal "(D)irty" >> waitKeyRead terminal
-    send terminal "d" >> menu terminal
-    rows >>= (@?= ([["alpha", "side", "1"]], []))
+    rows >>= (@?= ([side "alpha" ["1"]], [side "beta" []]))
+    -- A branch without an upstream is not known to be in order, so Dirty shows it; one in sync it hides.
+    toggleDirty terminal
+    rows >>= (@?= ([side "alpha" ["1"]], [side "beta" []]))
+    _ <- fixtureGit sandbox (repoPath beta) ["switch", "-q", "main"]
+    send terminal "u" >> menu terminal
+    rows >>= (@?= ([side "alpha" ["1"]], []))
     send terminal "q"
     waitExit terminal >>= (@?= ExitSuccess)
+
+toggleDirty :: Terminal -> IO ()
+toggleDirty terminal = do
+  send terminal "f" >> waitFor terminal "(D)irty" >> waitKeyRead terminal
+  send terminal "d" >> menu terminal
 
 clearFilters :: Terminal -> IO ()
 clearFilters terminal = do
@@ -1610,7 +1626,7 @@ dashboardIntegrationTests = testGroup "settled dashboard"
           let marker = sandboxRoot sandbox </> "force-status"
               manual = "case $PWD in */alpha) echo index-blocked >&2; exit 29;; esac"
           installGitWrapper sandbox
-            [ "case $2 in */alpha) if [ \"$3\" = status ] && [ -f \"$root/force-status\" ]; then"
+            [ "case $PWD in */alpha) if [ \"$1\" = status ] && [ -f \"$root/force-status\" ]; then"
             , "  echo 'fatal: status-blocked' >&2; exit 67; fi;; esac" ]
           withProductWindow height 120 sandbox ["--debug" | debug] $ \terminal -> do
             menu terminal
@@ -1726,7 +1742,7 @@ dashboardIntegrationTests = testGroup "settled dashboard"
           , "  for step in 1 2 3 4 5 6 7; do printf '! update step %s\\n' \"$step\"; done"
           , "  head -c 20000 /dev/zero | tr '\\000' z; printf '\\nstdout tail witness\\n'"
           , "  exit \"$status\"; fi"
-          , "if [ \"$3\" = status ] && [ -f \"$root/pull-code\" ]; then"
+          , "if [ \"$1\" = status ] && [ -f \"$root/pull-code\" ]; then"
           , "  \"$root/bin/git-recorder\" \"$@\" || exit \"$?\"; : > \"$root/refreshed\"; exit 0; fi" ]
         withProductWindow 13 80 sandbox ["--debug" | debug] $ \terminal -> do
           menu terminal
@@ -1753,7 +1769,7 @@ dashboardIntegrationTests = testGroup "settled dashboard"
             tailCue = "CONFLICT (content): hypothetical merge\n"
             falsePrefixStart = B.replicate (4096 - B.length reason - 10) 122 <> "\nCONFLICTING prefix text\n"
         installGitWrapper sandbox
-          [ "if [ \"$3\" = status ] && [ -f \"$root/force-status\" ]; then"
+          [ "if [ \"$1\" = status ] && [ -f \"$root/force-status\" ]; then"
           , "  printf '%s\\0' \"$PWD\" \"$@\" > \"$root/calls/$$\""
           , "  echo 'fatal: status competition' >&2; exit 64; fi" ]
         forM_ [False, True] $ \debug -> withProductWindow 13 80 sandbox ["--debug" | debug] $ \terminal -> do
@@ -1828,7 +1844,7 @@ dashboardIntegrationTests = testGroup "settled dashboard"
         let path = repoPath repo
             failStatus = sandboxRoot sandbox </> "status-failure"
         installGitWrapper sandbox
-          [ "if [ -f \"$root/status-failure\" ] && [ \"$3\" = status ]; then"
+          [ "if [ -f \"$root/status-failure\" ] && [ \"$1\" = status ]; then"
           , "printf '%s\\0' \"$PWD\" \"$@\" > \"$root/calls/$$\""
           , "printf 'fatal: status injection witness\\n' >&2; exit 78; fi" ]
         writeFile failStatus ""
@@ -1866,7 +1882,7 @@ dashboardIntegrationTests = testGroup "settled dashboard"
               started <- doesFileExist (root </> "status-holder-started")
               when started (void (eventually "status holder to retire" (appeared (root </> "status-holder-done"))))
         installGitWrapper sandbox
-          [ "if [ \"$1\" = -C ] && [ -f \"$root/fault-command\" ] && [ \"$3\" = \"$(cat \"$root/fault-command\")\" ]; then"
+          [ "if [ -f \"$root/fault-command\" ] && [ \"$1\" = \"$(cat \"$root/fault-command\")\" ]; then"
           , "  \"$root/bin/git-recorder\" \"$@\" || exit \"$?\""
           , "  case $(cat \"$root/diagnostic-source\") in"
           , "    stdout) echo 'fatal: status stdout witness' ;;"
@@ -1903,13 +1919,12 @@ dashboardIntegrationTests = testGroup "settled dashboard"
                     when (source == "hold") $ do
                       doesFileExist (root </> "status-holder-started") >>= (@?= True)
                       doesFileExist (root </> "status-holder-done") >>= (@?= False)
-                    checkRow terminal "queried" "main"
-                    checkRow terminal "queried" "ok"
+                    rowOf terminal "queried" >>= (@?= ["queried", "main", "stale", "err"])
                     readDetails terminal (heading : "Exited with status 89" : reasons)
                     raw <- transcript terminal
                     assertBool "machine output reached the terminal" $ not (any (`B.isInfixOf` raw) ["# branch.oid", "# branch.head", C.pack tag])
                     calls <- recordedCalls sandbox
-                    length [() | Call _ ("-C" : dir : op : _) <- calls, dir == C.pack path, op == C.pack query] @?= 1
+                    length [() | Call dir (op : _) <- calls, dir == path, op == C.pack query] @?= 1
                     send terminal "d" >> menu terminal
               if source == "hold"
                 then (verify `onException` void (try releaseHeld :: IO (Either SomeException ()))) >> releaseHeld
@@ -1953,9 +1968,9 @@ dashboardIntegrationTests = testGroup "settled dashboard"
         let path = repoPath repo
             flag = sandboxRoot sandbox </> "invalid-fact"
         installGitWrapper sandbox
-          [ "if [ \"$1\" = -C ] && [ -f \"$root/invalid-fact\" ] && [ \"$3\" = \"$(cat \"$root/invalid-fact\")\" ]; then"
+          [ "if [ -f \"$root/invalid-fact\" ] && [ \"$1\" = \"$(cat \"$root/invalid-fact\")\" ]; then"
           , "  printf '%s\\0' \"$PWD\" \"$@\" > \"$root/calls/$$\""
-          , "  case $3 in"
+          , "  case $1 in"
           , "    status) printf '# branch.oid raw-invalid-oid\\n# branch.head raw-invalid-branch\\n'; echo 'error: unable to open the index' >&2 ;;"
           , "    describe) printf 'raw-invalid-tag\\nraw-second-tag\\n'; echo 'error: unable to inspect the exact tag' >&2 ;; esac"
           , "  exit 0; fi" ]
@@ -1971,13 +1986,12 @@ dashboardIntegrationTests = testGroup "settled dashboard"
               send terminal "u" >> menu terminal
               let heading = if query == "status" then "queried | Status | err" else "queried | Status exact tag | err"
               settled terminal [heading, problem, "stderr | error: " <> reason, "(D)etails"]
-              checkRow terminal "queried" "main"
-              checkRow terminal "queried" "ok"
+              rowOf terminal "queried" >>= (@?= ["queried", "main", "stale", "err"])
               readDetails terminal [heading, problem, "stderr | error: " <> reason]
               raw <- transcript terminal
               assertBool "invalid machine output reached the terminal" $ not ("raw-invalid-" `B.isInfixOf` raw || "raw-second-tag" `B.isInfixOf` raw)
               calls <- recordedCalls sandbox
-              length [() | Call _ ("-C" : dir : op : _) <- calls, dir == C.pack path, op == query] @?= 1
+              length [() | Call dir (op : _) <- calls, dir == path, op == query] @?= 1
               send terminal "d" >> menu terminal
           removeFile flag
           send terminal "u" >> menu terminal
@@ -1997,7 +2011,7 @@ dashboardIntegrationTests = testGroup "settled dashboard"
         write path "a" "modified\n"
         write path "new" "untracked\n"
         installGitWrapper sandbox
-          [ "if [ \"$3\" = status ] && [ -f \"$root/cut-status\" ]; then"
+          [ "if [ \"$1\" = status ] && [ -f \"$root/cut-status\" ]; then"
           , "  \"$root/bin/git-recorder\" \"$@\" > \"$root/whole-status\" || exit \"$?\""
           , "  grep '^# ' \"$root/whole-status\" || exit \"$?\""
           , "  printf 'fatal: RAW-UNFINISHED-STATUS'; echo 'error: status reply was cut' >&2; exit 0; fi" ]
@@ -2005,28 +2019,28 @@ dashboardIntegrationTests = testGroup "settled dashboard"
         withProductWindow 40 120 sandbox [] $ \terminal -> do
           menu terminal
           settled terminal reasons
-          row terminal ["queried", "ok", "err"]
+          row terminal ["queried", "failed", "?", "?", "?", "err"]
           refreshes sandbox >>= (@?= [path])
           removeFile flag
           send terminal "u" >> menu terminal
-          row terminal ["queried", "main", "2"]
+          row terminal ["queried", "main", "changed", "2"]
           write path "newer" "another untracked file\n"
           writeFile flag ""
           forgetCalls sandbox
           send terminal "u" >> menu terminal
           settled terminal reasons
-          row terminal ["queried", "main", "2", "err"]
+          row terminal ["queried", "main", "stale,", "changed", "2", "err"]
           refreshes sandbox >>= (@?= [path])
           forgetCalls sandbox
           manualByMenu terminal "echo successful action witness"
           settled terminal ("stdout | successful action witness" : reasons)
-          row terminal ["queried", "main", "2", "err"]
+          row terminal ["queried", "main", "stale,", "changed", "2", "err"]
           refreshes sandbox >>= (@?= [path])
           raw <- transcript terminal
           assertBool "the rejected status payload must stay hidden" (not ("RAW-UNFINISHED-STATUS" `B.isInfixOf` raw))
           removeFile flag
           send terminal "u" >> menu terminal
-          row terminal ["queried", "main", "3"]
+          row terminal ["queried", "main", "changed", "3"]
           recovered <- screen terminal
           assertBool (C.unpack recovered) (not (heading `B.isInfixOf` recovered))
   , testCase "complete large porcelain and exact detached tag selection with query failure and recovery" $
@@ -2035,7 +2049,7 @@ dashboardIntegrationTests = testGroup "settled dashboard"
         let path = repoPath repo
             failTag = sandboxRoot sandbox </> "fail-tag-lookup"
         installGitWrapper sandbox
-          [ "if [ \"$3\" = describe ] && [ -f \"$root/fail-tag-lookup\" ]; then"
+          [ "if [ \"$1\" = describe ] && [ -f \"$root/fail-tag-lookup\" ]; then"
           , "printf '%s\\0' \"$PWD\" \"$@\" > \"$root/calls/$$\""
           , "printf 'fatal: tag probe failed witness\\n' >&2; exit 128; fi" ]
         _ <- fixtureGit sandbox path ["switch", "--detach"]
@@ -2106,14 +2120,14 @@ dashboardIntegrationTests = testGroup "settled dashboard"
             checkedCalls operations = do
               refreshes sandbox >>= (@?= [path])
               calls <- recordedCalls sandbox
-              sort [op | Call _ ("-C" : dir : op : _) <- calls, dir == C.pack path, op `elem` ["tag", "describe"]] @?= operations
+              sort [op | Call dir (op : _) <- calls, dir == path, op `elem` ["tag", "describe"]] @?= operations
         _ <- fixtureGit sandbox path ["tag", "-am", "real tag fixture", "release-test"]
         _ <- fixtureGit sandbox path ["switch", "--detach"]
         write path "a" "modified\n"
         write path "new" "untracked\n"
         installGitWrapper sandbox
-          [ "if [ \"$1\" = -C ] && [ -f \"$root/tag-fault\" ]; then"
-          , "  case \"$3:$(cat \"$root/tag-fault\")\" in"
+          [ "if [ -f \"$root/tag-fault\" ]; then"
+          , "  case \"$1:$(cat \"$root/tag-fault\")\" in"
           , "    describe:prior|describe:invalid|tag:empty)"
           , "      printf '%s\\0' \"$PWD\" \"$@\" > \"$root/calls/$$\";;"
           , "    *) exec \"$root/bin/git-recorder\" \"$@\";; esac"
@@ -2126,42 +2140,42 @@ dashboardIntegrationTests = testGroup "settled dashboard"
         withProductWindow 40 120 sandbox [] $ \terminal -> do
           menu terminal
           settled terminal [heading, badName, witness]
-          row terminal ["queried", "ok", "err"]
+          row terminal ["queried", "failed", "?", "?", "?", "err"]
           checkedCalls ["describe", "tag"]
           removeFile flag
           send terminal "u" >> menu terminal
-          row terminal ["queried", "release-test", "2"]
+          row terminal ["queried", "release-test", "at", "tag", "-", "-", "2"]
           write path "newer" "more untracked\n"
           writeFile flag "prior"
           send terminal "u" >> menu terminal
           settled terminal [heading, "fatal: prior describe failure"]
-          row terminal ["queried", "release-test", "2", "err"]
+          row terminal ["queried", "release-test", "stale,", "at", "tag", "-", "-", "2", "err"]
           writeFile flag "invalid"
           forgetCalls sandbox
           send terminal "u" >> menu terminal
           settled terminal [heading, badName, "stderr | " <> witness]
-          row terminal ["queried", "release-test", "2", "err"]
+          row terminal ["queried", "release-test", "stale,", "at", "tag", "-", "-", "2", "err"]
           checkedCalls ["describe", "tag"]
           forgetCalls sandbox
           manualByMenu terminal "echo exact-tag action witness"
           settled terminal [heading, badName, witness, "stdout | exact-tag action witness"]
-          row terminal ["queried", "release-test", "2", "err"]
+          row terminal ["queried", "release-test", "stale,", "at", "tag", "-", "-", "2", "err"]
           checkedCalls ["describe", "tag"]
           writeFile flag "empty"
           forgetCalls sandbox
           send terminal "u" >> menu terminal
           settled terminal [heading, absentReason, "error: exact tag inventory failed"]
-          row terminal ["queried", "release-test", "2", "err"]
+          row terminal ["queried", "release-test", "stale,", "at", "tag", "-", "-", "2", "err"]
           checkedCalls ["tag"]
           raw <- transcript terminal
           assertBool "the rejected tag reply must stay hidden" (not ("raw invalid tag payload" `B.isInfixOf` raw))
           removeFile flag
           send terminal "u" >> menu terminal
-          row terminal ["queried", "release-test", "3"]
+          row terminal ["queried", "release-test", "at", "tag", "-", "-", "3"]
           _ <- fixtureGit sandbox path ["tag", "-d", "release-test"]
           forgetCalls sandbox
           send terminal "u" >> menu terminal
-          row terminal ["queried", "HEAD", "3"]
+          row terminal ["queried", "HEAD", "detached", "-", "-", "3"]
           checkedCalls ["tag"]
   , testCase "failed exact-tag listing keeps tag names separate from real diagnostics" $
       forM_ [False, True] $ \debug -> withSandbox $ \sandbox -> do
@@ -2182,18 +2196,17 @@ dashboardIntegrationTests = testGroup "settled dashboard"
             checkLookups expected = do
               refreshes sandbox >>= (@?= [path])
               calls <- recordedCalls sandbox
-              sort [args | Call _ ("-C" : dir : args@(name : _)) <- calls, dir == C.pack path,
+              sort [args | Call dir args@(name : _) <- calls, dir == path,
                 name `elem` ["tag", "describe"]] @?= sort expected
         installGitWrapper sandbox
-          [ "if [ \"$1\" = -C ] && [ \"$3\" = tag ] && [ -f \"$root/tag-listing-fault\" ]; then"
+          [ "if [ \"$1\" = tag ] && [ -f \"$root/tag-listing-fault\" ]; then"
           , "  \"$root/bin/git-recorder\" \"$@\" > \"$root/forwarded-tag-list\" || exit \"$?\""
           , "  cat \"$root/forwarded-tag-list\""
           , "  if [ \"$(cat \"$root/tag-listing-fault\")\" = stdout ]; then cat ./absent-exact-tag-inventory 2>&1; fi"
           , "  echo 'fatal: tag enumeration interrupted' >&2; exit 73; fi" ]
         withProductWindow 40 120 sandbox ["--debug" | debug] $ \terminal -> do
           menu terminal
-          checkRow terminal "listed" "HEAD"
-          checkRow terminal "listed" "ok"
+          rowOf terminal "listed" >>= (@?= ["listed", "HEAD", "detached", "-", "-"])
           _ <- fixtureGit sandbox path ["tag", "connection"]
           _ <- fixtureGit sandbox path ["tag", "-am", "annotated enumeration fixture", "refused"]
           let pointArgs = ["tag", "--points-at", C.unpack oid]
@@ -2208,9 +2221,7 @@ dashboardIntegrationTests = testGroup "settled dashboard"
             send terminal "u" >> menu terminal
             let reasons = [heading, "Exited with status 73", stderrReason] ++ [stdoutReason | fault == "stdout"]
             settled terminal reasons
-            checkRow terminal "listed" "HEAD"
-            checkRow terminal "listed" "ok"
-            checkRow terminal "listed" "err"
+            rowOf terminal "listed" >>= (@?= ["listed", "HEAD", "stale,", "detached", "-", "-", "err"])
             screen terminal >>= withoutRecords
             details <- B.intercalate "\n" <$> linesOfDetails terminal
             assertBool (C.unpack details) (all (`B.isInfixOf` details) reasons)
@@ -2252,17 +2263,16 @@ dashboardIntegrationTests = testGroup "settled dashboard"
               checkLookups expected = do
                 refreshes sandbox >>= (@?= [path])
                 calls <- recordedCalls sandbox
-                sort [args | Call _ ("-C" : dir : args@(name : _)) <- calls, dir == C.pack path,
+                sort [args | Call dir args@(name : _) <- calls, dir == path,
                   name `elem` ["tag", "describe"]] @?= sort expected
           installGitWrapper sandbox
-            [ "if [ \"$1\" = -C ] && [ -f \"$root/tag-byte-fault\" ] && [ \"$3\" = \"$(cat \"$root/tag-byte-fault\")\" ]; then"
+            [ "if [ -f \"$root/tag-byte-fault\" ] && [ \"$1\" = \"$(cat \"$root/tag-byte-fault\")\" ]; then"
             , "  \"$root/bin/git-recorder\" \"$@\" > \"$root/forwarded-tag-bytes\" || exit \"$?\""
             , "  cat \"$root/forwarded-tag-bytes\"; cat ./absent-tag-byte-operand 2>&1"
             , "  echo 'fatal: independent tag inspection failure' >&2; exit 73; fi" ]
           withProductWindow 40 120 sandbox ["--debug" | debug] $ \terminal -> do
             menu terminal
-            checkRow terminal "queried" "HEAD"
-            checkRow terminal "queried" "ok"
+            rowOf terminal "queried" >>= (@?= ["queried", "HEAD", "detached", "-", "-"])
             _ <- fixtureGitInput sandbox path ["update-ref", "--stdin", "-z"] ("create refs/tags/" <> tag <> "\0" <> oid <> "\0")
             fixtureGit sandbox path (map C.unpack tagCall) >>= (@?= tag)
             fixtureGit sandbox path (map C.unpack describeCall) >>= (@?= tag)
@@ -2273,9 +2283,7 @@ dashboardIntegrationTests = testGroup "settled dashboard"
               send terminal "u" >> menu terminal
               let reasons = [heading, "Exited with status 73", stderrReason, stdoutReason]
               settled terminal reasons
-              checkRow terminal "queried" "HEAD"
-              checkRow terminal "queried" "ok"
-              checkRow terminal "queried" "err"
+              rowOf terminal "queried" >>= (@?= ["queried", "HEAD", "stale,", "detached", "-", "-", "err"])
               screen terminal >>= withoutName
               details <- B.intercalate "\n" <$> linesOfDetails terminal
               assertBool (C.unpack details) (all (`B.isInfixOf` details) reasons)
@@ -2448,7 +2456,7 @@ dashboardIntegrationTests = testGroup "settled dashboard"
           let failure = sandboxRoot sandbox </> "status-failure"
               missing = "absent-settings-file-" <> B.replicate 72 120
           installGitWrapper sandbox
-            [ "if [ \"$3\" = status ] && [ -f \"$root/status-failure\" ]; then"
+            [ "if [ \"$1\" = status ] && [ -f \"$root/status-failure\" ]; then"
             , "printf '%s\\0' \"$PWD\" \"$@\" > \"$root/calls/$$\""
             , "echo 'fatal: held status witness' >&2; exit 64; fi" ]
           forM_ [False, True] $ \debug ->
@@ -2485,7 +2493,7 @@ dashboardIntegrationTests = testGroup "settled dashboard"
               , "echo loading; cat " <> missing <> "; echo Exiting >&2; exit 31"
               , "echo loading >&2; cat " <> missing <> " 2>&1; echo Exiting; exit 31" ]
         installGitWrapper sandbox
-          [ "if [ \"$3\" = status ] && [ -f \"$root/status-failure\" ]; then"
+          [ "if [ \"$1\" = status ] && [ -f \"$root/status-failure\" ]; then"
           , "printf '%s\\0' \"$PWD\" \"$@\" > \"$root/calls/$$\""
           , "echo 'fatal: status competition' >&2; exit 64; fi" ]
         forM_ [False, True] $ \debug ->
@@ -2510,7 +2518,7 @@ dashboardIntegrationTests = testGroup "settled dashboard"
               , ("loading application resources and repository preferences before the configuration lookup",
                  "finished the application setup check and returning all the requested status information") ]
         installGitWrapper sandbox
-          [ "if [ \"$3\" = status ] && [ -f \"$root/status-failure\" ]; then"
+          [ "if [ \"$1\" = status ] && [ -f \"$root/status-failure\" ]; then"
           , "printf '%s\\0' \"$PWD\" \"$@\" > \"$root/calls/$$\""
           , "echo 'fatal: status competition' >&2; exit 64; fi" ]
         forM_ [False, True] $ \debug ->
@@ -2563,7 +2571,7 @@ dashboardIntegrationTests = testGroup "settled dashboard"
             printLines output = "printf '%s\\n' " <> C.unwords ["'" <> text <> "'" | text <- output]
             withMiddle middle lines' = take 3 lines' ++ [middle] ++ drop 3 lines'
         installGitWrapper sandbox
-          [ "if [ \"$3\" = status ] && [ -f \"$root/status-failure\" ]; then"
+          [ "if [ \"$1\" = status ] && [ -f \"$root/status-failure\" ]; then"
           , "printf '%s\\0' \"$PWD\" \"$@\" > \"$root/calls/$$\""
           , "echo 'fatal: status competition' >&2; exit 64; fi" ]
         forM_ [False, True] $ \debug ->
@@ -2609,7 +2617,7 @@ dashboardIntegrationTests = testGroup "settled dashboard"
             marker = sandboxRoot sandbox </> "status-failure"
         long <- newRepo sandbox longName
         installGitWrapper sandbox
-          [ "if [ \"$3\" = status ] && [ -f \"$root/status-failure\" ]; then"
+          [ "if [ \"$1\" = status ] && [ -f \"$root/status-failure\" ]; then"
           , "printf '%s\\0' \"$PWD\" \"$@\" > \"$root/calls/$$\""
           , "echo 'fatal: status competition' >&2; exit 64; fi" ]
         forM_ [False, True] $ \debug ->
@@ -2734,7 +2742,7 @@ dashboardIntegrationTests = testGroup "settled dashboard"
               , ("echo 'Permission denied' >&2; echo Exiting >&2; exit 1", "Permission denied", "Exiting",
                    ["stderr | Permission denied", "stderr | Exiting"]) ]
         installGitWrapper sandbox
-          [ "if [ \"$3\" = status ] && [ -f \"$root/forced-status-failure\" ]; then"
+          [ "if [ \"$1\" = status ] && [ -f \"$root/forced-status-failure\" ]; then"
           , "printf '%s\\0' \"$PWD\" \"$@\" > \"$root/calls/$$\""
           , "echo 'fatal: status unavailable witness' >&2; exit 64; fi" ]
         forM_ [False, True] $ \debug ->
@@ -2814,7 +2822,7 @@ dashboardIntegrationTests = testGroup "settled dashboard"
         write path "a" "change\n"
         writeHook (repoRemote repo) "pre-receive" ["echo remote-rejected-witness >&2; exit 1"]
         installGitWrapper sandbox
-          [ "if [ \"$3\" = status ] && [ -f \"$root/compact-status-fail\" ]; then"
+          [ "if [ \"$1\" = status ] && [ -f \"$root/compact-status-fail\" ]; then"
           , "printf '%s\\0' \"$PWD\" \"$@\" > \"$root/calls/$$\""
           , "echo 'fatal: compact status failure' >&2; exit 64; fi" ]
         before <- fixtureGit sandbox (repoRemote repo) ["show-ref"]
@@ -2890,6 +2898,15 @@ checkRow terminal name expected = do
   assertBool (C.unpack frame)
     (any (\row -> name `B.isPrefixOf` row && expected `elem` C.words row) entries)
 
+-- | The words of the one table row that begins with this name. A name is followed by a space, so that no other fits.
+rowOf :: Terminal -> ByteString -> IO [ByteString]
+rowOf terminal name = do
+  frame <- screen terminal
+  let entries = takeWhile (not . B.null) (drop 4 (C.lines frame))
+  case [C.words entry | entry <- entries, (name <> " ") `B.isPrefixOf` entry] of
+    [row] -> return row
+    found -> assertFailure (show (length found) ++ " rows of " ++ C.unpack name ++ " in:\n" ++ C.unpack frame)
+
 checkActionSucceeded :: Terminal -> ByteString -> ByteString -> Assertion
 checkActionSucceeded terminal name operation = do
   frame <- screen terminal
@@ -2902,10 +2919,21 @@ checkActionSucceeded terminal name operation = do
     [row] -> assertBool (C.unpack frame) ("err" `notElem` row && "warn" `notElem` row)
     _ -> assertFailure (C.unpack frame)
 
+-- | The queries with which the dashboard measures a repository, as opposed to an action's or a preview's.
+measuring :: [ByteString] -> Bool
+measuring arguments = case arguments of
+  ["rev-parse", "--show-ref-format", "--is-inside-work-tree", "--show-cdup", "--absolute-git-dir"] -> True
+  "status" : "--porcelain=v2" : _      -> True
+  ["symbolic-ref", "--quiet", "HEAD"]  -> True
+  ["config", "-z", "--get-regexp", "^branch\\..*\\.merge$"] -> True
+  "tag" : "--no-column" : _            -> True
+  "describe" : "--tags" : _            -> True
+  _                                    -> False
+
 refreshes :: Sandbox -> IO [FilePath]
 refreshes sandbox = do
   calls <- recordedCalls sandbox
-  return (sort [C.unpack path | Call _ ("-C" : path : "status" : _) <- calls])
+  return (sort [path | Call path ("status" : _) <- calls])
 
 withSizedProduct :: Sandbox -> [String] -> (Terminal -> IO a) -> IO a
 withSizedProduct = withProductWindow 23 68
@@ -3003,7 +3031,7 @@ manualCollisions = testGroup "Manual shell collisions" (map comparison cases)
             assertBool (C.unpack body) (all ((`B.isInfixOf` body) . C.pack) wanted)
         refreshes sandbox >>= (@?= [path])
         calls <- recordedCalls sandbox
-        let invocations = [args | Call directory args <- calls, directory == path]
+        let invocations = [args | Call directory args <- calls, directory == path, not (measuring args)]
         invocations @?= [expectedGit | not (null expectedGit)]
         checkRow terminal "actual" "seeded"
       forM_ [["symbolic-ref", "HEAD"], ["for-each-ref", "--format=%(refname) %(objectname)"]
@@ -3030,7 +3058,7 @@ publishTransportTests = testGroup "publication transport"
               , "printf 'completed-work\\n'; printf 'noted-before-exit\\n' >&2;"
               , "(" <> C.pack holder <> ") >/dev/null & echo $! > \"$root/holder.pid\"; exit 0" ]
         installGitWrapper sandbox
-          [ "if [ \"$3\" = status ] && [ -f \"$root/fail-status\" ]; then"
+          [ "if [ \"$1\" = status ] && [ -f \"$root/fail-status\" ]; then"
           , "  echo 'fatal: status competition' >&2; exit 64; fi" ]
         forM_ [False, True] $ \debug -> withProductWindow 13 80 sandbox ["--debug" | debug] $ \terminal -> do
           menu terminal
@@ -3067,7 +3095,7 @@ publishTransportTests = testGroup "publication transport"
             statusMarker = sandboxRoot sandbox </> "hold-status"
         _ <- fixtureGit sandbox path ["branch", "topic"]
         installGitWrapper sandbox
-          [ "if { [ \"$1\" = switch ] && [ \"$3\" = topic ]; } || { [ \"$3\" = status ] && [ -f \"$root/hold-status\" ]; }; then"
+          [ "if { [ \"$1\" = switch ] && [ \"$3\" = topic ]; } || { [ \"$1\" = status ] && [ -f \"$root/hold-status\" ]; }; then"
           , "  \"$root/bin/git-recorder\" \"$@\" || exit \"$?\""
           , "  echo 'diagnostic before exit' >&2"
           , "  (" ++ holder ++ ") >/dev/null & echo $! > \"$root/holder.pid\"; exit 0; fi" ]
@@ -3091,8 +3119,7 @@ publishTransportTests = testGroup "publication transport"
             send terminal "u" >> menu terminal
             settled terminal ["alpha | Status | err | Unavailable (capture incomplete)"]
             holderLive sandbox
-            checkRow terminal "alpha" "ok"
-            checkRow terminal "alpha" "err"
+            rowOf terminal "alpha" >>= (@?= ["alpha", "topic", "stale,", "no", "upstream", "-", "-", "err"])
             readDetails terminal ["alpha | Switch | warn", "stderr | diagnostic before exit"]
             send terminal "d" >> menu terminal
           removeFile statusMarker
@@ -3110,11 +3137,11 @@ publishTransportTests = testGroup "publication transport"
             heldStatus = root </> "held-status"
             heldTag = root </> "held-tag"
         installGitWrapper sandbox
-          [ "if [ \"$3\" = status ] && [ -f \"$root/held-status\" ]; then"
+          [ "if [ \"$1\" = status ] && [ -f \"$root/held-status\" ]; then"
           , "  \"$root/bin/git-recorder\" \"$@\" || exit \"$?\""
           , "  echo stale-index >&2"
           , "  (" ++ holder ++ ") >/dev/null & echo $! > \"$root/holder.pid\"; exit 0; fi"
-          , "if [ \"$3\" = describe ] && [ -f \"$root/held-tag\" ]; then"
+          , "if [ \"$1\" = describe ] && [ -f \"$root/held-tag\" ]; then"
           , "  \"$root/bin/git-recorder\" \"$@\" || exit \"$?\""
           , "  (" ++ holder ++ ") 2>/dev/null & echo $! > \"$root/holder.pid\"; exit 0; fi" ]
         withProductWindow 13 80 sandbox ["--debug" | debug] $ \terminal -> do
@@ -3127,8 +3154,7 @@ publishTransportTests = testGroup "publication transport"
             holderLive sandbox
             ready <- screen terminal
             assertBool (C.unpack ready) (screenLineCount 80 ready <= 13)
-            checkRow terminal "alpha" "ok"
-            checkRow terminal "alpha" "err"
+            rowOf terminal "alpha" >>= (@?= ["alpha", "main", "stale", "err"])
             refreshes sandbox >>= (@?= [path])
             details <- B.intercalate "\n" <$> linesOfDetails terminal
             assertBool (C.unpack details) (all (`B.isInfixOf` details)
@@ -3649,7 +3675,7 @@ publishTransportTests = testGroup "publication transport"
         let path = repoPath repo
             forceStatus = sandboxRoot sandbox </> "fail-status"
         installGitWrapper sandbox
-          [ "if [ \"$3\" = status ] && [ -f \"$root/fail-status\" ]; then"
+          [ "if [ \"$1\" = status ] && [ -f \"$root/fail-status\" ]; then"
           , "  echo 'fatal: status competition' >&2; exit 64; fi"
           , "if [ \"$1\" = push ]; then"
           , "  \"$root/bin/git-recorder\" \"$@\" || exit \"$?\""
@@ -3768,7 +3794,7 @@ publishTransportTests = testGroup "publication transport"
         writeHook (repoPath failing </> ".git") "pre-commit" ["echo commit-rejected-witness >&2; exit 1"]
         writeHook (repoRemote rejected) "pre-receive" ["echo push-rejected-witness >&2; exit 1"]
         installGitWrapper sandbox
-          [ "case $2 in */green) if [ \"$3\" = status ] && [ -f \"$root/followup-fails\" ]; then"
+          [ "case $PWD in */green) if [ \"$1\" = status ] && [ -f \"$root/followup-fails\" ]; then"
           , "printf '%s\\0' \"$PWD\" \"$@\" > \"$root/calls/$$\""
           , "echo followup-status-witness >&2; exit 64; fi;; esac" ]
         badBefore <- snapshot sandbox (repoPath failing)
@@ -3848,7 +3874,7 @@ publishTransportTests = testGroup "publication transport"
             , "  printf '%s\\0' \"$PWD\" \"$@\" > \"$root/calls/$$\""
             , "  dd bs=1 count=6 2>/dev/null | \"$root/bin/real-git\" update-index " ++ option ++ " -z --stdin || exit \"$?\""
             , "  : > \"$root/prefix-applied\"; echo index-feed-witness >&2; exit 0; fi"
-            , "if [ \"$3\" = status ] && [ -f \"$root/forced-status-failure\" ]; then"
+            , "if [ \"$1\" = status ] && [ -f \"$root/forced-status-failure\" ]; then"
             , "  printf '%s\\0' \"$PWD\" \"$@\" > \"$root/calls/$$\"; echo 'fatal: status competition' >&2; exit 64; fi"
             ] ++ if unreadable then
               [ "if [ \"$1 $2 $3 $4\" = 'ls-files -z --cached --stage' ] && [ -f \"$root/prefix-applied\" ]; then"

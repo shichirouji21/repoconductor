@@ -8,6 +8,8 @@ import System.Environment (getArgs, lookupEnv)
 import System.Posix.Types (Fd(..))
 import Sandbox (withSharedTools)
 import SandboxTests (commitHost, sandboxTests)
+import StatusTerminalTests (statusTerminalTests)
+import StatusTests (statusTests)
 import TerminalTests (freshKeyHost, keepProgram, terminalTests)
 import Test.Tasty
 import UnitTests (unitTests)
@@ -33,4 +35,4 @@ main = do
     ["--capture-isolation-worker", mode, descriptor, terminal] ->
       isolationWorker mode (Fd (read descriptor)) terminal
     _ -> withSharedTools $ defaultMain (testGroup "repoconductor"
-      [unitTests, dashboardTests, sandboxTests, captureTests, terminalTests])
+      [unitTests, dashboardTests, statusTests, sandboxTests, captureTests, terminalTests [statusTerminalTests]])

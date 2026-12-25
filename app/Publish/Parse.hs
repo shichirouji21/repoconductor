@@ -2,9 +2,9 @@
 
 -- | Git's machine-readable output, turned into values. Anything unexpected is an error, never a guess.
 module Publish.Parse
-  ( Status(..), StatusEntry(..), parseStatus, parseStatusSummary
+  ( Status(..), StatusEntry(..), parseStatus, Summary(..), parseStatusSummary
   , TreeChange(..), LineCount(..), parseChanges, parseRawChanges
-  , parseStagedPaths
+  , parseStagedPaths, parseTagList, parseVariableNames
   , parseConfig, parseConfigRecords, validObjectId, validFullRef, parseExactTag
   , kindBetween, isSubmoduleMode, isLinkMode
   , quotedPath
@@ -18,6 +18,8 @@ import Data.Char (isHexDigit)
 import qualified Data.List as List
 import qualified Data.Map.Strict as Map
 import Data.Map.Strict (Map)
+import Data.Maybe (listToMaybe)
+import qualified Data.Set as Set
 import Publish.Model
 
 -- | @git status --porcelain=v2 -z --branch --no-renames --untracked-files=all@
@@ -38,7 +40,7 @@ data StatusEntry = StatusEntry
 
 parseStatus :: ByteString -> Either Trouble Status
 parseStatus output = do
-  (_, oid, distance, files) <- parsePorcelain StatusPaths output
+  (BranchHeaders _ oid _ distance, files) <- parsePorcelain StatusPaths output
   let status = List.foldl' addFile (Status oid distance Map.empty [] []) files
   return status { statusUnmerged = reverse (statusUnmerged status), statusUntracked = reverse (statusUntracked status) }
   where
@@ -46,37 +48,62 @@ parseStatus output = do
       TrackedFile path entry -> status { statusEntries = Map.insert path entry (statusEntries status) }
       UnmergedFile path -> status { statusUnmerged = path : statusUnmerged status }
       UntrackedFile path -> status { statusUntracked = path : statusUntracked status }
-      CountedFile -> status
+      RenamedFile -> status
+      IgnoredFile -> status
+
+-- | What the dashboard takes from the status. A header that Git left out stays missing: there are several reasons for
+-- that, and none of them is a distance of zero.
+data Summary = Summary
+  { summaryBranch   :: ByteString            -- ^ in parentheses it need not be a name; the caller asks what HEAD is
+  , summaryCommit   :: ByteString            -- ^ HEAD's commit, or @(initial)@
+  , summaryUpstream :: Maybe ByteString
+  , summaryDistance :: Maybe Distance
+  , summaryChanged  :: Int                   -- ^ every entry but the ignored ones
+  , summaryUnmerged :: Int
+  } deriving (Eq, Show)
 
 -- | The dashboard reads LF-delimited porcelain. Its quoted names only count
 -- as records. Publication uses the distinct NUL-delimited reply for path bytes.
-parseStatusSummary :: ByteString -> Either Trouble (ByteString, ByteString, Int, Int, Int)
+parseStatusSummary :: ByteString -> Either Trouble Summary
 parseStatusSummary output = do
-  (branch, oid, distance, files) <- parsePorcelain StatusLines output
-  let Distance ahead behind = maybe (Distance 0 0) id distance
-  return (branch, oid, behind, ahead, length files)
+  (BranchHeaders branch oid upstream distance, files) <- parsePorcelain StatusLines output
+  let summary = Summary branch oid upstream distance
+        (length [() | file <- files, not (ignored file)]) (length [() | UnmergedFile _ <- files])
+      ignored IgnoredFile = True
+      ignored _ = False
+      late = any (B.isPrefixOf "# ") (dropWhile (B.isPrefixOf "# ") (C.lines output))
+  if late then Left "git status: a header after the entries"
+    else if not (all validFullRef (("refs/heads/" <> branch) : maybe [] (\name -> ["refs/" <> name]) upstream))
+      then Left "Git returned incomplete or invalid branch status"
+    else case (distance, upstream) of
+      (Just _, Nothing) -> Left "git status: ahead and behind counts without an upstream"
+      (Just _, _) | oid == "(initial)" -> Left "git status: ahead and behind counts without a commit"
+      _ -> Right summary
 
 data StatusFormat = StatusLines | StatusPaths deriving Eq
 
-data StatusFile = TrackedFile Path StatusEntry | UnmergedFile Path | UntrackedFile Path | CountedFile
+data StatusFile = TrackedFile Path StatusEntry | UnmergedFile Path | UntrackedFile Path | RenamedFile | IgnoredFile
 
-parsePorcelain :: StatusFormat -> ByteString -> Either Trouble (ByteString, ByteString, Maybe Distance, [StatusFile])
+-- | Branch, commit, upstream and distance.
+data BranchHeaders = BranchHeaders ByteString ByteString (Maybe ByteString) (Maybe Distance)
+
+parsePorcelain :: StatusFormat -> ByteString -> Either Trouble (BranchHeaders, [StatusFile])
 parsePorcelain format output
   | B.null output || B.last output /= delimiter = Left "git status: incomplete records"
   | format == StatusLines && B.elem 0 output = Left "git status: unexpected record"
   | otherwise = do
-      (branch, oid, distance) <- statusBranchHeaders headers
+      found@(BranchHeaders _ oid _ _) <- statusBranchHeaders format headers
       files <- mapM (statusFile format oid) entries
-      return (branch, oid, distance, files)
+      return (found, files)
   where
     delimiter = if format == StatusLines then 10 else 0
     (headers, entries) = List.partition (B.isPrefixOf "# ") (B.split delimiter (B.init output))
 
-statusBranchHeaders :: [ByteString] -> Either Trouble (ByteString, ByteString, Maybe Distance)
-statusBranchHeaders records = case (values "branch.head", values "branch.oid", values "branch.upstream", values "branch.ab") of
+statusBranchHeaders :: StatusFormat -> [ByteString] -> Either Trouble BranchHeaders
+statusBranchHeaders format records = case (values "branch.head", values "branch.oid", values "branch.upstream", values "branch.ab") of
   ([branch], [oid], upstream, counts)
-    | refName branch, validObjectId oid || (oid == "(initial)" && branch `notElem` ["(detached)", "HEAD"])
-    , validUpstream upstream -> (,,) branch oid <$> distance counts
+    | refName branch, validObjectId oid || (oid == "(initial)" && (format == StatusLines || branch `notElem` ["(detached)", "HEAD"]))
+    , validUpstream upstream -> BranchHeaders branch oid (listToMaybe upstream) <$> distance counts
   _ -> Left "Git returned incomplete or invalid branch status"
   where
     headers = map (C.break (== ' ') . B.drop 2) records
@@ -112,12 +139,12 @@ statusFile format oid record = case B.splitAt 2 record of
       , modes sub [m1, m2, m3, w], objects [h1, h2, h3], validPath path -> Right (UnmergedFile path)
     _ -> unexpected
   ("? ", path) | validPath path -> Right (UntrackedFile path)
-  ("! ", path) | format == StatusLines, validPath path -> Right CountedFile
+  ("! ", path) | format == StatusLines, validPath path -> Right IgnoredFile
   ("2 ", text) | format == StatusLines -> case statusFields 8 text of
     Just ([xy, sub, h, i, w, old, new, score], paths)
       | [x, y] <- C.unpack xy, change x && change y, rename xy score
       , modes sub [h, i, w], objects [old, new]
-      , [path, original] <- C.split '\t' paths, validPath path, validPath original -> Right CountedFile
+      , [path, original] <- C.split '\t' paths, validPath path, validPath original -> Right RenamedFile
     _ -> unexpected
   _ -> unexpected
   where
@@ -216,6 +243,27 @@ validFullRef ref = "refs/" `B.isPrefixOf` ref
     component name = not (B.null name || "." `B.isPrefixOf` name || ".lock" `B.isSuffixOf` name)
       && not (B.any forbidden name)
     forbidden byte = byte <= 32 || byte == 127 || B.elem byte "~^:?*[\\"
+
+-- | @git rev-parse --local-env-vars@: the variables that belong to one repository. The five that decide which
+-- repository, working tree, index and objects Git uses have to be among them.
+parseVariableNames :: ByteString -> Either Trouble [ByteString]
+parseVariableNames reply
+  | B.null reply || B.last reply /= 10 = invalid
+  | all variable names, Set.size (Set.fromList names) == length names, all (`elem` names) needed = Right names
+  | otherwise = invalid
+  where
+    invalid = Left "Git returned an incomplete or invalid list of its variables"
+    names = B.split 10 (B.init reply)
+    needed = ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY", "GIT_COMMON_DIR"]
+    variable name = "GIT_" `B.isPrefixOf` name && B.length name > 4 && C.all (`elem` (['A' .. 'Z'] ++ ['0' .. '9'] ++ "_")) name
+
+-- | @git tag --no-column --points-at@: one name on each line, or nothing.
+parseTagList :: ByteString -> Either Trouble [ByteString]
+parseTagList reply
+  | B.null reply = Right []
+  | B.last reply == 10, all (validFullRef . ("refs/tags/" <>)) names = Right names
+  | otherwise = Left "Git returned an invalid exact-tag list"
+  where names = B.split 10 (B.init reply)
 
 parseExactTag :: ByteString -> Either Trouble ByteString
 parseExactTag reply = case B.stripSuffix "\n" reply of

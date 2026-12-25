@@ -201,7 +201,8 @@ requireInside sandbox what path = do
     throwIO (OutsideSandbox (what ++ " is outside the sandbox: " ++ resolved))
 
 -- | Stops unless every repository below the directory is rooted inside the sandbox and pushes and fetches only there.
--- A question that Git did not answer completely stops, too. No answer is safe in two cases only: a repository without
+-- A question that Git did not answer completely stops, too. A repository without a working tree has to be a bare one in
+-- the directory's own @.git@. No answer is safe in two cases only: a repository without
 -- a remote, where Git says nothing and reports 1, and a fixture whose @.git@ is an empty directory. That it is empty
 -- is looked up here, because Git's word alone would also excuse a repository it could not read.
 requireSafeRepositories :: Sandbox -> [(String, String)] -> FilePath -> IO ()
@@ -217,7 +218,18 @@ requireSafeRepositories sandbox environment directory = do
     case place of
       (ExitSuccess, out, _) | Just top <- B.stripSuffix "\n" out, "/" `B.isPrefixOf` top ->
         localPath top >>= requireInside sandbox "a repository"
-      (ExitFailure 128, "", said) | hollow, "fatal: not a git repository" `B.isPrefixOf` said -> return ()
+      (ExitFailure 128, "", said)
+        | hollow, "fatal: not a git repository" `B.isPrefixOf` said -> return ()
+        | not hollow, "fatal: this operation must be run in a work tree" `B.isPrefixOf` said -> do
+            -- A bare repository as its .git, positively: that directory itself, and inside.
+            bare <- rawGit sandbox repository ["rev-parse", "--is-bare-repository", "--absolute-git-dir"] ""
+            own <- canonicalizePath (repository </> ".git")
+            case bare of
+              (ExitSuccess, answer, "") | Just directoryOfGit <- B.stripSuffix "\n" =<< B.stripPrefix "true\n" answer -> do
+                found <- localPath directoryOfGit >>= canonicalizePath
+                unless (found == own) $ unanswered "the place of the bare repository" bare
+                requireInside sandbox "a repository" found
+              _ -> unanswered "the place of the bare repository" bare
       _ -> unanswered "the place of the repository" place
     listing <- rawGit sandbox repository
       ["config", "-z", "--get-regexp", "^(remote\\..*\\.(url|pushurl)|url\\..*\\.(insteadof|pushinsteadof))$"] ""

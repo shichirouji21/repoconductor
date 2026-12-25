@@ -51,11 +51,12 @@ manualChoice command = Run (Manual command)
 startupChoice :: Bool -> Choice
 startupChoice enabled = if enabled then Update else NoWork
 
--- | The selection is frozen before work. The separate confirmation result
--- supplies preview candidates only when the publish operation was confirmed.
-refreshTargets :: Choice -> [FilePath] -> Maybe [FilePath] -> [FilePath]
-refreshTargets choice selection confirmed = case choice of
-  Update -> selection
+-- | Update measures everything that the scan found, whatever the filters show: a repository can only appear under Dirty
+-- once it was measured. An action is followed by its own selection, frozen before the work. The separate confirmation
+-- result supplies preview candidates only when the publish operation was confirmed.
+refreshTargets :: Choice -> [FilePath] -> [FilePath] -> Maybe [FilePath] -> [FilePath]
+refreshTargets choice scanned selection confirmed = case choice of
+  Update -> scanned
   Run _ -> selection
   CommitAndPush -> maybe [] id confirmed
   _ -> []
