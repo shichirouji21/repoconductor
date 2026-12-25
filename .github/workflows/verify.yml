@@ -77,7 +77,7 @@ jobs:
 
       - name: Fetch the package index
         timeout-minutes: 3
-        run: cabal update "hackage.haskell.org,$INDEX_STATE"
+        run: cabal update --ignore-project "hackage.haskell.org,$INDEX_STATE"  # writes nothing into the checkout
 
       # The constraints are the versions in the locked Nix package set. The script gives the build and the tests
       # 33 minutes together. Cleanup and the report have the rest, and all steps together stay below the limit of the job.
