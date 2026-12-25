@@ -85,7 +85,7 @@ readingTests = testGroup "rules"
       let repos = Map.fromList [("/r/" ++ map dashed name, status (Current reading)) | (name, reading) <- ("ok", synced) : deviating]
             `Map.union` Map.fromList [("/r/unread", status NotRead), ("/r/failed", status NeverRead), ("/r/stale", status (Stale synced))]
           dashed char = if char `elem` (" /" :: String) then '-' else char
-          status observation = RepoStatus observation "" Nothing JobIdle
+          status observation = RepoStatus observation [] Nothing JobIdle
           dirty = RepoFilters True "" "" ""
           names filters = Map.keys (filterMap repos filters)
       names dirty @?= filter (/= "/r/ok") (Map.keys repos)
@@ -100,7 +100,7 @@ readingTests = testGroup "rules"
       let states = [ ("main", Current synced), ("stale-main", Stale synced), ("tag", Current (detached (Just "v1.2"))), ("stale-tag", Stale (detached (Just "v1.2")))
                    , ("none", Current (detached Nothing)), ("stale-none", Stale (detached Nothing)), ("unread", NotRead), ("failed", NeverRead) ]
           detached tag = synced { readingHead = DetachedHead tag }
-          repos = Map.fromList [(name, RepoStatus state "" Nothing JobIdle) | (name, state) <- states]
+          repos = Map.fromList [(name, RepoStatus state [] Nothing JobIdle) | (name, state) <- states]
           selected term = Map.keys (filterMap repos (RepoFilters False "" term ""))
       selected "HEAD" @?= ["none", "stale-none"]
       selected "head" @?= ["none", "stale-none"]
@@ -149,7 +149,7 @@ readingTests = testGroup "rules"
       [text | text <- bad, not (refused text)] @?= []
   ]
   where
-    tableRow room state = drop 2 (plainText (getPrint Utf8 (TableWidths 1 0 room 0 0) "n" (RepoStatus state "" Nothing JobIdle)))
+    tableRow room state = drop 2 (plainText (getPrint Utf8 (TableWidths 1 0 room 0 0) "n" (RepoStatus state [] Nothing JobIdle)))
     plainText ('\ESC' : more) = plainText (drop 1 (dropWhile (/= 'm') more))
     plainText (char : more) = char : plainText more
     plainText [] = []

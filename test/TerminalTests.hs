@@ -461,7 +461,7 @@ withProductOn :: Sandbox -> [(String, String)] -> FilePath -> [String] -> (Termi
 withProductOn sandbox more root arguments action = do
   executable <- productExecutable
   let environment = more ++ [variable | variable@(name, _) <- productEnvironment sandbox, name `notElem` map fst more]
-  requireSafeRepositories sandbox environment root
+  requireSafeRepositories sandbox environment (if isAbsolute root then root else sandboxRoot sandbox </> root)
   onTerminal environment (sandboxRoot sandbox) executable (["--path", root] ++ arguments) action
 
 -- ---------------------------------------------------------------------------

@@ -70,6 +70,7 @@ main = do
       mode         = "normal",
       scanRoot     = mempty,
       notice       = Nothing,
+      tagWarning   = Nothing,
       outcomes     = emptyResults,
       options      = mergeOptions userOptions
     }

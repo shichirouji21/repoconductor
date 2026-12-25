@@ -3,7 +3,6 @@ module Publish.Confirm (Confirmed(..), confirm, terminalCharset) where
 
 import Control.Monad (forM_)
 import Data.ByteString (ByteString)
-import qualified Data.ByteString.Char8 as C
 import System.IO (hFlush, hGetEncoding, stdout)
 import Concurrency (runBounded)
 import OS (getKeyAtQuestion)
@@ -11,7 +10,7 @@ import Publish.Decide
 import Publish.Git
 import Publish.Model
 import Publish.Screen
-import Publish.Text (Charset(..))
+import Publish.Text (Charset(..), pathBytes)
 import Static (clearScreen)
 
 -- | What the user said yes to: these decisions, for these repositories, under this policy.
@@ -20,16 +19,17 @@ data Confirmed = Confirmed Inclusion [(FilePath, Decision)]
 -- | Asks until the user confirms or cancels. Every preview is made from a fresh look at the same repositories, and
 -- every question waits for a key that was pressed after it had appeared. Without a confirmation there are lines that
 -- say so.
-confirm :: Git -> Int -> Charset -> [(FilePath, String)] -> ByteString -> IO (Either [String] Confirmed)
-confirm how limit charset repositories message = ask TrackedOnly
+confirm :: (FilePath -> IO (Either String ())) -> Git -> Int -> Charset -> [(FilePath, String)] -> ByteString -> IO (Either [String] Confirmed)
+confirm permit how limit charset repositories message = ask TrackedOnly
   where
     ask inclusion = do
       putStrLn "\nReading the repositories ..."
       hFlush stdout
-      observed <- runBounded limit [(directory, observe how directory) | (directory, _) <- repositories]
+      let inspect directory = permit directory >>= either fail (const (observe how directory))
+      observed <- runBounded limit [(directory, inspect directory) | (directory, _) <- repositories]
                     (\_ -> return ()) (\_ _ -> return ())
       let decisions = [(directory, either unreadable (decide inclusion) facts) | (directory, facts) <- observed]
-          unreadable trouble = Refused [Unreadable (C.pack trouble)]
+          unreadable trouble = Refused [Unreadable (pathBytes trouble)]
           count = length [() | (_, Publish _) <- decisions]
           named = zipWith (\(_, name) (_, decision) -> (name, decision)) repositories decisions
       putStr clearScreen

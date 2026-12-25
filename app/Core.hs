@@ -10,7 +10,7 @@ import Control.Monad (filterM, when)
 import Control.Monad.State (StateT, get, liftIO, put)
 import Data.ByteString (ByteString)
 import Data.IORef (modifyIORef', newIORef, readIORef)
-import Data.List (intercalate, find, isPrefixOf, mapAccumL, nubBy, partition, sortOn)
+import Data.List (find, isPrefixOf, mapAccumL, nubBy, partition, sortOn)
 import qualified Data.List as List
 import qualified Data.Map.Strict as Map
 import Data.Ord (Down(..))
@@ -26,7 +26,7 @@ import Dashboard
 import Measure (Looking, Scope(..), lookingWith, measure, ownRepository, troubleReport)
 import qualified Taggy
 import Tags.Store (Result(..), Stage(..))
-import OS (getFreshKey, getSingleChar, terminalSize, withTerminalModes)
+import OS (getKeyAtQuestion, getFreshKey, getSingleChar, terminalSize, withTerminalModes)
 import Publish.Confirm (Confirmed(..), confirm, terminalCharset)
 import Publish.Decide (usableMessage)
 import Publish.Git (Git, asBytes, gitCommand, openGit)
@@ -35,7 +35,7 @@ import Publish.Run (publishReporting)
 import Publish.Screen (compactOutcome, identities, outcomeLines, reportLines)
 import Publish.Text (Charset, pathBytes, showRepository, showText)
 import Purity
-  ( tagCaption, TableWidths(..), tableHeader, displayStatusText, cellWidth, lineWidth, takeCells
+  ( usesTags, tagCaption, TableWidths(..), tableHeader, displayStatusText, cellWidth, lineWidth, takeCells
   , filterMap, getRepoName, getPrint, safeInit, selectionLine, shareCells, showCount )
 import Reading
 import Static
@@ -48,6 +48,7 @@ data ConductorState = ConductorState {
   mode         :: String,
   scanRoot     :: FilePath,
   notice       :: Maybe Notice,
+  tagWarning   :: Maybe String,
   outcomes     :: Results,
   options      :: ConductorOptions
 }
@@ -84,14 +85,14 @@ initialize roots = do
   (frozen, tags) <- liftIO $ case config of
     Left e -> return (initial, Map.map (const (Left (show (e :: IOException)))) roots)
     Right path -> Taggy.initialView path initial
-  let fresh _ = RepoStatus NotRead "" Nothing JobIdle
+  let fresh _ = RepoStatus NotRead [] Nothing JobIdle
   put state { repoMap = applyView tags (Map.map fresh roots), tagScan = frozen }
 
 applyView :: Taggy.View -> RepoMap -> RepoMap
 applyView tags = Map.mapWithKey update
   where
     update path status = case Map.lookup path tags of
-      Just (Right labels) -> status { statusTags = intercalate "|" labels, tagProblem = Nothing }
+      Just (Right labels) -> status { statusTags = labels, tagProblem = Nothing }
       Just (Left why) -> status { tagProblem = Just why }
       Nothing -> status { tagProblem = Just "missing scan identity" }
 
@@ -261,8 +262,8 @@ internalFailure charset label reason = troubleReport charset label (pathBytes re
 
 -- | Asks for a message, shows what would happen and does it only after a fresh yes. The confirmed plan is handed on
 -- as a value; no text that is typed or stored anywhere else leads to 'publish'.
-commitAndPush :: [FilePath] -> ConductorStateT (Maybe [FilePath])
-commitAndPush candidates = do
+commitAndPush :: Dispatch -> [FilePath] -> ConductorStateT (Maybe [FilePath])
+commitAndPush permit candidates = do
   liftIO $ putStrLn "Message: "
   message <- liftIO getLine
   state <- get
@@ -281,20 +282,23 @@ commitAndPush candidates = do
           let names = identities charset (scanRoot state) candidates
           messageBytes <- liftIO $ asBytes message
           limit <- liftIO $ jobCap (options state)
-          answer <- liftIO $ confirm how limit charset names messageBytes
+          answer <- liftIO $ confirm permit how limit charset names messageBytes
           case answer of
             Left why -> notify why
             Right confirmed -> do
-              carryOut charset how messageBytes names confirmed
+              carryOut permit charset how messageBytes names confirmed
               return (Just candidates)
 
-carryOut :: Charset -> Git -> ByteString -> [(FilePath, String)] -> Confirmed -> ConductorStateT ()
-carryOut charset how message names (Confirmed inclusion decisions) = do
+carryOut :: Dispatch -> Charset -> Git -> ByteString -> [(FilePath, String)] -> Confirmed -> ConductorStateT ()
+carryOut permit charset how message names (Confirmed inclusion decisions) = do
   finished <- runWithProgress "Committing and pushing" (Map.keys plans) (stateOf . fst) $ \directory -> do
     captured <- newIORef []
     let report label command = modifyIORef' captured (commandReport charset label command :)
-    outcome <- maybe (return (Broken "no plan")) (publishReporting report how inclusion message directory)
-      (Map.lookup directory plans)
+    allowed <- permit directory
+    outcome <- case allowed of
+      Left why -> return (Broken (pathBytes why))
+      Right () -> maybe (return (Broken "no plan")) (publishReporting report how inclusion message directory)
+        (Map.lookup directory plans)
     diagnostics <- reverse <$> readIORef captured
     return (outcome, diagnostics)
   state <- get
@@ -353,10 +357,106 @@ publicationCauses charset plan outcome diagnostics = operationCause heading : ev
 -- ---------------------------------------------------------------------------
 -- Main loop
 
+-- | Review never holds the store lock over input. Only a fresh yes at
+-- this particular preview can turn the displayed sources into a binding.
+askForReview :: FilePath -> Taggy.Scan -> [FilePath] -> IO (Either String Taggy.Review)
+askForReview path roots targets = do
+  let choices = zip (map show [1::Int ..]) targets
+  chosen <- case targets of
+    [] -> return Nothing
+    [one] -> return (Just one)
+    _ -> do
+      mapM_ (\(number,p) -> putStrLn (number ++ "  " ++ show p)) choices
+      putStrLn "Repository number to review (Enter cancels):"
+      (`lookup` choices) <$> getLine
+  case chosen of
+    Nothing -> return (Left "Tag review cancelled")
+    Just p -> do
+      proposed <- Taggy.review path roots p
+      case proposed of
+        Left why -> return (Left why)
+        Right question -> do
+          putStr clearScreen
+          mapM_ putStrLn (Taggy.describe question)
+          answer <- getKeyAtQuestion (putStr "Use these local tags? y = bind, any other key = cancel: ")
+          return $ case answer of
+            Right (Just 'y') -> Right question
+            Left why -> Left ("Tag review refused. " ++ why)
+            _ -> Left "Tag review cancelled"
+
+-- The caller freezes the selection before presenting any further questions.
+-- A newly matching row can appear on redraw but is never added to this edit.
+changeTags :: Charset -> [FilePath] -> Maybe TagEdit -> ConductorStateT ()
+changeTags charset targets request = do
+  state <- get
+  let roots = tagScan state
+      notify :: String -> ConductorStateT ()
+      notify message = put state { notice = Just (Notice [message] True) }
+      safe = unwords . showText charset . pathBytes
+      waiting Waiting = putStrLn "Waiting for another tag editor..." >> hFlush stdout
+      waiting _ = return ()
+      finish :: FilePath -> (Result, Maybe (Taggy.Scan,Taggy.View)) -> ConductorStateT ()
+      finish path (result,view) = case result of
+        NotSaved why -> do
+          -- A refused batch can leave some rows fully usable. Keep the last
+          -- displayed labels, excluding only rows we cannot confirm.
+          (frozen,latest) <- liftIO $ Taggy.initialView path roots
+          let retain p old = case Map.lookup p latest of
+                Just (Right labels) | statusTags old == labels -> old
+                Just (Left reason) -> old { tagProblem = Just reason }
+                _ -> old { tagProblem = Just "tags may be stale. Rescan before using them" }
+          put state { repoMap = Map.mapWithKey retain (repoMap state), tagScan = frozen
+                    , tagWarning = Just ("Tags not saved. " ++ safe why ++ ". Check the store and retry.") }
+        _ -> do
+          let updated = maybe (repoMap state) (\(_,tags) -> applyView tags (repoMap state)) view
+              frozen = maybe roots fst view
+              warning = case result of
+                Saved (why:more) -> Just ("Tags saved. Check cleanup. " ++ safe (unwords (why:more)))
+                _ -> Nothing
+          put state { repoMap = updated, tagScan = frozen, tagWarning = warning }
+  if null targets then notify "No repositories selected. Clear filters to review unavailable tags."
+  else do
+    config <- liftIO (tryIO Taggy.tagPath)
+    case config of
+      Left e -> put state
+        { repoMap = Map.map (\r -> r { tagProblem = Just (show e) }) (repoMap state)
+        , tagWarning = Just "Tags not saved. Check the configuration directory." }
+      Right path -> case request of
+        Just edit -> liftIO (Taggy.editView waiting path roots targets edit) >>= finish path
+        Nothing -> do
+          response <- liftIO (tryIO (askForReview path roots targets))
+          case response of
+            Left e -> notify ("Tag review refused. " ++ safe (show e))
+            Right (Left why) -> notify (safe why)
+            Right (Right consent) -> liftIO (Taggy.adoptView waiting path roots consent) >>= finish path
+
+-- A refusal while queued belongs to the scan even if the name is restored
+-- before the dashboard next draws. Keep it through repeated previews too.
+type Dispatch = FilePath -> IO (Either String ())
+
+dispatch :: ConductorState -> TVar (Map.Map FilePath String) -> Dispatch
+dispatch state refused p
+  | not (usesTags (filters state)) = return (Right ())
+  | otherwise = do
+      prior <- Map.lookup p <$> readTVarIO refused
+      case prior of
+        Just why -> return (Left why)
+        Nothing -> do
+          check <- Taggy.verify (tagScan state) p
+          case check of
+            Right () -> return (Right ())
+            Left why -> do
+              let cause = "Tag selection refused. " ++ why
+              atomically (modifyTVar' refused (Map.insert p cause))
+              return (Left cause)
+
+
 process :: Choice -> ConductorStateT ()
 process choice = do
   state <- get
-  let shown = filterMap (repoMap state) (filters state)
+  refusals <- liftIO (newTVarIO Map.empty)
+  let permit = dispatch state refusals
+      shown = filterMap (repoMap state) (filters state)
       targets = Map.keys shown
       -- One environment for the whole action. The variables with which Git selects a repository are left out.
       acquire action = case action of
@@ -368,37 +468,31 @@ process choice = do
   confirmed <- case choice of
     NoWork -> return Nothing
     Update -> return Nothing
-    EditTags edit -> do
-      config <- liftIO (try Taggy.tagPath)
-      (result, view) <- liftIO $ case config of
-        Left e -> return (NotSaved (show (e :: IOException)), Nothing)
-        Right path -> Taggy.editView waiting path (tagScan state) targets edit
-      let updated = maybe (repoMap state) (\(_,tags) -> applyView tags (repoMap state)) view
-          frozen = maybe (tagScan state) fst view
-          stale row = row { tagProblem = Just "tags may be stale. Retry or rescan" }
-          problem why = unwords (showText charset (pathBytes why))
-      put $ case result of
-        NotSaved why -> state { repoMap = Map.map stale updated
-          , notice = Just (Notice ["Tags not saved. " ++ problem why] True) }
-        Saved (why:_) -> state { repoMap = updated, tagScan = frozen
-          , notice = Just (Notice ["Tags saved. Check cleanup. " ++ problem why] True) }
-        _ -> state { repoMap = updated, tagScan = frozen }
-      return Nothing
+    EditTags edit -> changeTags charset targets (Just edit) >> return Nothing
+    ReviewTags -> changeTags charset targets Nothing >> return Nothing
     Run action -> do
       acquired <- liftIO (acquire action)
+      let run p = do
+            allowed <- permit p
+            case allowed of
+              Left why -> return (internalFailure charset (actionName action) why)
+              Right () -> runRepoAction charset acquired action p
       result <- case action of
-        Lazygit -> liftIO $ mapM (\path -> (,) path . Right <$> runRepoAction charset acquired action path) targets
-        _ -> runWithProgress (progressLabel action) targets reportState (runRepoAction charset acquired action)
+        Lazygit -> liftIO $ mapM (\path -> (,) path . Right <$> run path) targets
+        _ -> runWithProgress (progressLabel action) targets reportState run
       let recorded = Map.fromList
             [(path, Just (either (internalFailure charset (actionName action)) id outcome)) | (path, outcome) <- result]
       put state { outcomes = recordActions recorded (outcomes state) }
       return Nothing
-    CommitAndPush -> commitAndPush targets
+    CommitAndPush -> commitAndPush permit targets
+  refused <- liftIO (readTVarIO refusals)
+  when (not (Map.null refused)) $ do
+    latest <- get
+    let mark row why = row { tagProblem = Just why }
+    put latest { repoMap = Map.intersectionWith mark (repoMap latest) refused `Map.union` repoMap latest }
   refresh charset (refreshTargets choice (Map.keys (repoMap state)) targets confirmed)
   redraw charset (choice /= NoWork) 0
   where
-    waiting Waiting = putStrLn "Waiting for another tag editor..." >> hFlush stdout
-    waiting _ = return ()
     progressLabel action = case action of
       Fetch -> "Fetching"
       Pull -> "Pulling"
@@ -424,7 +518,13 @@ refresh charset targets = do
         Just outcome -> status { statusObservation = settle (either (const Nothing) Just outcome) (statusObservation status) }
       updated = Map.mapWithKey observe (repoMap state)
       reportsByPath = Map.map (either Just (const Nothing)) settled
-  put state { repoMap = updated, outcomes = recordStatus reportsByPath (outcomes state) }
+      recheck path row = do
+        valid <- Taggy.verify (tagScan state) path
+        return $ case valid of
+          Left why -> row { tagProblem = Just why }
+          Right () -> row
+  verified <- liftIO $ Map.traverseWithKey recheck updated
+  put state { repoMap = verified, outcomes = recordStatus reportsByPath (outcomes state) }
 
 redraw :: Charset -> Bool -> Int -> ConductorStateT ()
 redraw charset fresh page = do
@@ -446,8 +546,12 @@ redraw charset fresh page = do
       duplicate = duplicateNames allRepos
       needsTableReference path = Map.findWithDefault 0 (getRepoName path) duplicate > 1
       rowLines = rows charset widths captions marked
-      tagCauses = [names Map.! path ++ " | Tags unavailable. " ++ unwords (showText charset (pathBytes why))
-                  | (path, status) <- Map.toList allRepos, Just why <- [tagProblem status]]
+      uncertain = [(path, why) | (path, status) <- Map.toList allRepos, Just why <- [tagProblem status]]
+      tagCauses = maybe [] (:[]) (tagWarning state) ++
+        [names Map.! path ++ " | Tags unavailable. " ++ unwords (showText charset (pathBytes why))
+        | (path,why) <- uncertain]
+        ++ ["Tag filters exclude unavailable rows. Use T to review or check tags.shi and rescan."
+           | not (null uncertain)]
       detailNotice = maybe [] noticeLines (notice state) ++ tagCauses
       phaseTitle entry = operation (latestReport entry)
         ++ (if earlier entry then " (earlier)" else "") ++ case resultState (latestReport entry) of
@@ -561,8 +665,10 @@ redraw charset fresh page = do
         in [ references Map.! path ++ " " ++ names Map.! path
            , "  Branch " ++ displayStatusText charset (branchText (statusObservation status))
            , "  Status " ++ statusDetail (statusObservation status)
-           , "  Tag " ++ displayStatusText charset (statusTags status) ]
-      detailBody = concatMap (wrap width) (detailNotice ++ concatMap (expanded referencedTitle) attention
+           , "  Tag " ++ displayStatusText charset (tagCaption status) ]
+      priorTags = [names Map.! p ++ " | Last confirmed tags " ++ show (statusTags s)
+                  | (p,_) <- uncertain, let s = allRepos Map.! p, not (null (statusTags s))]
+      detailBody = concatMap (wrap width) (detailNotice ++ priorTags ++ concatMap (expanded referencedTitle) attention
         ++ concatMap (expanded referencedTitle) good
         ++ (if overflow then "Repositories" : map stripColors rowLines else [])
         ++ (if null referencedPaths then [] else "Repository paths" : referencedPaths))
@@ -651,7 +757,7 @@ redraw charset fresh page = do
     getFeedback _ _ "fTag" = do
       conductorState <- get
       let currentFilters = filters conductorState
-      liftIO $ putStrLn ("\nTag: " ++ filterTag currentFilters)
+      liftIO $ putStrLn ("\nTag: " ++ unwords (showText charset (pathBytes (filterTag currentFilters))))
       userAction <- liftIO getSingleChar
       case userAction of
         char | isEnter char -> do
@@ -711,12 +817,13 @@ redraw charset fresh page = do
         'u' -> process Update
         't' -> do
           liftIO $ putStrLn (selectionLine (repoMap state) currentFilters)
-          liftIO $ putStrLn "(A)dd, (R)emove, (C)lear"
+          liftIO $ putStrLn "(A)dd, (R)emove, (C)lear, (V)iew and review old tags"
           key <- liftIO getSingleChar
           choice <- case key of
             'a' -> tagInput AddTag
             'r' -> tagInput RemoveTag
             'c' -> return (EditTags ClearTags)
+            'v' -> return ReviewTags
             _ -> return NoWork
           process choice
         'q' -> liftIO $ putStrLn goodbye

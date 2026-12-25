@@ -22,7 +22,7 @@ jobLabel (JobErr _)   = "err"
 
 data RepoStatus = RepoStatus {
   statusObservation :: Observation,
-  statusTags        :: String,
+  statusTags        :: [String],
   tagProblem        :: Maybe String,
   statusJob         :: JobState
 } deriving (Eq, Show)

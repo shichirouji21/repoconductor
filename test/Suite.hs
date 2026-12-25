@@ -10,6 +10,9 @@ import Sandbox (withSharedTools)
 import SandboxTests (commitHost, sandboxTests)
 import StatusTerminalTests (statusTerminalTests)
 import StatusTests (statusTests)
+import TagEditorTests (tagEditorTests)
+import TagReadTests (tagReadTests)
+import TagDashboardTests (tagDashboardTests)
 import TagProcessTests (tagWorker)
 import TerminalTests (freshKeyHost, keepProgram, terminalTests)
 import Test.Tasty
@@ -37,4 +40,4 @@ main = do
     ["--capture-isolation-worker", mode, descriptor, terminal] ->
       isolationWorker mode (Fd (read descriptor)) terminal
     _ -> withSharedTools $ defaultMain (testGroup "repoconductor"
-      [unitTests, dashboardTests, statusTests, sandboxTests, captureTests, terminalTests [statusTerminalTests]])
+      [unitTests, dashboardTests, statusTests, sandboxTests, captureTests, terminalTests [statusTerminalTests, tagDashboardTests, tagReadTests, tagEditorTests]])

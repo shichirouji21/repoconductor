@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Shows that verify.py refuses what it is there to refuse, and why. No compiler is needed: python3 ci/test_verify.py"""
 
+import collections
 import contextlib
 import io
 import os
@@ -58,8 +59,10 @@ BUILD = """\
 Building executable 'repoconductor' for repoconductor-1.4.0...
 [19 of 21] Compiling Taggy            ( app/Taggy.hs, build/Taggy.o )
 {exe}
+[21 of 21] Compiling Main             ( app/Main.hs, build/Main.o )
 Building test suite 'suite' for repoconductor-1.4.0...
 {suite}
+[30 of 30] Compiling Main             ( test/Suite.hs, build/Main.o )
 """
 
 
@@ -72,9 +75,19 @@ def partial(name, line=114, within="splitOn delimiter = foldr"):
 KNOWN = partial("head") + "\n" + partial("tail")
 
 
+def build_problems(log):
+    found, _, compiled = verify.diagnostics(log)
+    return verify.judge_diagnostics(found, compiled)
+
+
 class CompilerMessages(unittest.TestCase):
     def problems(self, exe=KNOWN, suite=KNOWN):
-        return verify.judge_diagnostics(verify.diagnostics(BUILD.format(exe=exe, suite=suite))[0])
+        # Exercise the historical allowance independently of the current, clean build.
+        baseline = collections.Counter({
+            (component, "app/Taggy.hs", "GHC-63394", name, "splitOn"): 1
+            for component in ("executable 'repoconductor'", "test suite 'suite'") for name in ("head", "tail")})
+        with mock.patch.object(verify, "KNOWN_WARNINGS", baseline):
+            return build_problems(BUILD.format(exe=exe, suite=suite))
 
     def test_the_known_ones_pass_wherever_the_line_is(self):
         self.assertEqual(self.problems(), [])
@@ -106,8 +119,30 @@ class CompilerMessages(unittest.TestCase):
     def test_other_tools_are_shown_and_not_judged(self):
         lines = ["ld: warning: ignoring duplicate libraries: '-lm'", "/usr/bin/ld: warning: x.o: missing section",
                  "Warning: The package list is old"]
-        found, others = verify.diagnostics(BUILD.format(exe=KNOWN + "\n" + "\n".join(lines), suite=KNOWN))
+        found, others, _ = verify.diagnostics(BUILD.format(exe=KNOWN + "\n" + "\n".join(lines), suite=KNOWN))
         self.assertEqual((len(found), others), (4, lines))
+
+    def test_both_entry_points_must_be_compiled_by_their_own_component(self):
+        complete = BUILD.format(exe="", suite="")
+        exe, start, suite = complete.partition("Building test suite")
+        missing_exe = "no fresh compilation of app/Main.hs for executable 'repoconductor'"
+        missing_suite = "no fresh compilation of test/Suite.hs for test suite 'suite'"
+        self.assertEqual(build_problems(complete), [])
+        self.assertEqual(build_problems(""), [missing_exe, missing_suite])
+        self.assertEqual(build_problems(exe), [missing_suite])
+        self.assertEqual(build_problems(start + suite), [missing_exe])
+        self.assertEqual(build_problems(exe * 2), [missing_suite])
+        self.assertEqual(build_problems(complete.replace("test/Suite.hs", "app/Main.hs")), [missing_suite])
+        self.assertEqual(build_problems(complete.replace("Compiling Main", "Skipping Main")), [missing_exe, missing_suite])
+
+    def test_a_warning_in_either_component_fails_the_clean_build(self):
+        for field, component in (("exe", "executable 'repoconductor'"), ("suite", "test suite 'suite'")):
+            for kind in ("warning", "error"):
+                with self.subTest(field=field, kind=kind):
+                    output = {"exe": "", "suite": ""}
+                    output[field] = partial("head").replace("warning:", kind + ":")
+                    self.assertEqual(build_problems(BUILD.format(**output)),
+                                     [f"new compiler message (1x): {component} app/Taggy.hs GHC-63394 head splitOn"])
 
 
 REPORT = """\
@@ -600,12 +635,33 @@ case "$*" in *--list-tests*) cat names; exit 0;; esac
 class Steps(unittest.TestCase):
     def test_messages_stay_with_the_component_they_are_about(self):
         with verification("") as (subject, _, _said):
-            build = "\n".join(f"echo \"Building {name} for x\"; echo 'app/{file}.hs:1:1: warning: x' >&2"
-                              for name, file in (("executable 'repoconductor'", "One"), ("test suite 'suite'", "Two")))
+            build = "\n".join(f"echo \"Building {name} for x\"; echo 'app/{file}.hs:1:1: warning: x' >&2; "
+                              f"echo '[ 2 of 2] Compiling Main ( {main}, build/Main.o )'"
+                              for name, file, main in (("executable 'repoconductor'", "One", "app/Main.hs"),
+                                                       ("test suite 'suite'", "Two", "test/Suite.hs")))
             self.assertEqual(subject.step("Stand-in", ["/bin/sh", "-c", build], "build", 10), 0)
-            found, _ = verify.diagnostics(subject.read("build"))
+            found, _, compiled = verify.diagnostics(subject.read("build"))
             self.assertEqual([(d["component"], d["file"]) for d in found],
                              [("executable 'repoconductor'", "app/One.hs"), ("test suite 'suite'", "app/Two.hs")])
+            self.assertEqual(verify.judge_diagnostics(found, compiled), [
+                "new compiler message (1x): executable 'repoconductor' app/One.hs no code",
+                "new compiler message (1x): test suite 'suite' app/Two.hs no code"])
+
+    def test_warnings_fail_the_project_build_even_if_the_message_is_lost(self):
+        with verification("") as (subject, _, _said):
+            def stand_in(title, command, log, limit, **kwargs):
+                flags = "--ghc-options=-Werror -optc-Werror"
+                if log == "dependencies":
+                    self.assertNotIn(flags, command)
+                    (subject.logs / log).write_text("")
+                    return 0
+                self.assertIn(flags, command)
+                (subject.logs / log).write_text(BUILD.format(exe="", suite=""))
+                return 1
+            with mock.patch.object(subject, "step", stand_in):
+                self.assertRaisesRegex(verify.Unusable, "build: cabal ended with status 1", subject.build)
+            self.assertEqual(subject.record["compiler messages"]["compiled"],
+                             ["executable 'repoconductor'", "test suite 'suite'"])
 
     def test_no_place_for_the_report_is_a_failure(self):
         script = "import sys; sys.path.insert(0, %r); import verify; sys.stdout = None; verify.main()" % str(pathlib.Path(verify.__file__).parent)

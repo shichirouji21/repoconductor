@@ -28,7 +28,7 @@ data RepoAction = Fetch | Pull | Switch String | Lazygit | Manual String
 data TagEdit = AddTag String | RemoveTag String | ClearTags
   deriving (Eq, Show)
 
-data Choice = NoWork | Update | Run RepoAction | EditTags TagEdit | CommitAndPush
+data Choice = NoWork | Update | Run RepoAction | EditTags TagEdit | ReviewTags | CommitAndPush
   deriving (Eq, Show)
 
 data ActionSelection = Chosen Choice | EnterBranch | EnterManual

@@ -33,14 +33,17 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 
 # The groups of the suite and the least number of cases in each. Raise a number when cases are added; lowering one
 # means that coverage was given up. Two cases are about a question that the program asks the terminal on Linux only.
-LEAST_CASES = {"unit": 83, "dashboard decisions": 14, "status": 43, "sandbox": 131, "capture": 16,
-               "terminal": 184 if sys.platform.startswith("linux") else 182}
+LEAST_CASES = {"unit": 99, "dashboard decisions": 14, "status": 43, "sandbox": 191, "capture": 16,
+               "terminal": 228 if sys.platform.startswith("linux") else 226}
 
 # What runs a second time, on its own: the cases whose result depends most on who is first, and the one about two
 # addresses, which failed once for a reason that is not known.
 AGAIN = [
     ("terminal", "the executable under test"),
     ("terminal", "driver"),
+    ("terminal", "tag editors"),
+    ("terminal", "tag dashboard"),
+    ("sandbox", "tag processes"),
     ("terminal", "fresh key"),
     ("terminal", "reader for Linux"),
     ("terminal", "publication question"),
@@ -77,11 +80,9 @@ exec "$0" "$@"''']
 # How long the processes that a run of the suite leaves may take to end by themselves, in seconds.
 PATIENCE = 180
 
-# The compiler messages that are known, for each of the two components: the uses of head and tail in splitOn. They are
-# expected, so that a build whose messages were lost cannot look clean. Remove them here when the code is changed.
-KNOWN_WARNINGS = collections.Counter({
-    (component, "app/Taggy.hs", "GHC-63394", name, "splitOn"): 1
-    for component in ("executable 'repoconductor'", "test suite 'suite'") for name in ("head", "tail")})
+# Each entry point must be compiled in this build, even when there are no warnings.
+ENTRY_POINTS = {"executable 'repoconductor'": "app/Main.hs", "test suite 'suite'": "test/Suite.hs"}
+KNOWN_WARNINGS = collections.Counter()
 
 OPTIONS_SHOWN = ["--path", "--no-recurse", "--jobs", "--no-startup-refresh", "--debug", "--version", "--help"]
 TOOLS = ["cat", "chmod", "dd", "dirname", "head", "ln", "mkdir", "mv", "printf", "rm", "sh", "sleep", "stty", "touch", "tr"]
@@ -92,9 +93,8 @@ TOOLS = ["cat", "chmod", "dd", "dirname", "head", "ln", "mkdir", "mv", "printf",
 
 def diagnostics(log):
     """The messages of the compilers in a build log, each with the component that was being built, and the other lines
-    that call themselves a warning, such as the linker's. A compiler's message names a source file or, in angle
-    brackets, no place."""
-    found, others = [], []
+    that call themselves a warning, such as the linker's. Track which components GHC compiled from their own sources."""
+    found, others, compiled = [], [], set()
     component = "no component"
     lines = log.splitlines()
     for number, line in enumerate(lines):
@@ -102,6 +102,9 @@ def diagnostics(log):
         if building:
             component = building[1]
             continue
+        main = re.match(r"\[ *[1-9]\d* of [1-9]\d*\] Compiling Main +\( *(\S+), +.+\.o[, )]", line)
+        if main and main[1] == ENTRY_POINTS.get(component):
+            compiled.add(component)
         place = re.match(r"(?P<file>\S[^:]*|<[^>]*>)(?::\d+)*(?::\(\d+,\d+\)-\(\d+,\d+\)|-\d+)?: "
                          r"(?P<kind>warning|error)\b:?(?P<rest>.*)", line)
         if not place or not re.search(r"\.(hs|hsc|c|h)$|^<", place["file"]):
@@ -119,16 +122,18 @@ def diagnostics(log):
         source = re.search(r"^ *\d+ \| (\S+)", text, re.MULTILINE)
         found.append({"component": component, "file": place["file"], "code": code[1] if code else "no code",
                       "about": name[1] if name else "", "within": source[1] if source else "", "text": text})
-    return found, others
+    return found, others, compiled
 
 
-def judge_diagnostics(found):
+def judge_diagnostics(found, compiled):
     seen = collections.Counter((d["component"], d["file"], d["code"], d["about"], d["within"]) for d in found)
     problems = [f"new compiler message ({count}x): {' '.join(filter(None, key))}"
                 for key, count in sorted((seen - KNOWN_WARNINGS).items())]
     problems += [f"known compiler message is missing: {' '.join(key)}. Either the code was changed and the message "
                  "is to be removed from KNOWN_WARNINGS, or the build did not show its messages"
                  for key in sorted(KNOWN_WARNINGS - seen)]
+    problems += [f"no fresh compilation of {path} for {component}"
+                 for component, path in ENTRY_POINTS.items() if component not in compiled]
     return problems
 
 
@@ -566,8 +571,11 @@ class Verification:
             raise Unusable("missing here: " + "; ".join(missing))
 
     def cabal(self, *arguments, builddir):
+        # Also fail via the compiler's exit status if a diagnostic goes missing. Use the same options for list-bin
+        # so that it describes the build just made. Leave the separate dependency build alone.
+        strict = ["--ghc-options=-Werror -optc-Werror"] if builddir == "build" else []
         return ["cabal", *arguments, f"--builddir={self.place / builddir}", "--enable-tests", *self.options.cabal_option,
-                "exe:repoconductor", "test:suite"]
+                *strict, "exe:repoconductor", "test:suite"]
 
     def step(self, title, command, log, limit, messages=None, cwd=None, env=None):
         """Runs a long command with its time limit and reports how long it took."""
@@ -591,12 +599,13 @@ class Verification:
             status = self.step(title, command, log, limit, cwd=ROOT, env=self.building)
             text = self.read(log)
             self.show(f"{title}: log", text)
+            if log == "build":
+                found, others, compiled = diagnostics(text)
+                self.failed(*judge_diagnostics(found, compiled))
+                self.record["compiler messages"] = {"in the project": len(found), "known": sum(KNOWN_WARNINGS.values()),
+                                                    "compiled": sorted(compiled), "from other tools, not judged": others}
             if status != 0:
                 raise Unusable(f"{log}: cabal {'did not end in time' if status is None else f'ended with status {status}'}")
-        found, others = diagnostics(text)
-        self.failed(*judge_diagnostics(found))
-        self.record["compiler messages"] = {"in the project": len(found), "known": sum(KNOWN_WARNINGS.values()),
-                                            "from other tools, not judged": others}
         plan = json.loads((self.place / "build/cache/plan.json").read_text())
         packages = [unit for unit in plan["install-plan"] if unit["pkg-name"] != "repoconductor"]
         unsigned = [unit["pkg-name"] for unit in packages if unit.get("pkg-src", {}).get("type") == "repo-tar"

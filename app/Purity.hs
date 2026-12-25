@@ -24,7 +24,7 @@ usesTags = any (/= "!") . words . filterTag
 
 tagCaption :: RepoStatus -> String
 tagCaption status = case tagProblem status of
-  Nothing -> statusTags status
+  Nothing -> intercalate "|" (statusTags status)
   Just _ -> "?"
 
 filterMap :: RepoMap -> RepoFilters -> RepoMap
@@ -36,7 +36,7 @@ filterMap repos repoFilters =
       let passesDirty = not (filterDirty filters) || not (measuredOk (statusObservation status))
           passesName = matchesFilterText (filterName filters) (getRepoName key)
           passesBranch = matchesFilterText (filterBranch filters) (branchText (statusObservation status))
-          passesTag = not (usesTags filters) || tagProblem status == Nothing && matchesFilterText (filterTag filters) (statusTags status)
+          passesTag = not (usesTags filters) || tagProblem status == Nothing && matchesFilterText (filterTag filters) (tagCaption status)
       in  passesDirty && passesName && passesBranch && passesTag
 
 -- | What the next action would apply to, said before it is chosen. Dirty can select repositories for which nothing
