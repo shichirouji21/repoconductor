@@ -223,6 +223,65 @@ class Unusable(Exception):
     """The verification cannot go on."""
 
 
+told_to_stop = []
+
+
+def note_stop(number, _frame):
+    told_to_stop.append(signal.Signals(number).name)
+
+
+def take_signals():
+    """From now on being told to stop is only noted, and whoever waits for a child looks at the note. A handler that
+    raised could do so between the moment a child is waited for and the moment that is written down. Programs that are
+    started get the default back, also if this one was started with interrupts ignored; the suite tests interrupts. An
+    ended child stays until it is waited for, also if this one was started with that switched off."""
+    signal.signal(signal.SIGINT, note_stop)
+    signal.signal(signal.SIGTERM, note_stop)
+    signal.signal(signal.SIGCHLD, signal.SIG_DFL)
+
+
+def start(command, cwd, env=None, out=subprocess.DEVNULL, err=subprocess.DEVNULL):
+    """Starts a child in a session of its own. Every process is started here, and none without the above."""
+    if told_to_stop:
+        raise Unusable(f"told to stop by {told_to_stop[0]}")
+    if signal.getsignal(signal.SIGINT) != note_stop or signal.getsignal(signal.SIGTERM) != note_stop \
+            or signal.getsignal(signal.SIGCHLD) != signal.SIG_DFL:
+        raise Unusable("the signals that could take a child from under its owner are not taken care of")
+    return subprocess.Popen([str(part) for part in command], cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=out,
+                            stderr=err, start_new_session=True)
+
+
+def end(child):
+    """Ends a child and what is left of its session's group. Every signal is sent here. It is sent right after the
+    system has answered that the child has not been waited for: only then is the number surely the child's, and that of
+    its group. An answer that was lost before does not matter, because a child that is gone has none to give."""
+    if child.poll() is None:
+        try:
+            os.killpg(child.pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            pass  # the child has just ended and is all that is left of the group
+    waiting = time.monotonic() + 30
+    while child.poll() is None:
+        if time.monotonic() > waiting:
+            raise Unusable(f"the child {child.args[0]} does not end")
+        time.sleep(0.02)
+
+
+def finish(child, limit):
+    """The exit status of a child, or None if it had to be ended at its time limit."""
+    until = time.monotonic() + limit
+    try:
+        while child.poll() is None:
+            if told_to_stop:
+                raise Unusable(f"told to stop by {told_to_stop[0]}")
+            if time.monotonic() > until:
+                return None
+            time.sleep(0.02)
+        return child.returncode
+    finally:
+        end(child)
+
+
 def working_below(place):
     """The processes of this user that are listed with a working directory inside the given one, removed or not."""
     prefix = str(place) + "/"
@@ -236,28 +295,30 @@ def working_below(place):
                 except OSError:
                     pass  # it has ended, or it is another user's
     else:
-        listing = subprocess.run(["/usr/sbin/lsof", "-a", "-d", "cwd", "-u", str(os.getuid()), "-Fpn"],
-                                 stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=60)
-        pid = None
-        for line in listing.stdout.decode(errors="replace").splitlines():
-            if line[:1] == "p":
-                pid = int(line[1:])
-            elif line[:1] == "n" and (line[1:] + "/").startswith(prefix):
-                found.add(pid)
+        with tempfile.TemporaryFile() as listing, tempfile.TemporaryFile() as said:  # names others, too, and is not kept
+            status = finish(start(["/usr/sbin/lsof", "-a", "-d", "cwd", "-u", os.getuid(), "-Fpn"], "/", None, listing, said), 60)
+            if status != 0 or said.tell():
+                raise Unusable(f"cannot tell whether processes are left: lsof ended with status {status}")
+            listing.seek(0)
+            pid = None
+            for line in listing.read().decode(errors="replace").splitlines():
+                if line[:1] == "p":
+                    pid = int(line[1:])
+                elif line[:1] == "n" and (line[1:] + "/").startswith(prefix):
+                    found.add(pid)
     return found
 
 
 def still_seen(place):
-    """The processes that are seen to work inside a directory of ours. This is for looking only. Such a number is not
-    our child's and can be anybody's a moment later, so nothing is ever signalled by it. A process that went to work
-    elsewhere is not seen. Every look has to show a child of our own that is known to be there."""
-    known = subprocess.Popen(["sleep", "60"], cwd=place, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                             stderr=subprocess.DEVNULL)
+    """The processes that are listed as working inside a directory of ours. This is for looking only. Such a number is
+    not our child's and can be anybody's a moment later, so nothing is ever signalled by it. It is a limited look, too:
+    a process that went to work elsewhere is not listed. That a child of our own is, which is known to be there, shows
+    that the list is one, not that it is complete."""
+    known = start(["sleep", "60"], cwd=place)
     try:
         seen = working_below(place)
     finally:
-        known.kill()
-        known.wait()
+        end(known)
     if known.pid not in seen:
         raise Unusable("cannot tell whether processes are left: the list does not show one that is there")
     return seen - {known.pid, os.getpid()}
@@ -269,27 +330,14 @@ def settle(place, patience):
     suite's side of the terminal is gone. So this needs no signal."""
     until = time.monotonic() + patience
     while True:
-        seen = still_seen(place)
-        if not seen or time.monotonic() > until:
-            return seen
-        time.sleep(0.5)
-
-
-def run(command, log, limit, cwd, env, messages=None):
-    """Runs a command in a session of its own and returns its exit status, or None if it had to be ended. Its output
-    goes to the file log and its messages to a file of their own, or in their order between the output."""
-    with open(log, "wb") as out, open(messages or os.devnull, "wb") as err:
-        child = subprocess.Popen([str(part) for part in command], cwd=cwd, env=env, stdin=subprocess.DEVNULL,
-                                 stdout=out, stderr=err if messages else subprocess.STDOUT, start_new_session=True)
         try:
-            return child.wait(limit)
-        except subprocess.TimeoutExpired:
-            return None
-        finally:
-            # As long as the child has not been waited for, its number is its own, and so is that of the group it leads.
-            if child.returncode is None:
-                os.killpg(child.pid, signal.SIGKILL)
-                child.wait()
+            seen = still_seen(place)
+            if not seen or time.monotonic() > until:
+                return seen
+        except Unusable:  # look again, unless there is no time for it
+            if told_to_stop or time.monotonic() > until:
+                raise
+        time.sleep(0.5)
 
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -326,13 +374,22 @@ class Verification:
         self.building = {name: value for name, value in os.environ.items() if not unwanted.fullmatch(name)}
         self.building.update(LC_ALL=self.locale, TERM="dumb")
 
-    def ask(self, *command, env=None, cwd=None, status=0):
-        """The output of a short command, which has to end as expected."""
-        answer = subprocess.run([str(part) for part in command], cwd=cwd or self.place / "work", env=env or self.clean,
-                                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=120)
-        out, err = answer.stdout.decode(errors="replace"), answer.stderr.decode(errors="replace")
-        if answer.returncode != status:
-            raise Unusable(f"{' '.join(map(str, command))} ended with status {answer.returncode}: {(out + err)[-2000:]}")
+    def run(self, command, log, limit, cwd=None, env=None, messages=None):
+        """The exit status of a command, or None at its time limit. Its output goes to the file log, its messages to a
+        file of their own or in their order between the output."""
+        with open(self.logs / log, "wb") as out, open(self.logs / messages if messages else os.devnull, "wb") as err:
+            return finish(start(command, cwd or self.place / "work", env or self.clean, out,
+                                err if messages else subprocess.STDOUT), limit)
+
+    def answer(self, *command, env=None, cwd=None):
+        """The status, output and messages of a short command."""
+        return self.run(command, "answer", 120, cwd, env, "answer.err"), self.read("answer"), self.read("answer.err")
+
+    def ask(self, *command, env=None, cwd=None):
+        """The output of a short command, which has to succeed."""
+        status, out, err = self.answer(*command, env=env, cwd=cwd)
+        if status != 0:
+            raise Unusable(f"{' '.join(map(str, command))} ended with status {status}: {(out + err)[-2000:]}")
         return out.strip()
 
     def show(self, title, text, limit=400000):
@@ -380,12 +437,11 @@ class Verification:
         missing = []
         if self.options.platform and system["platform"] != self.options.platform:
             missing.append(f"this is {system['platform']} and not {self.options.platform}")
-        if sys.platform == "darwin" and subprocess.run(["/usr/sbin/sysctl", "-n", "sysctl.proc_translated"], capture_output=True).stdout.strip() == b"1":
+        if sys.platform == "darwin" and self.answer("/usr/sbin/sysctl", "-n", "sysctl.proc_translated")[1].strip() == "1":
             missing.append("this process is translated and not native")
         # The suite reads its own names in one locale and starts the program in another.
         for name in sorted({self.locale, "en_US.UTF-8"}):
-            charmap = subprocess.run(["locale", "charmap"], env={**self.clean, "LC_ALL": name}, capture_output=True)
-            if charmap.stdout.strip() != b"UTF-8" or charmap.stderr:
+            if self.answer("locale", "charmap", env={**self.clean, "LC_ALL": name}) != (0, "UTF-8\n", ""):
                 missing.append(f"the locale {name}")
         missing += [f"the command {tool}" for tool in TOOLS if not shutil.which(tool, path=self.clean["PATH"])]
         try:
@@ -413,8 +469,7 @@ class Verification:
         """Runs a long command with its time limit and reports how long it took."""
         print(f"{title} (at most {limit // 60} minutes) ...", flush=True)
         start = time.monotonic()
-        status = run(command, self.logs / log, limit, cwd or self.place / "work", env or self.clean,
-                     messages and self.logs / messages)
+        status = self.run(command, log, limit, cwd, env, messages)
         ended = "did not end in time and was ended" if status is None else f"ended with status {status}"
         print(f"  {ended} after {time.monotonic() - start:.0f} s", flush=True)
         return status
@@ -479,10 +534,9 @@ class Verification:
             self.problems.append(f"--version is not {version!r}")
         shown = self.ask(program, "--help")
         self.problems += [f"--help does not show {option}" for option in OPTIONS_SHOWN if option not in shown]
-        refused = subprocess.run([program, "--no-such-option"], cwd=self.place / "work", env=self.clean,
-                                 stdin=subprocess.DEVNULL, capture_output=True, timeout=60)
-        if refused.returncode != 1 or b"Invalid option `--no-such-option'" not in refused.stderr or refused.stdout:
-            self.problems.append(f"an unknown option is not refused: {refused}")
+        status, out, err = self.answer(program, "--no-such-option")
+        if status != 1 or "Invalid option `--no-such-option'" not in err or out:
+            self.problems.append(f"an unknown option is not refused: {status} {out!r} {err!r}")
         return version
 
     def suite(self, title, log, suite, program, version, selection, expected, limit):
@@ -502,11 +556,11 @@ class Verification:
         return status is not None and settled
 
     def settled(self, patience):
-        """Whether no process is seen any more in the private directory. If one is, the directory stays."""
+        """Whether no process is listed any more in the private directory. If one is, the directory stays."""
         try:
             seen = settle(self.place, patience)
-            problem = f"{len(seen)} processes are still seen in {self.place} and were not signalled: {sorted(seen)}" if seen else None
-        except (Unusable, OSError, subprocess.SubprocessError) as unknown:
+            problem = f"{len(seen)} processes are still listed in {self.place} and were not signalled: {sorted(seen)}" if seen else None
+        except (Unusable, OSError) as unknown:
             problem = str(unknown)
         self.unsettled = problem is not None
         if problem and problem not in self.problems:
@@ -541,22 +595,34 @@ class Verification:
         if self.options.commit and self.source() != self.record["source"]:
             self.problems.append("the checkout changed during the verification")
 
+    def stopped(self):
+        """Notes once that this was told to stop. That is never a success, whatever had been verified by then."""
+        if told_to_stop:
+            self.problems.append(f"told to stop by {told_to_stop[0]}")
+            told_to_stop.clear()  # so that the last steps are taken; being told once more ends those, too
+
     def close(self):
         """Takes a last look, prints the record and says whether everything was verified."""
+        self.stopped()
         self.settled(0 if self.unsettled else 5)
+        self.stopped()
         self.record["outcome"] = "failed" if self.problems else "verified"
-        text = json.dumps(self.record, indent=2, ensure_ascii=True)
-        print(f"Verification record\n{text}")
+        print(f"Verification record\n{json.dumps(self.record, indent=2, ensure_ascii=True)}")
         for problem in self.problems:
             print(f"FAILED: {printable(problem)[:2000]}")
         print("Outcome:", self.record["outcome"], flush=True)
-        if self.options.keep or self.unsettled:
-            print("Kept:", self.place)
-        else:
+        verified = not self.problems
+        try:
+            if self.options.keep or self.unsettled:
+                raise Unusable("")
             # A test that was ended can leave a directory that nobody may enter.
-            subprocess.run(["chmod", "-R", "u+rwx", str(self.place)], check=False)
+            finish(start(["chmod", "-R", "u+rwx", self.place], "/"), 60)
             shutil.rmtree(self.place)
-        return not self.problems
+        except (Unusable, OSError) as why:
+            print("Kept:", self.place, why, flush=True)
+        if told_to_stop:
+            print(f"FAILED: told to stop by {told_to_stop[0]} after the record", flush=True)
+        return verified and not told_to_stop
 
 
 def arguments(given=None):
@@ -580,10 +646,7 @@ def arguments(given=None):
 
 
 def main():
-    # A caught signal is back at its default in the programs that are started, also where this one was started with
-    # interrupts ignored; the suite tests interrupts. Being told to stop goes through the same cleanup.
-    signal.signal(signal.SIGINT, signal.default_int_handler)
-    signal.signal(signal.SIGTERM, lambda *_: sys.exit("told to stop"))
+    take_signals()
     if sys.stdout is None:  # where Python may not look at its output, print does nothing and says nothing
         sys.exit("FAILED: there is nowhere to write the report")
     try:

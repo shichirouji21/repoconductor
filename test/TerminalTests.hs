@@ -1,8 +1,10 @@
 {-# LANGUAGE OverloadedStrings #-}
 
-module TerminalTests (terminalTests, freshKeyHost) where
+module TerminalTests (terminalTests, freshKeyHost, keepProgram) where
 
 import Control.Concurrent (threadDelay)
+import Control.Concurrent.Async (cancel, race, wait, withAsync)
+import Control.Concurrent.MVar (newEmptyMVar, putMVar, takeMVar)
 import Control.Exception (IOException, SomeException, handle, onException, throwIO, try)
 import Control.Monad (forM, forM_, unless, void, when, (<=<))
 import Data.ByteString (ByteString)
@@ -19,9 +21,9 @@ import System.Exit (ExitCode(..))
 import System.FilePath (isAbsolute, takeDirectory, takeFileName, (</>))
 import Numeric (showFFloat)
 import System.IO (hFlush, stdout)
-import System.Process (CreateProcess(..), proc, readCreateProcessWithExitCode)
+import System.Process (CreateProcess(..), createProcess, getPid, proc, readCreateProcessWithExitCode)
 import System.Posix.Files (createSymbolicLink)
-import System.Posix.Signals (nullSignal, sigKILL, signalProcess)
+import System.Posix.Signals (Handler(Catch), installHandler, nullSignal, sigINT, sigKILL, signalProcess)
 import Fixtures
 import OS (getFreshKey, getSingleChar)
 import Publish.Decide (decide)
@@ -83,9 +85,32 @@ terminalTests = testGroup "terminal"
           case result of
             Left (HUnitFailure _ "a failing test") -> return ()
             other -> assertFailure (show (other :: Either HUnitFailure ()))
-          pid <- readIORef left >>= maybe (assertFailure "it did not run") return
-          gone <- try (signalProcess nullSignal pid) :: IO (Either IOException ())
-          assertBool "the driver left its program behind" (isLeft gone)
+          let isGone = do
+                pid <- readIORef left >>= maybe (assertFailure "it did not run") return
+                gone <- try (signalProcess nullSignal pid) :: IO (Either IOException ())
+                assertBool "the driver left its program behind" (isLeft gone)
+          isGone
+          -- The test is cancelled, as by a time limit, while the program runs, and after it was seen to have ended. Both
+          -- times the state in question is reached first.
+          let cancelledAt script reach = do
+                reached <- newEmptyMVar
+                withAsync (shell script (reach (putMVar reached))) $ \test ->
+                  race (wait test) (takeMVar reached) >>= either (const (assertFailure "it was not cancelled")) (<$ cancel test)
+          running <- cancelledAt "echo reading; n=0; while [ $n -lt 1500 ]; do n=$((n+1)); sleep 0.02; done" $ \tell terminal -> do
+            waitFor terminal "reading"
+            owned terminal >>= tell . Just
+            waitFor terminal "what never comes"
+          writeIORef left running
+          isGone
+          ended <- cancelledAt "exit 3" $ \tell terminal -> do
+            _ <- waitExit terminal
+            ownedProgram terminal >>= tell
+            threadDelay 20000000
+          ended @?= Nothing
+          -- A start that fails has nothing to signal, and the next one works.
+          failed <- try (onTerminal (productEnvironment sandbox) (sandboxRoot sandbox </> "there-is-none") "/bin/sh" ["-c", "exit 0"] (const (return ())))
+          assertBool "a start in no directory" (isLeft (failed :: Either IOException ()))
+          shell "exit 3" (\terminal -> waitExit terminal >>= (@?= ExitFailure 3))
       ]
   , testGroup "fresh key"
       [ testCase "keys typed while the program works do not answer" $ withHost $ \sandbox terminal -> do
@@ -177,15 +202,39 @@ instance IsTest Identity where
 withProduct :: Sandbox -> [String] -> (Terminal -> IO a) -> IO a
 withProduct sandbox = withProductOn sandbox [] (scanRoot sandbox)
 
--- | The same below a shell that owns the terminal and stays when the product ends, as it is for a user. The product's
--- process id is in the file @pid@.
+-- | The same below a shell that owns the terminal and stays when the product ends, as it is for a user.
 underShell :: Sandbox -> (Terminal -> IO a) -> IO a
-underShell sandbox action = do
+underShell sandbox = underShellBy sandbox []
+
+-- | The same with a command before the product's.
+underShellBy :: Sandbox -> [String] -> (Terminal -> IO a) -> IO a
+underShellBy sandbox by action = do
   executable <- productExecutable
   requireSafeRepositories sandbox (productEnvironment sandbox) (scanRoot sandbox)
   onTerminal (productEnvironment sandbox) (sandboxRoot sandbox) "/bin/sh"
-    [ "-c", "trap : INT; sh -c 'echo $$ > pid; exec \"$@\"' sh \"$@\"; echo '[back in the shell]'; read answer", "sh"
-    , executable, "--path", scanRoot sandbox ] action
+    (["-c", "trap : INT; \"$@\"; echo '[back in the shell]'; read answer", "sh"]
+      ++ by ++ [executable, "--path", scanRoot sandbox]) action
+
+-- | Runs a program on this terminal, in a process of its own, and kills it when the file @kill@ appears. It is the only
+-- one that waits for the program, so the number it signals is the program's: it has just asked, and the program had not
+-- ended. Nobody else can know that. @killed@ says that the signal was sent.
+keepProgram :: FilePath -> [String] -> IO ()
+keepProgram directory (executable : arguments) = do
+  -- An interrupt is for the program. A handler, unlike ignoring it, is not passed on.
+  _ <- installHandler sigINT (Catch (return ())) Nothing
+  (_, _, _, program) <- createProcess (proc executable arguments)
+  let watch = do
+        asked <- doesFileExist (directory </> "kill")
+        ended <- exitCode program
+        case ended of
+          Just _  -> return ()
+          Nothing | asked -> do
+            getPid program >>= mapM_ (signalProcess sigKILL)
+            writeFile (directory </> "killed") ""
+            () <$ awaitExit program
+          Nothing -> threadDelay 5000 >> watch
+  watch
+keepProgram _ [] = ioError (userError "usage: --keep-program DIRECTORY PROGRAM ARGUMENTS")
 
 -- | The same with further environment variables, which take precedence, and another scan root.
 withProductOn :: Sandbox -> [(String, String)] -> FilePath -> [String] -> (Terminal -> IO a) -> IO a
@@ -1195,10 +1244,10 @@ runTests = testGroup "run"
       forM_ [scanRoot sandbox, sandboxRoot sandbox] $ \place -> do
         found <- listDirectory place
         [name | name <- found, name `elem` ["one", "two", "five", "dir"]] @?= []
-  , testCase "RepoConductor is killed while a hook holds a commit with untracked files" $ stopped killIt $ \sandbox repo before -> do
+  , testCase "RepoConductor is killed while a hook holds a commit with untracked files" $ stopped keeper killIt $ \sandbox repo before -> do
       hookEnded (repoPath repo)
       leftNamed sandbox (repoPath repo) before
-  , testCase "Ctrl-C while a hook holds a commit with untracked files" $ stopped interruptIt $ \sandbox repo before -> do
+  , testCase "Ctrl-C while a hook holds a commit with untracked files" $ stopped (const (return [])) interruptIt $ \sandbox repo before -> do
       leftNamed sandbox (repoPath repo) before
       -- A hook that had survived would go on now and leave its mark; so wait until its process is gone.
       letGo sandbox
@@ -1209,20 +1258,23 @@ runTests = testGroup "run"
   where
     -- The hook goes on after RepoConductor is gone, because the shell that started it keeps the terminal.
     killIt sandbox terminal = do
-      pid <- read <$> readFile (sandboxRoot sandbox </> "pid")
-      signalProcess sigKILL (fromInteger pid)
+      writeFile (sandboxRoot sandbox </> "kill") ""
       waitFor terminal "[back in the shell]"
+      killed <- doesFileExist (sandboxRoot sandbox </> "killed")
+      assertBool "RepoConductor ended before it was killed" killed
       letGo sandbox
       hookEnded (scanRoot sandbox </> "repo")
+    keeper sandbox = (\self -> [self, "--keep-program", sandboxRoot sandbox]) <$> getExecutablePath
     interruptIt _ terminal = interrupt terminal >> waitFor terminal "[back in the shell]"
 
     -- What is left in the index must be named by the next preview, in a new RepoConductor.
-    stopped :: (Sandbox -> Terminal -> IO ()) -> (Sandbox -> Repo -> CommitId -> IO ()) -> Assertion
-    stopped stop check = withSandbox $ \sandbox -> do
+    stopped :: (Sandbox -> IO [String]) -> (Sandbox -> Terminal -> IO ()) -> (Sandbox -> Repo -> CommitId -> IO ()) -> Assertion
+    stopped by stop check = withSandbox $ \sandbox -> do
       repo <- mixed sandbox "repo"
       holdingHook sandbox (repoPath repo) "exit 1"
       before <- fixtureGit sandbox (repoPath repo) ["rev-parse", "HEAD"]
-      underShell sandbox $ \terminal -> do
+      command <- by sandbox
+      underShellBy sandbox command $ \terminal -> do
         menu terminal
         _ <- ask terminal "message"
         send terminal "u"

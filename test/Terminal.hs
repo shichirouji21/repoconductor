@@ -34,7 +34,7 @@ import System.Process
 import System.Timeout (timeout)
 import Control.Concurrent (threadWaitRead)
 import qualified Data.ByteString.Unsafe as B (unsafeUseAsCStringLen)
-import Sandbox (eventually)
+import Sandbox (eventually, exitCode)
 import Test.Tasty.HUnit
 
 data Terminal = Terminal
@@ -121,7 +121,7 @@ waitOn terminal what condition = getMonotonicTime >>= go
       holds <- condition
       unless holds $ do
         now <- getMonotonicTime
-        ended <- getProcessExitCode (program terminal)
+        ended <- exitCode (program terminal)
         pump terminal 0.5
         -- A program that has ended says nothing more; what it said last has just been read.
         finally <- if isJust ended then readToTheEnd terminal >> condition else return False
@@ -195,7 +195,7 @@ quietFor terminal milliseconds = getMonotonicTime >>= go
 waitExit :: Terminal -> IO ExitCode
 waitExit terminal = eventually "the end of the program" $ do
   pump terminal 5
-  getProcessExitCode (program terminal)
+  exitCode (program terminal)
 
 -- | Closes the driver's end, as a terminal window that is closed.
 closeTerminal :: Terminal -> IO ()

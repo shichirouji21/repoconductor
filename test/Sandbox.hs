@@ -13,11 +13,11 @@ module Sandbox
   , Snapshot, snapshot, snapshotWithGitDirectory, assertUnchanged, differences
   , Call(..), recordedCalls, forgetCalls, writingCalls
   , holdCommand, releaseCommand, releaseOne, waitHeld, limitHolds, stillHeld, endedByRelease, eventually
-  , writeProgram, installGitWrapper
+  , writeProgram, installGitWrapper, exitCode, awaitExit
   ) where
 
 import Control.Concurrent (threadDelay)
-import Control.Exception (Exception, IOException, bracket, throwIO, try)
+import Control.Exception (Exception, IOException, bracket, mask_, throwIO, try)
 import Control.Monad (filterM, forM, forM_, unless, when)
 import Data.ByteString (ByteString)
 import qualified Data.ByteString as B
@@ -256,6 +256,18 @@ repositoriesBelow directory = do
   ([directory | here] ++) . concat <$> mapM repositoriesBelow children
 
 -- ---------------------------------------------------------------------------
+-- Children
+
+-- | How a child ended, if it has. The question does not wait, and it is masked: the time limit of a test must not come
+-- between waiting for the child and noting that this was done. A cleanup would go on to signal a number that is free.
+exitCode :: ProcessHandle -> IO (Maybe ExitCode)
+exitCode = mask_ . getProcessExitCode
+
+-- | Asks until the child has ended. In between it can be interrupted, and then the child has not been waited for.
+awaitExit :: ProcessHandle -> IO ExitCode
+awaitExit process = exitCode process >>= maybe (threadDelay 500 >> awaitExit process) return
+
+-- ---------------------------------------------------------------------------
 -- Git for fixtures
 
 rawGit :: Sandbox -> FilePath -> [String] -> ByteString -> IO (ExitCode, ByteString, ByteString)
@@ -270,7 +282,7 @@ rawGit sandbox directory arguments input = do
           _ <- try (B.hPut i input >> hClose i) :: IO (Either IOException ())
           out <- B.hGetContents o
           err <- B.hGetContents e
-          code <- waitForProcess process
+          code <- awaitExit process
           return (code, out, err)
         _ -> assertFailure "no pipes for Git"
 

@@ -10,6 +10,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest import mock
 
@@ -19,6 +20,7 @@ import verify  # noqa: E402
 
 caller = mock.patch.dict(os.environ)  # keeps the caller's environment and brings it back
 private = None
+handlers = {}
 
 
 def setUpModule():
@@ -36,9 +38,14 @@ def setUpModule():
                       PATH=f"{private / 'bin'}:/usr/bin:/bin:/usr/sbin:/sbin", LC_ALL="en_US.UTF-8" if sys.platform == "darwin" else "C.UTF-8",
                       GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL="/dev/null", GIT_ALLOW_PROTOCOL="file", GIT_TERMINAL_PROMPT="0")
     tempfile.tempdir = None  # TMPDIR is read again
+    for number in (signal.SIGINT, signal.SIGTERM, signal.SIGCHLD):
+        handlers[number] = signal.getsignal(number)
+    verify.take_signals()
 
 
 def tearDownModule():
+    for number, handler in handlers.items():
+        signal.signal(number, handler)
     caller.stop()
     tempfile.tempdir = None
     shutil.rmtree(private)
@@ -199,6 +206,143 @@ class Programs(unittest.TestCase):
             self.assertEqual(len(verify.judge_identity(report(), path, blob, "repoconductor 1.4.0")), 1)
 
 
+class Signals:
+    """Takes the place of os.kill and os.killpg. It writes down who would get a signal and sends none, or, if asked to,
+    one to a child of this process that has not been waited for at this very moment, and to nobody else."""
+
+    def __init__(self, instead=None, forward=False):
+        self.children, self.asked, self.strange, self.instead, self.forward = {}, [], [], instead, forward
+
+    def __enter__(self):
+        real, begin = os.killpg, subprocess.Popen.__init__
+
+        def started(child, *arguments, **options):
+            begin(child, *arguments, **options)
+            self.children[child.pid] = child
+
+        def signalled(pid, number):
+            self.asked.append(pid)
+            if pid not in self.children or self.children[pid].poll() is not None:
+                self.strange.append(pid)
+            elif self.instead:
+                self.instead(pid)
+            elif self.forward:
+                real(pid, number)
+        self.patches = [mock.patch.object(subprocess.Popen, "__init__", started), mock.patch.object(os, "kill", signalled),
+                        mock.patch.object(os, "killpg", signalled)]
+        for patch in self.patches:
+            patch.start()
+        return self
+
+    def __exit__(self, *_):
+        for patch in self.patches:
+            patch.stop()
+
+
+class Ownership(unittest.TestCase):
+    """No signal is sent in here. Where a child has to end early, it does so by itself, because a file appears."""
+
+    def setUp(self):
+        self.addCleanup(verify.told_to_stop.clear)
+        self.addCleanup(verify.take_signals)
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.enough = pathlib.Path(directory.name) / "enough"
+        self.waiting = ["/bin/sh", "-c", 'n=0; while [ ! -e "$0" ] && [ $n -lt 500 ]; do n=$((n+1)); sleep 0.02; done; exit 5', self.enough]
+
+    def told(self, number=signal.SIGTERM):
+        signal.getsignal(number)(number, None)  # what Python does when the signal has arrived
+
+    def reaped(self, then):
+        """Calls something right after the system has given up a child's number and before Popen has written that down."""
+        record = subprocess.Popen._handle_exitstatus
+
+        def between(child, *status):
+            self.assertRaises(ChildProcessError, os.waitpid, child.pid, os.WNOHANG)
+            self.assertIsNone(child.returncode)
+            then()
+            record(child, *status)
+        return mock.patch.object(subprocess.Popen, "_handle_exitstatus", between)
+
+    def test_an_exception_between_the_wait_and_its_record(self):
+        def interrupt():
+            raise SystemExit("in between")
+        with Signals() as signals, self.reaped(interrupt):
+            child = verify.start(["true"], "/")
+            self.assertRaisesRegex(SystemExit, "in between", verify.finish, child, 10)
+        self.assertEqual((signals.asked, child.returncode), ([], 0))
+
+    def test_being_told_to_stop_between_the_wait_and_its_record(self):
+        for number in (signal.SIGTERM, signal.SIGINT):
+            with self.subTest(number), Signals() as signals, self.reaped(lambda: self.told(number)):
+                self.assertEqual(verify.finish(verify.start(["sh", "-c", "exit 5"], "/"), 10), 5)
+                self.assertRaisesRegex(verify.Unusable, number.name, verify.start, ["true"], "/")
+                self.assertEqual((signals.asked, len(signals.children)), ([], 1))
+            verify.told_to_stop.clear()
+
+    def test_being_told_to_stop_before_the_start(self):
+        with Signals() as signals:
+            self.told()
+            self.assertRaisesRegex(verify.Unusable, "told to stop by SIGTERM", verify.start, ["true"], "/")
+        self.assertEqual((signals.asked, signals.children), ([], {}))
+
+    def test_being_told_to_stop_during_the_start_and_the_run(self):
+        for moment in ("start", "run"):
+            with self.subTest(moment), Signals(instead=lambda _: self.enough.touch()) as signals:
+                if moment == "start":
+                    with mock.patch.object(subprocess.Popen, "_execute_child", autospec=True, side_effect=self.during(subprocess.Popen._execute_child)):
+                        child = verify.start(self.waiting, "/")
+                    self.assertRaisesRegex(verify.Unusable, "told to stop", verify.finish, child, 10)
+                else:
+                    child = verify.start(self.waiting, "/")
+                    self.assertEqual(os.waitpid(child.pid, os.WNOHANG), (0, 0))
+                    with mock.patch.object(verify.time, "sleep", side_effect=self.during(time.sleep)):
+                        self.assertRaisesRegex(verify.Unusable, "told to stop", verify.finish, child, 10)
+                self.assertEqual((signals.asked, signals.strange, child.returncode), ([child.pid], [], 5))
+            verify.told_to_stop.clear()
+            self.enough.unlink()
+
+    def during(self, action):
+        def both(*arguments, **options):
+            answer = action(*arguments, **options)
+            self.told()
+            return answer
+        return both
+
+    def test_a_time_limit_and_being_told_to_stop_while_the_child_is_ended(self):
+        def instead(_):
+            self.told()
+            self.enough.touch()
+        for reaction in (lambda _: self.enough.touch(), instead):
+            with Signals(instead=reaction) as signals:
+                child = verify.start(self.waiting, "/")
+                self.assertEqual(os.waitpid(child.pid, os.WNOHANG), (0, 0))  # it is there, and ours to wait for
+                self.assertIsNone(verify.finish(child, 0.1))
+                self.assertEqual((signals.asked, signals.strange, child.returncode), ([child.pid], [], 5))
+            self.enough.unlink()
+
+    def test_a_child_that_has_ended_gets_no_signal(self):
+        with Signals() as signals:
+            reader, writer = os.pipe()
+            child = verify.start(["true"], "/", out=writer)
+            os.close(writer)
+            self.assertEqual(os.read(reader, 1), b"")  # it has closed its output: ended, or about to
+            os.close(reader)
+            self.assertEqual(verify.finish(child, 10), 0)
+            verify.end(child)
+            self.assertRaises(FileNotFoundError, verify.start, ["/there/is/none"], "/")
+        self.assertEqual(signals.asked, [])
+
+    def test_nothing_starts_if_a_child_could_be_taken_away(self):
+        for number, handler in ((signal.SIGCHLD, signal.SIG_IGN), (signal.SIGINT, signal.default_int_handler), (signal.SIGTERM, signal.SIG_DFL)):
+            with self.subTest(number), Signals() as signals:
+                signal.signal(number, handler)
+                self.assertRaisesRegex(verify.Unusable, "not taken care of", verify.start, ["true"], "/")
+                self.assertEqual(signals.children, {})
+                verify.take_signals()
+                self.assertEqual(verify.finish(verify.start(["sh", "-c", "exit 5"], "/"), 10), 5)
+
+
 @contextlib.contextmanager
 def verification(suite):
     """A verification that is about to run a stand-in for the suite. The stand-in's report is the file report."""
@@ -269,58 +413,105 @@ class Runs(unittest.TestCase):
         with mock.patch.object(verify, "PATIENCE", 0), verification(self.nested % 8 + "cat report\n") as (subject, go, said):
             safe, problems = go()
             self.assertEqual((safe, len(problems)), (False, 1))
-            self.assertRegex(problems[0], "^1 processes are still seen in .* and were not signalled: ")
+            self.assertRegex(problems[0], "^1 processes are still listed in .* and were not signalled: ")
             subject.close()
             self.assertIn(f"Kept: {subject.place}", said.getvalue())
             self.assertFalse((subject.place / "work/ended").exists())
             self.assertEqual(verify.settle(subject.place, 30), set())
             self.assertTrue((subject.place / "work/ended").exists())
 
-    def signals(self, listed):
-        """Runs a stand-in while the list of processes is what the given function makes of the real one. Returns the
-        result, what was signalled and what of it was no child of this process."""
-        children, sent, real, start = set(), [], verify.working_below, subprocess.Popen.__init__
-
-        def started(child, *arguments, **options):
-            start(child, *arguments, **options)
-            children.add(child.pid)
-        with mock.patch.object(verify, "PATIENCE", 0), mock.patch.object(subprocess.Popen, "__init__", started), \
-                mock.patch.object(verify, "working_below", lambda place: listed(real(place))), \
-                mock.patch.object(os, "kill", lambda pid, sign, kill=os.kill: (sent.append(pid), kill(pid, sign))), \
-                mock.patch.object(os, "killpg", lambda pid, sign: sent.append(pid)), verification("cat report\n") as (subject, go, _said):
+    def looked(self, listed):
+        """Runs a stand-in while the list of processes is what the given function makes of the real one."""
+        real = verify.working_below
+        with mock.patch.object(verify, "PATIENCE", 0), mock.patch.object(verify, "working_below", lambda place: listed(real(place))), \
+                Signals(forward=True) as signals, verification("cat report\n") as (subject, go, _said):
             safe, problems = go()
             subject.close()
             kept = subject.place.exists()
-        self.assertTrue(sent)  # the known child of each look
-        return safe, problems, kept, [pid for pid in sent if pid not in children]
+        self.assertTrue(signals.asked)  # the known child of each look
+        return safe, problems, kept, signals.strange
 
     def test_a_strange_number_in_the_list_is_reported_and_never_signalled(self):
         strange = 4194999  # above every process number of either system
-        safe, problems, kept, foreign = self.signals(lambda seen: seen | {strange})
+        safe, problems, kept, foreign = self.looked(lambda seen: seen | {strange})
         self.assertEqual((safe, kept, foreign, len(problems)), (False, True, [], 1))
         self.assertIn(f"not signalled: [{strange}]", problems[0])
 
     def test_a_process_that_ended_after_the_look_is_never_signalled(self):
-        ended = subprocess.Popen(["true"])
-        ended.wait()
+        ended = verify.start(["true"], "/")
+        verify.finish(ended, 10)
         once = [{ended.pid}]
         with mock.patch.object(verify, "settle", lambda place, _: verify.still_seen(place) and verify.still_seen(place)):
-            safe, problems, kept, foreign = self.signals(lambda seen: seen | (once.pop() if once else set()))
+            safe, problems, kept, foreign = self.looked(lambda seen: seen | (once.pop() if once else set()))
         self.assertEqual((safe, problems, kept, foreign), (True, [], False, []))
 
+    def test_a_list_whose_producer_failed_is_no_evidence(self):
+        if sys.platform != "darwin":
+            self.skipTest("the list is read from /proc")
+        real = verify.start
+        for script in ("printf 'p1\\nn/\\n'; exit 1", "echo 'cannot look' >&2"):
+            def instead(command, *arguments):
+                return real(["sh", "-c", script] if str(command[0]).endswith("lsof") else command, *arguments)
+            with self.subTest(script), mock.patch.object(verify, "start", instead), Signals() as signals:
+                self.assertRaisesRegex(verify.Unusable, "lsof ended with status", verify.working_below, private)
+                self.assertEqual(signals.asked, [])
+
+    def test_being_told_to_stop_is_no_success_at_any_moment_of_the_end(self):
+        def told(*_):
+            verify.note_stop(signal.SIGTERM, None)
+        for moment in ("before", "look", "record", "removal"):
+            with self.subTest(moment), contextlib.redirect_stdout(io.StringIO()) as said, Signals(forward=True) as signals:
+                subject = verify.Verification(verify.arguments([]))
+                real = {"look": verify.working_below, "record": verify.json.dumps, "removal": shutil.rmtree}
+                where = {"look": (verify, "working_below"), "record": (verify.json, "dumps"), "removal": (shutil, "rmtree")}
+                if moment == "before":
+                    told()
+                    verified = subject.close()
+                else:
+                    with mock.patch.object(*where[moment], lambda *given, **named: (told(), real[moment](*given, **named))[1]):
+                        verified = subject.close()
+                self.assertFalse(verified)
+                self.assertIn("FAILED: told to stop by SIGTERM", said.getvalue())
+                self.assertEqual(signals.strange, [])
+                verify.told_to_stop.clear()
+                if subject.place.exists():
+                    self.assertIn("Kept:", said.getvalue())
+                    shutil.rmtree(subject.place)
+
     def test_a_list_that_does_not_show_a_known_process_is_no_evidence(self):
-        safe, problems, kept, foreign = self.signals(lambda seen: set())
+        safe, problems, kept, foreign = self.looked(lambda seen: set())
         self.assertEqual((safe, kept, foreign), (False, True, []))
         self.assertEqual(problems, ["cannot tell whether processes are left: the list does not show one that is there"])
 
+    def inside(self, code):
+        """The command line of another Python that has this verifier."""
+        return [sys.executable, "-B", "-c", f"import sys; sys.path.insert(0, {str(pathlib.Path(verify.__file__).parent)!r}); import verify; sys.argv = ['verify']\n{code}"]
+
     def test_interrupts_are_not_ignored_in_the_suite(self):
         # As when the verification was started in the background of a shell script.
-        code = ("import signal,subprocess,sys; signal.signal(signal.SIGINT, signal.SIG_IGN);"
-                "sys.exit(subprocess.run([sys.executable, '-B', '-c', sys.argv[1]]).returncode)")
-        inner = ("import sys; sys.path.insert(0, %r); import signal, verify;"
-                 "verify.Verification = lambda *_: sys.exit(verify.subprocess.run(['/bin/sh', '-c', 'kill -INT $$; exit 7']).returncode + 100);"
-                 "sys.argv = ['verify']; verify.main()") % str(pathlib.Path(verify.__file__).parent)
-        self.assertEqual(subprocess.run([sys.executable, "-c", code, inner]).returncode, 100 - signal.SIGINT)
+        inner = self.inside("verify.Verification = lambda *_: sys.exit(100 + verify.finish(verify.start(['sh', '-c', 'kill -INT $$; exit 7'], '/'), 10))\nverify.main()")
+        ignoring = "import signal, subprocess, sys; signal.signal(signal.SIGINT, signal.SIG_IGN); sys.exit(subprocess.run(sys.argv[1:]).returncode)"
+        self.assertEqual(verify.finish(verify.start([sys.executable, "-c", ignoring, *inner], "/"), 60), 100 - signal.SIGINT)
+
+    def test_being_told_to_stop_ends_the_suite_and_leaves_a_record(self):
+        code = ("class StandIn(verify.Verification):\n"
+                "    def verify(self):\n"
+                "        self.run(['sh', '-c', 'echo $$ > started; exec sleep 60'], 'suite', 60)\n"
+                "verify.Verification = StandIn\nverify.main()")
+        with tempfile.TemporaryDirectory() as directory, open(pathlib.Path(directory, "said"), "w+") as said:
+            child = verify.start(self.inside(code), "/", {**os.environ, "TMPDIR": directory}, said, subprocess.STDOUT)
+            try:
+                until = time.monotonic() + 30
+                while not list(pathlib.Path(directory).glob("rc-verify-*/work/started")) and time.monotonic() < until:
+                    time.sleep(0.02)
+                self.assertIsNone(child.poll())
+                os.kill(child.pid, signal.SIGTERM)  # right after the answer that it is there
+                self.assertEqual(verify.finish(child, 60), 1)
+            finally:
+                verify.end(child)
+            said.seek(0)
+            self.assertRegex(said.read(), r"FAILED: told to stop by SIGTERM\n(.*\n)*Outcome: failed\n$")
+            self.assertEqual(list(pathlib.Path(directory).glob("rc-verify-*")), [])
 
     def test_a_log_cannot_give_commands_to_the_runner(self):
         with verification("cat report; printf '::error::x\\n\\033[2J' >&2\n") as (_, go, said):
@@ -346,8 +537,9 @@ class Steps(unittest.TestCase):
 
     def test_no_place_for_the_report_is_a_failure(self):
         script = "import sys; sys.path.insert(0, %r); import verify; sys.stdout = None; verify.main()" % str(pathlib.Path(verify.__file__).parent)
-        answer = subprocess.run([sys.executable, "-B", "-c", script], capture_output=True, text=True)
-        self.assertEqual((answer.returncode, answer.stderr), (1, "FAILED: there is nowhere to write the report\n"))
+        with verification("") as (subject, _, _said):
+            self.assertEqual(subject.answer(sys.executable, "-B", "-c", script, env=dict(os.environ)),
+                             (1, "", "FAILED: there is nowhere to write the report\n"))
 
 
 def commit(git, message):

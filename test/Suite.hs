@@ -8,7 +8,7 @@ import System.Posix.Types (Fd(..))
 import Sandbox (withSharedTools)
 import SandboxTests (commitHost, sandboxTests)
 import Terminal (execOnTerminal)
-import TerminalTests (freshKeyHost, terminalTests)
+import TerminalTests (freshKeyHost, keepProgram, terminalTests)
 import Test.Tasty
 import UnitTests (unitTests)
 
@@ -25,6 +25,7 @@ main = do
   case arguments of
     "--exec-on-terminal" : rest         -> execOnTerminal rest
     ["--fresh-key-host", directory]     -> freshKeyHost directory
+    "--keep-program" : directory : rest -> keepProgram directory rest
     ["--commit-host", directory]        -> commitHost directory
     ["--capture-host", mode]             -> captureHost mode
     ["--capture-isolation-worker", mode, descriptor, terminal] ->
