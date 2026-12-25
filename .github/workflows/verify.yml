@@ -1,0 +1,86 @@
+# Builds the program and runs its whole test suite against that build, on each platform natively. What a job does and
+# how to read it: docs/development.md
+name: Verify
+
+on:
+  push:
+    branches: ["**"]  # no tags
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  GHC_VERSION: 9.10.3
+  CABAL_VERSION: 3.18.1.0
+  INDEX_STATE: 2026-12-20T00:00:00Z
+
+jobs:
+  verify:
+    name: ${{ matrix.platform }}
+    strategy:
+      fail-fast: false
+      max-parallel: 3
+      matrix:
+        include:
+          - platform: darwin-aarch64
+            runner: macos-15
+          - platform: linux-x86_64
+            runner: ubuntu-24.04
+          - platform: linux-aarch64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 58
+    steps:
+      - name: Check out the tested commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check the verifier itself
+        timeout-minutes: 3
+        run: python3 -B ci/test_verify.py
+
+      - name: Add what the image may lack
+        if: runner.os == 'Linux'
+        timeout-minutes: 5
+        run: |
+          dpkg -s libgmp-dev > /dev/null 2>&1 ||
+            { sudo apt-get update && sudo apt-get install --yes --no-install-recommends libgmp-dev; }
+          [ "$(LC_ALL=en_US.UTF-8 locale charmap 2> /dev/null)" = UTF-8 ] || sudo locale-gen en_US.UTF-8
+
+      - name: Install GHC and Cabal
+        uses: haskell-actions/setup@0f8e8c99d88aeb3fbfd523f1ef2c6f762d10d64d  # v2.12.1
+        timeout-minutes: 12
+        with:
+          ghc-version: ${{ env.GHC_VERSION }}
+          cabal-version: ${{ env.CABAL_VERSION }}
+          cabal-update: false
+
+      - name: Fetch the package index
+        timeout-minutes: 5
+        run: cabal update "hackage.haskell.org,$INDEX_STATE"
+
+      # The constraints are the versions in the locked Nix package set.
+      - name: Build and test
+        timeout-minutes: 48
+        env:
+          PLATFORM: ${{ matrix.platform }}
+          PULL_REQUEST_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          python3 -B ci/verify.py \
+            --commit "$GITHUB_SHA" ${PULL_REQUEST_HEAD:+--pull-request-head "$PULL_REQUEST_HEAD"} \
+            --platform "$PLATFORM" --ghc "$GHC_VERSION" --cabal "$CABAL_VERSION" \
+            --cabal-option="--index-state=$INDEX_STATE" \
+            --cabal-option=--constraint=async==2.2.6 \
+            --cabal-option=--constraint=optparse-applicative==0.18.1.0 \
+            --cabal-option=--constraint=tasty==1.5.3 \
+            --cabal-option=--constraint=tasty-hunit==0.10.2

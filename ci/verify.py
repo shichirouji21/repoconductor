@@ -1,0 +1,606 @@
+#!/usr/bin/env python3
+"""Builds the program and its test suite from this checkout, runs all of the suite against that build and says what
+was tested.
+
+The same command runs in every CI job and on a developer's machine: python3 ci/verify.py
+It needs GHC, Cabal, Git and a UTF-8 locale. docs/development.md explains the output.
+
+Nothing here retries, and nothing that is missing counts as passed: a build without its compiler messages, a test
+that is listed and has no result, a result nobody listed, or a program that changed during the tests is a failure.
+"""
+
+import argparse
+import ast
+import collections
+import hashlib
+import json
+import os
+import pathlib
+import platform
+import pty
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import termios
+import time
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+
+# The groups of the suite and the least number of cases in each. Raise a number when cases are added; lowering one
+# means that coverage was given up.
+LEAST_CASES = {"unit": 80, "dashboard decisions": 14, "sandbox": 130, "capture": 16, "terminal": 138}
+
+# What runs a second time, on its own: the cases whose result depends most on who is first.
+AGAIN = [
+    ("terminal", "the executable under test"),
+    ("terminal", "driver"),
+    ("terminal", "fresh key"),
+    ("terminal", "h5-type-ahead"),
+    ("terminal", "run", "RepoConductor is killed while a hook holds a commit with untracked files"),
+    ("terminal", "run", "Ctrl-C while a hook holds a commit with untracked files"),
+    ("terminal", "publication transport",
+     "Ctrl-C during an incomplete add feed leaves the prefix staged and stops publication"),
+    ("capture",),
+]
+
+# How long the processes that a run of the suite leaves may take to end by themselves, in seconds.
+PATIENCE = 180
+
+# The compiler messages that are known, for each of the two components: the uses of head and tail in splitOn. They are
+# expected, so that a build whose messages were lost cannot look clean. Remove them here when the code is changed.
+KNOWN_WARNINGS = collections.Counter({
+    (component, "app/Taggy.hs", "GHC-63394", name, "splitOn"): 1
+    for component in ("executable 'repoconductor'", "test suite 'suite'") for name in ("head", "tail")})
+
+OPTIONS_SHOWN = ["--path", "--no-recurse", "--jobs", "--no-startup-refresh", "--debug", "--version", "--help"]
+TOOLS = ["cat", "chmod", "dd", "dirname", "head", "ln", "mkdir", "mv", "printf", "rm", "sh", "sleep", "stty", "touch", "tr"]
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Judgements about text and bytes
+
+def diagnostics(log):
+    """The messages of the compilers in a build log, each with the component that was being built, and the other lines
+    that call themselves a warning, such as the linker's. A compiler's message names a source file or, in angle
+    brackets, no place."""
+    found, others = [], []
+    component = "no component"
+    lines = log.splitlines()
+    for number, line in enumerate(lines):
+        building = re.match(r"Building (executable '[^']+'|test suite '[^']+'|library.*?) for ", line)
+        if building:
+            component = building[1]
+            continue
+        place = re.match(r"(?P<file>\S[^:]*|<[^>]*>)(?::\d+)*(?::\(\d+,\d+\)-\(\d+,\d+\)|-\d+)?: "
+                         r"(?P<kind>warning|error)\b:?(?P<rest>.*)", line)
+        if not place or not re.search(r"\.(hs|hsc|c|h)$|^<", place["file"]):
+            if re.search(r"\bwarning\b", line, re.IGNORECASE):
+                others.append(line)
+            continue
+        block = [line]
+        for following in lines[number + 1:]:
+            if not following.strip() or not following[0].isspace() and not re.match(r"\d* *\|", following):
+                break
+            block.append(following)
+        text = "\n".join(block)
+        code = re.search(r"\[(GHC-\d+)\]", place["rest"])
+        name = re.search(r"In the use of [‘`]([^’']+)[’']", text)
+        source = re.search(r"^ *\d+ \| (\S+)", text, re.MULTILINE)
+        found.append({"component": component, "file": place["file"], "code": code[1] if code else "no code",
+                      "about": name[1] if name else "", "within": source[1] if source else "", "text": text})
+    return found, others
+
+
+def judge_diagnostics(found):
+    seen = collections.Counter((d["component"], d["file"], d["code"], d["about"], d["within"]) for d in found)
+    problems = [f"new compiler message ({count}x): {' '.join(filter(None, key))}"
+                for key, count in sorted((seen - KNOWN_WARNINGS).items())]
+    problems += [f"known compiler message is missing: {' '.join(key)}. Either the code was changed and the message "
+                 "is to be removed from KNOWN_WARNINGS, or the build did not show its messages"
+                 for key in sorted(KNOWN_WARNINGS - seen)]
+    return problems
+
+
+def group_of(name):
+    return next((group for group in LEAST_CASES if name.startswith(f"repoconductor.{group}.")), "unknown group")
+
+
+def judge_inventory(names):
+    counts = collections.Counter(map(group_of, names))
+    problems = [f"only {counts[group]} of at least {least} cases in the group {group!r}"
+                for group, least in LEAST_CASES.items() if counts[group] < least]
+    problems += [f"listed {count} times: {name!r}" for name, count in collections.Counter(names).items() if count > 1]
+    problems += [f"in no known group: {name!r}" for name in names if group_of(name) == "unknown group"]
+    return problems
+
+
+def results(output):
+    """The outcome of each case in the report of the suite, in order, as (full name, outcome), and the last line's
+    (passed, failed, total). Below a result, deeper lines are its message and say nothing about other cases."""
+    outcomes, path, total, message = [], [], None, None
+    for line in output.splitlines():
+        depth = (len(line) - len(line.lstrip(" "))) // 2
+        if not line.strip() or message is not None and depth > message:
+            continue
+        message = None
+        end = re.fullmatch(r"All (\d+) tests passed \([\d.]+s\)", line)
+        failed = re.fullmatch(r"(\d+) out of (\d+) tests failed \([\d.]+s\)", line)
+        if end or failed:
+            total = (int(end[1]), 0, int(end[1])) if end else (int(failed[2]) - int(failed[1]), int(failed[1]), int(failed[2]))
+            continue
+        case = re.fullmatch(r" *(.*): +([A-Z]+)(?: \([\d.]+s\))?", line)
+        if case:
+            outcomes.append((".".join(path[:depth] + [case[1]]), case[2]))
+            message = depth
+        else:
+            path[depth:] = [line.strip(" ")]
+    return outcomes, total
+
+
+def judge_results(expected, status, output):
+    """Everything that keeps a run from being a complete success of exactly the expected cases."""
+    outcomes, total = results(output)
+    names = [name for name, _ in outcomes]
+    ended = "did not end in time" if status is None else f"ended with status {status}"
+    problems = [] if status == 0 else [f"the suite {ended}"]
+    problems += [f"{outcome}: {name!r}" for name, outcome in outcomes if outcome != "OK"]
+    missing = list((collections.Counter(expected) - collections.Counter(names)).elements())
+    problems += [f"no result: {name!r}" for name in missing[:20]]
+    if len(missing) > 20:
+        problems.append(f"no result: {len(missing) - 20} more")
+    problems += [f"a result that was not expected: {name!r}" for name in (collections.Counter(names) - collections.Counter(expected))]
+    passed = sum(outcome == "OK" for _, outcome in outcomes)
+    if not expected:
+        problems.append("no case was expected")
+    if total != (len(expected), 0, len(expected)) and status == 0:
+        problems.append(f"the suite's own total does not say that {len(expected)} passed: {total}")
+    return {"expected": len(expected), "passed": passed, "failed": len(outcomes) - passed, "without result": len(missing),
+            "last result": names[-1] if names else None}, problems
+
+
+def chosen(names):
+    """The cases that run again, by their names, and the parts of the choice that name no case."""
+    cases, empty = [], []
+    for part in AGAIN:
+        full = ".".join(("repoconductor",) + part)
+        matching = [name for name in names if name == full or name.startswith(full + ".")]
+        cases += matching
+        if not matching:
+            empty.append(f"nothing to run again under {full!r}")
+    return [name for name in names if name in set(cases)], empty
+
+
+def pattern():
+    """The same choice in the language of the suite's own option."""
+    def quoted(text):
+        return '"' + text.replace("\\", "\\\\").replace('"', '\\"') + '"'
+    return " || ".join("(" + " && ".join(f"${field} == {quoted(text)}" for field, text in enumerate(part, 2)) + ")"
+                       for part in AGAIN)
+
+
+def binary_target(head):
+    """The system and processor a program file is for."""
+    if head[:4] == b"\x7fELF" and head[4:6] == b"\x02\x01":
+        return "linux-" + {62: "x86_64", 183: "aarch64"}.get(int.from_bytes(head[18:20], "little"), "unknown")
+    if head[:4] == b"\xcf\xfa\xed\xfe":
+        return "darwin-" + {0x01000007: "x86_64", 0x0100000C: "aarch64"}.get(int.from_bytes(head[4:8], "little"), "unknown")
+    return "unknown"
+
+
+def compiler_target(triple):
+    """The same for a compiler's target, such as aarch64-apple-darwin."""
+    processor, _, rest = triple.partition("-")
+    return ("darwin-" if "darwin" in rest else "linux-" if "linux" in rest else "unknown-") + processor
+
+
+def digests(path):
+    data = path.read_bytes()
+    return {"sha256": hashlib.sha256(data).hexdigest(), "size": len(data),
+            "git blob": hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest(), "target": binary_target(data[:20])}
+
+
+def judge_identity(output, program, blob, version):
+    """The suite's own statement about the program its terminal cases drive."""
+    lines = [line.strip() for line in output.splitlines()]
+    wanted = [str(program), f"{version}, content {blob}"]
+    if any(lines[i:i + 2] == wanted for i in range(len(lines))):
+        return []
+    return [f"the suite does not say that it drove {program} with content {blob}"]
+
+
+def printable(text):
+    """Text for a log: what could act on a terminal is spelled out."""
+    return "".join(c if c.isprintable() else f"\\x{ord(c):02x}" for c in text)
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Processes
+
+class Unusable(Exception):
+    """The verification cannot go on."""
+
+
+def working_below(place):
+    """The processes of this user that are listed with a working directory inside the given one, removed or not."""
+    prefix = str(place) + "/"
+    found = set()
+    if sys.platform == "linux":
+        for entry in pathlib.Path("/proc").iterdir():
+            if entry.name.isdigit():
+                try:
+                    if (os.readlink(entry / "cwd") + "/").startswith(prefix):
+                        found.add(int(entry.name))
+                except OSError:
+                    pass  # it has ended, or it is another user's
+    else:
+        listing = subprocess.run(["/usr/sbin/lsof", "-a", "-d", "cwd", "-u", str(os.getuid()), "-Fpn"],
+                                 stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=60)
+        pid = None
+        for line in listing.stdout.decode(errors="replace").splitlines():
+            if line[:1] == "p":
+                pid = int(line[1:])
+            elif line[:1] == "n" and (line[1:] + "/").startswith(prefix):
+                found.add(pid)
+    return found
+
+
+def still_seen(place):
+    """The processes that are seen to work inside a directory of ours. This is for looking only. Such a number is not
+    our child's and can be anybody's a moment later, so nothing is ever signalled by it. A process that went to work
+    elsewhere is not seen. Every look has to show a child of our own that is known to be there."""
+    known = subprocess.Popen(["sleep", "60"], cwd=place, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                             stderr=subprocess.DEVNULL)
+    try:
+        seen = working_below(place)
+    finally:
+        known.kill()
+        known.wait()
+    if known.pid not in seen:
+        raise Unusable("cannot tell whether processes are left: the list does not show one that is there")
+    return seen - {known.pid, os.getpid()}
+
+
+def settle(place, patience):
+    """Waits for the processes inside a directory to end by themselves, and returns those that are still seen. Every
+    fixture of the suite ends by its own limit, within about a minute and a half; a program on a terminal ends when the
+    suite's side of the terminal is gone. So this needs no signal."""
+    until = time.monotonic() + patience
+    while True:
+        seen = still_seen(place)
+        if not seen or time.monotonic() > until:
+            return seen
+        time.sleep(0.5)
+
+
+def run(command, log, limit, cwd, env, messages=None):
+    """Runs a command in a session of its own and returns its exit status, or None if it had to be ended. Its output
+    goes to the file log and its messages to a file of their own, or in their order between the output."""
+    with open(log, "wb") as out, open(messages or os.devnull, "wb") as err:
+        child = subprocess.Popen([str(part) for part in command], cwd=cwd, env=env, stdin=subprocess.DEVNULL,
+                                 stdout=out, stderr=err if messages else subprocess.STDOUT, start_new_session=True)
+        try:
+            return child.wait(limit)
+        except subprocess.TimeoutExpired:
+            return None
+        finally:
+            # As long as the child has not been waited for, its number is its own, and so is that of the group it leads.
+            if child.returncode is None:
+                os.killpg(child.pid, signal.SIGKILL)
+                child.wait()
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# The steps
+
+class Verification:
+    def __init__(self, options):
+        self.options = options
+        git = shutil.which("git")
+        if not git:
+            raise Unusable("there is no git on PATH")
+        self.git = pathlib.Path(git).resolve()
+        self.place = pathlib.Path(tempfile.mkdtemp(prefix="rc-verify-")).resolve()
+        for name in ("home", "tmp", "bin", "logs", "work"):
+            (self.place / name).mkdir()
+        self.logs = self.place / "logs"
+        self.record = {"outcome": "not finished", "problems": []}
+        self.problems = self.record["problems"]
+        self.unsettled = False
+        self.locale = "en_US.UTF-8" if sys.platform == "darwin" else "C.UTF-8"
+        (self.place / "bin" / "git").symlink_to(self.git)
+        # Nothing of the caller's environment reaches the suite, its programs or the program under test.
+        home = self.place / "home"
+        self.clean = {
+            "HOME": str(home), "TMPDIR": str(self.place / "tmp"), "TERM": "dumb", "LC_ALL": self.locale,
+            "XDG_CONFIG_HOME": str(home / ".config"), "XDG_CACHE_HOME": str(home / ".cache"),
+            "XDG_DATA_HOME": str(home / ".local/share"), "XDG_STATE_HOME": str(home / ".local/state"),
+            "PATH": f"{self.place / 'bin'}:/usr/bin:/bin:/usr/sbin:/sbin",
+            "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_ALLOW_PROTOCOL": "file",
+            "GIT_TERMINAL_PROMPT": "0"}
+        # The build needs the caller's compiler and package store, but nothing that would change what is built.
+        unwanted = re.compile(r"GHCRTS|GHC_ENVIRONMENT|GHC_PACKAGE_PATH|CABAL_BUILDDIR|TASTY_.*|REPOCONDUCTOR_.*|GIT_.*"
+                              r"|LC_.*|LANGUAGE|.*(TOKEN|SECRET|PASSWORD|CREDENTIAL).*")
+        self.building = {name: value for name, value in os.environ.items() if not unwanted.fullmatch(name)}
+        self.building.update(LC_ALL=self.locale, TERM="dumb")
+
+    def ask(self, *command, env=None, cwd=None, status=0):
+        """The output of a short command, which has to end as expected."""
+        answer = subprocess.run([str(part) for part in command], cwd=cwd or self.place / "work", env=env or self.clean,
+                                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=120)
+        out, err = answer.stdout.decode(errors="replace"), answer.stderr.decode(errors="replace")
+        if answer.returncode != status:
+            raise Unusable(f"{' '.join(map(str, command))} ended with status {answer.returncode}: {(out + err)[-2000:]}")
+        return out.strip()
+
+    def show(self, title, text, limit=400000):
+        """Text of a log, with a mark before each line, so that none of it is taken for a command to the CI runner."""
+        print(f"::group::{title}" if os.environ.get("GITHUB_ACTIONS") else f"--- {title}")
+        if len(text) > limit:
+            text = text[:limit // 2] + f"\n[{len(text) - limit} characters left out]\n" + text[-limit // 2:]
+        for line in text.splitlines():
+            print("|", printable(line))
+        print("::endgroup::" if os.environ.get("GITHUB_ACTIONS") else "---", flush=True)
+
+    def read(self, name):
+        return (self.logs / name).read_bytes().decode(errors="replace")
+
+    def source(self):
+        """Which revision this is. A CI job names the one it was started for."""
+        def git(*arguments):
+            return self.ask("git", "--no-optional-locks", "-c", "core.fsmonitor=false", "-C", ROOT, *arguments)
+        commit = git("rev-parse", "--verify", "HEAD^{commit}")
+        source = {"commit": commit, "clean": not git("status", "--porcelain", "--untracked-files=all", "--ignored")}
+        expected = self.options.commit
+        if expected:
+            if commit != expected or not source["clean"]:
+                raise Unusable(f"the checkout is not a clean {expected}: {source}")
+            source.update(event=os.environ.get("GITHUB_EVENT_NAME"), ref=os.environ.get("GITHUB_REF"))
+        if self.options.pull_request_head:
+            # What is tested for a pull request is the merge that GitHub made of its head and its base.
+            parents = re.findall(r"^parent ([0-9a-f]+)$", git("cat-file", "commit", "HEAD"), re.MULTILINE)
+            source.update({"pull request head": self.options.pull_request_head, "merge of": parents})
+            if self.options.pull_request_head not in parents:
+                raise Unusable(f"the tested commit is no merge of the pull request's head: {source}")
+        return source
+
+    def surroundings(self):
+        """The machine and the tools. Everything that is missing is reported together."""
+        system = {"platform": f"{platform.system().lower()}-{ {'arm64': 'aarch64'}.get(platform.machine(), platform.machine()) }",
+                  "kernel": f"{platform.system()} {platform.release()}", "python": platform.python_version(),
+                  "git": f"{self.ask('git', '--version')} at {self.git}", "locale": self.locale}
+        for name in ("ImageOS", "ImageVersion", "RUNNER_OS", "RUNNER_ARCH"):
+            if name in os.environ:
+                system[name] = os.environ[name]
+        if sys.platform == "darwin":
+            system["macOS"] = platform.mac_ver()[0]
+        self.record["machine"] = system
+        missing = []
+        if self.options.platform and system["platform"] != self.options.platform:
+            missing.append(f"this is {system['platform']} and not {self.options.platform}")
+        if sys.platform == "darwin" and subprocess.run(["/usr/sbin/sysctl", "-n", "sysctl.proc_translated"], capture_output=True).stdout.strip() == b"1":
+            missing.append("this process is translated and not native")
+        # The suite reads its own names in one locale and starts the program in another.
+        for name in sorted({self.locale, "en_US.UTF-8"}):
+            charmap = subprocess.run(["locale", "charmap"], env={**self.clean, "LC_ALL": name}, capture_output=True)
+            if charmap.stdout.strip() != b"UTF-8" or charmap.stderr:
+                missing.append(f"the locale {name}")
+        missing += [f"the command {tool}" for tool in TOOLS if not shutil.which(tool, path=self.clean["PATH"])]
+        try:
+            for end in pty.openpty():
+                termios.tcgetattr(end)
+                os.close(end)
+        except (OSError, termios.error) as problem:
+            missing.append(f"pseudo-terminals ({problem})")
+        # Some cases need a repository with reftable references, cloned and converted.
+        try:
+            for command in (["init", "-q", "--template=", "one"],
+                            ["clone", "-q", "--template=", "--ref-format=reftable", "one", "two"],
+                            ["-C", "one", "refs", "migrate", "--ref-format=reftable"]):
+                self.ask("git", *command)
+        except Unusable as problem:
+            missing.append(f"Git with reftable references ({problem})")
+        if missing:
+            raise Unusable("missing here: " + "; ".join(missing))
+
+    def cabal(self, *arguments, builddir):
+        return ["cabal", *arguments, f"--builddir={self.place / builddir}", "--enable-tests", *self.options.cabal_option,
+                "exe:repoconductor", "test:suite"]
+
+    def step(self, title, command, log, limit, messages=None, cwd=None, env=None):
+        """Runs a long command with its time limit and reports how long it took."""
+        print(f"{title} (at most {limit // 60} minutes) ...", flush=True)
+        start = time.monotonic()
+        status = run(command, self.logs / log, limit, cwd or self.place / "work", env or self.clean,
+                     messages and self.logs / messages)
+        ended = "did not end in time and was ended" if status is None else f"ended with status {status}"
+        print(f"  {ended} after {time.monotonic() - start:.0f} s", flush=True)
+        return status
+
+    def build(self):
+        # The packages from elsewhere first and in another directory. After that nothing is fetched any more, and all
+        # messages in the log of the build are about this project.
+        for title, log, limit, command in (
+                ("Fetching and building the dependencies", "dependencies", self.options.dependencies_limit,
+                 self.cabal("build", "--only-dependencies", "-j2", builddir="dependencies")),
+                ("Building the program and its suite", "build", self.options.build_limit,
+                 self.cabal("build", "--offline", "-j1", builddir="build"))):
+            # GHC writes its messages between the lines that say which component is being built.
+            status = self.step(title, command, log, limit, cwd=ROOT, env=self.building)
+            text = self.read(log)
+            self.show(f"{title}: log", text)
+            if status != 0:
+                raise Unusable(f"{log}: cabal {'did not end in time' if status is None else f'ended with status {status}'}")
+        found, others = diagnostics(text)
+        self.problems += judge_diagnostics(found)
+        self.record["compiler messages"] = {"in the project": len(found), "known": sum(KNOWN_WARNINGS.values()),
+                                            "from other tools, not judged": others}
+        plan = json.loads((self.place / "build/cache/plan.json").read_text())
+        packages = [unit for unit in plan["install-plan"] if unit["pkg-name"] != "repoconductor"]
+        unsigned = [unit["pkg-name"] for unit in packages if unit.get("pkg-src", {}).get("type") == "repo-tar"
+                    and unit["pkg-src"]["repo"]["type"] != "secure-repo"]
+        if unsigned:
+            self.problems.append(f"packages from a source without signatures: {unsigned}")
+        compiler = next((option[len(prefix):] for option in self.options.cabal_option for prefix in ("--with-compiler=",)
+                         if option.startswith(prefix)), "ghc")
+        # A Haskell list of pairs of strings, which reads the same in Python.
+        information = dict(ast.literal_eval(self.ask(compiler, "--info", env=self.building)))
+        tools = {"ghc": self.ask(compiler, "--numeric-version", env=self.building), "target": information["Target platform"],
+                 "cabal": plan["cabal-version"],
+                 "packages": {unit["pkg-name"]: unit["pkg-version"] for unit in sorted(packages, key=lambda unit: unit["pkg-name"])}}
+        self.record["toolchain"] = tools
+        for name in ("ghc", "cabal"):
+            expected = getattr(self.options, name)
+            if expected and tools[name] != expected:
+                raise Unusable(f"{name} is {tools[name]} and not {expected}")
+        if plan["compiler-id"] != f"ghc-{tools['ghc']}":
+            raise Unusable(f"the build used {plan['compiler-id']} and not ghc-{tools['ghc']}")
+        paths = []
+        for target in ("exe:repoconductor", "test:suite"):
+            command = [part for part in self.cabal("list-bin", "--offline", builddir="build")
+                       if part not in ("exe:repoconductor", "test:suite")] + [target]
+            path = pathlib.Path(self.ask(*command, env=self.building, cwd=ROOT))
+            if not path.is_file() or not os.access(path, os.X_OK) or self.place / "build" not in path.resolve().parents:
+                raise Unusable(f"{target} is no program of this build: {path}")
+            paths.append(path)
+        targets = {self.record["machine"]["platform"], compiler_target(tools["target"]), *(digests(path)["target"] for path in paths)}
+        if len(targets) != 1:
+            raise Unusable(f"machine, compiler and programs are not for the same platform: {sorted(targets)}")
+        return paths
+
+    def program_itself(self, program):
+        """The build record of the program and its answers on the command line."""
+        declared = re.search(r"^version: *(\S+)", (ROOT / "repoconductor.cabal").read_text(), re.MULTILINE)[1]
+        version = f"repoconductor {declared}"
+        self.record["program"] = {"version": version, "path": str(program), **digests(program)}
+        if self.ask(program, "--version") != version:
+            self.problems.append(f"--version is not {version!r}")
+        shown = self.ask(program, "--help")
+        self.problems += [f"--help does not show {option}" for option in OPTIONS_SHOWN if option not in shown]
+        refused = subprocess.run([program, "--no-such-option"], cwd=self.place / "work", env=self.clean,
+                                 stdin=subprocess.DEVNULL, capture_output=True, timeout=60)
+        if refused.returncode != 1 or b"Invalid option `--no-such-option'" not in refused.stderr or refused.stdout:
+            self.problems.append(f"an unknown option is not refused: {refused}")
+        return version
+
+    def suite(self, title, log, suite, program, version, selection, expected, limit):
+        """One run of the suite against the program, compared with the cases that were expected."""
+        environment = {**self.clean, "REPOCONDUCTOR_EXE": str(program)}
+        status = self.step(title, [suite, "--num-threads", self.options.threads, "--timeout", "240s", *selection],
+                           log, limit, messages=log + ".err", env=environment)
+        output = self.read(log)
+        self.show(f"{title}: report", output)
+        if self.read(log + ".err"):
+            self.show(f"{title}: messages", self.read(log + ".err"))
+        settled = self.settled(PATIENCE)
+        counts, problems = judge_results(expected, status, output)
+        problems += judge_identity(output, program, self.record["program"]["git blob"], version)
+        self.record[log] = counts
+        self.problems += [f"{log}: {problem}" for problem in problems]
+        return status is not None and settled
+
+    def settled(self, patience):
+        """Whether no process is seen any more in the private directory. If one is, the directory stays."""
+        try:
+            seen = settle(self.place, patience)
+            problem = f"{len(seen)} processes are still seen in {self.place} and were not signalled: {sorted(seen)}" if seen else None
+        except (Unusable, OSError, subprocess.SubprocessError) as unknown:
+            problem = str(unknown)
+        self.unsettled = problem is not None
+        if problem and problem not in self.problems:
+            self.problems.append(problem)
+        return not self.unsettled
+
+    def verify(self):
+        self.record["source"] = self.source()
+        self.surroundings()
+        program, suite = self.build()
+        version = self.program_itself(program)
+        names = self.ask(suite, "--list-tests").splitlines()
+        self.show("The cases of the suite", "\n".join(names))
+        self.record["cases"] = dict(collections.Counter(map(group_of, names)))
+        self.problems += judge_inventory(names)
+        safe = self.suite("Running the whole suite", "whole suite", suite, program, version, [], names, self.options.suite_limit)
+        again, empty = chosen(names)
+        self.problems += empty
+        selection = ["--pattern", pattern()]
+        listed = self.ask(suite, "--list-tests", *selection).splitlines()
+        if listed != again:
+            self.problems.append(f"the suite would run other cases again than those chosen: {sorted(set(listed) ^ set(again))}")
+        if safe:
+            # Also after an ordinary failure: both results are wanted, and neither makes up for the other.
+            self.suite("Running the timing-sensitive cases again", "second run", suite, program, version, selection, again,
+                       self.options.again_limit)
+        else:
+            self.problems.append("second run: not started, because the first one was ended or left processes")
+        built = self.record["program"]
+        if digests(program) != {key: built[key] for key in ("sha256", "size", "git blob", "target")}:
+            self.problems.append("the program changed during the tests")
+        if self.options.commit and self.source() != self.record["source"]:
+            self.problems.append("the checkout changed during the verification")
+
+    def close(self):
+        """Takes a last look, prints the record and says whether everything was verified."""
+        self.settled(0 if self.unsettled else 5)
+        self.record["outcome"] = "failed" if self.problems else "verified"
+        text = json.dumps(self.record, indent=2, ensure_ascii=True)
+        print(f"Verification record\n{text}")
+        for problem in self.problems:
+            print(f"FAILED: {printable(problem)[:2000]}")
+        print("Outcome:", self.record["outcome"], flush=True)
+        if self.options.keep or self.unsettled:
+            print("Kept:", self.place)
+        else:
+            # A test that was ended can leave a directory that nobody may enter.
+            subprocess.run(["chmod", "-R", "u+rwx", str(self.place)], check=False)
+            shutil.rmtree(self.place)
+        return not self.problems
+
+
+def arguments(given=None):
+    parser = argparse.ArgumentParser(description="Builds RepoConductor and runs all of its tests against that build.")
+    parser.add_argument("--cabal-option", action="append", default=[], metavar="OPTION",
+                        help="passed to every call of cabal, as --cabal-option=--index-state=...")
+    parser.add_argument("--threads", type=int, default=2, help="tests that run at the same time (default: 2)")
+    parser.add_argument("--keep", action="store_true", help="keep the build and the logs, and print where they are")
+    expected = parser.add_argument_group("what a CI job expects; anything else is a failure")
+    expected.add_argument("--commit", metavar="SHA", help="the checked-out commit, without any change")
+    expected.add_argument("--pull-request-head", metavar="SHA", help="a parent of the checked-out merge")
+    expected.add_argument("--platform", help="for example linux-x86_64 or darwin-aarch64")
+    expected.add_argument("--ghc", metavar="VERSION")
+    expected.add_argument("--cabal", metavar="VERSION")
+    limits = parser.add_argument_group("time limits in seconds")
+    limits.add_argument("--dependencies-limit", type=int, default=540)
+    limits.add_argument("--build-limit", type=int, default=420)
+    limits.add_argument("--suite-limit", type=int, default=1080)
+    limits.add_argument("--again-limit", type=int, default=360)
+    return parser.parse_args(given)
+
+
+def main():
+    # A caught signal is back at its default in the programs that are started, also where this one was started with
+    # interrupts ignored; the suite tests interrupts. Being told to stop goes through the same cleanup.
+    signal.signal(signal.SIGINT, signal.default_int_handler)
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit("told to stop"))
+    if sys.stdout is None:  # where Python may not look at its output, print does nothing and says nothing
+        sys.exit("FAILED: there is nowhere to write the report")
+    try:
+        verification = Verification(arguments())
+    except Unusable as problem:
+        sys.exit(f"FAILED: {problem}")
+    try:
+        verification.verify()
+    except Unusable as problem:
+        verification.problems.append(str(problem))
+    except BaseException as problem:
+        verification.problems.append(f"stopped by {type(problem).__name__}: {problem}")
+        raise
+    finally:
+        verified = verification.close()
+    sys.exit(0 if verified else 1)
+
+
+if __name__ == "__main__":
+    main()
