@@ -1,0 +1,101 @@
+# Verifying a change
+
+This page covers the complete check, the CI jobs that run it, and how to read their output. The everyday commands such as `cabal build` and `cabal test` are in the [README](../README.md#development).
+
+## The complete check
+
+From the root of a checkout:
+
+```bash
+python3 ci/verify.py
+```
+
+It takes a few minutes and goes through these steps:
+
+1. Build the program and the test suite from scratch in a temporary directory. A compiler message that is not on the list of known ones is a failure.
+2. Check `--version`, `--help` and the refusal of an unknown option.
+3. Run the whole suite against the program it has just built, then run the timing-sensitive tests a second time.
+4. Compare the results with the list of tests. A test without a result, a skipped test or a result that is not on the list is a failure.
+5. Print a record of what was tested and remove the temporary directory.
+
+A test that fails in either run fails the check, even if it passes in the other. Exit status 0 means that everything passed.
+
+With `--threads 4` four tests run at a time instead of two. `--keep` keeps the build and the logs and prints where they are.
+
+A CI job runs the same script with stricter input. It insists on a clean checkout of one commit and on a platform, a compiler version and a Cabal version, and it fixes the package index and the direct dependencies. Without those options the script only records what it found, so a local run can use other package versions than CI.
+
+You need:
+
+- GHC and Cabal on your `PATH`. CI uses GHC 9.10.3 and Cabal 3.18.1.0. With another GHC the known compiler messages can differ, and the check then fails.
+- A Git that knows the reftable format and `git refs migrate`. The script tries both before it builds anything.
+- Python 3.9 or later. It is not part of `nix develop`.
+- The locale `en_US.UTF-8`, on Linux also `C.UTF-8`.
+- The usual command-line tools in `/bin` and `/usr/bin`. The tests look nowhere else.
+
+At the start of any run Cabal may contact its package servers to get Haskell packages. The build and the tests after that need no network.
+
+`ci/verify.py` has tests of its own, which show what it refuses. They need no compiler:
+
+```bash
+python3 ci/test_verify.py
+```
+
+One of them applies to macOS only and is skipped on Linux.
+
+### What the tests can touch
+
+The suite and the program under test get an environment made from nothing: a temporary home, their own Git configuration, and remotes that are local directories. Git may use the file protocol only. A test fails before it starts the program if it cannot establish that every repository and remote lies inside the temporary directory.
+
+### Open files and leftover processes
+
+The suite runs with at most 1024 open files. The build and your shell keep their own limit. Many tests start a program that must not inherit any open file, and for that every possible file number is closed first. On a Mac with a limit of about a million, this held up the suite for a tenth of a second each time.
+
+After each run of the suite the check waits up to three minutes for processes that still work in the temporary directory. If it still finds one, the run fails, and the message names the directory and the process numbers. It does not kill them, because a number can belong to another program by then. A process that has moved to another directory is not found.
+
+## CI
+
+The [Verify workflow](../.github/workflows/verify.yml) runs for every pushed branch and every pull request, not for tags. It has one job for each platform, each on a machine of that kind and without emulation:
+
+| Job | Runner |
+|---|---|
+| `darwin-aarch64` | `macos-15` |
+| `linux-x86_64` | `ubuntu-24.04` |
+| `linux-aarch64` | `ubuntu-24.04-arm` |
+
+A job first runs the script's own tests. Then it installs GHC, Cabal and, on Linux, a library or locale that the machine lacks, and runs the complete check. It fails if its machine, compiler or program is for another platform. Its GitHub token can only read the repository's contents. The jobs download the compiler, Cabal and packages, use no secrets, keep no cache and upload nothing.
+
+The versions of GHC, Cabal, the package index and the four direct dependencies outside GHC are set in the workflow file.
+
+### Reading a failure
+
+Open the run under **Actions**, then the job of the platform, then the step that failed. If that is **Build and test**, its last lines name what went wrong:
+
+- `FAILED: whole suite: FAIL: '…'` names a test. Search the step's log for that name to find the test's message.
+- `FAILED: whole suite: no result: '…'` means that the suite ended before that test. The record shows the last test with a result.
+- `FAILED: new compiler message …` names the component, file and message code.
+- `FAILED: missing here: …` lists what the machine lacks.
+
+The same problems appear as `PROBLEM:` where they were found. After a failure in an earlier step, such as the installation of GHC, the suite has not run and there is no record. A job that was cancelled can also end without one.
+
+The tests under `fresh key` / `in recorded order` print the order in which the prompt, the keys and changes of the terminal's echo followed each other, even when they pass.
+
+### The verification record
+
+Near the end of the step **Build and test** there is a JSON block, `Verification record`. After a complete check it holds the commit, the platform and image, the versions of the compiler and all packages, the number of tests in each group, the results of both runs, and the size and SHA-256 checksum of the tested program. If the check stopped early, it holds what was known by then.
+
+- For a pull request, the tested commit is the merge that GitHub makes of the base and the pull request. The record names it as `commit` and the pull request's own commit as `pull request head`.
+- The checksum identifies the program that these tests ran against. The job discards that program, and a later build of the same commit can have another checksum. It does not identify a release.
+
+## What this does not cover
+
+- The flake supports `x86_64-darwin`, but no CI job tests it.
+- CI builds with Cabal. The Nix package is a separate build that skips the tests on purpose, and CI does not build it. After a change to `flake.nix` or `completions/`, build the package yourself and check that the installed program starts and that the completion files for bash, zsh and fish are in place.
+- Nothing checks that the completion files still match the program's options, or how completion behaves in a shell.
+- No test uses a real remote, a password prompt or the real `lazygit`.
+
+## When you change something
+
+- **A test is added:** raise the number of its group in `LEAST_CASES` in `ci/verify.py`. The check fails when a group has fewer tests than that, so a lost test is noticed.
+- **A test depends on timing:** add it to `AGAIN` in the same file, so that it runs twice.
+- **A known compiler message is fixed:** remove it from `KNOWN_WARNINGS`. The check expects the known messages, because a build that shows none of them may have lost its output.
+- **GHC, Cabal or a dependency is updated:** change the versions in the workflow file together with the flake, so that both keep using the same ones.

@@ -400,6 +400,8 @@ The tests need Git and a pseudo-terminal. They work in a temporary directory wit
 REPOCONDUCTOR_EXE=/path/to/repoconductor cabal test --test-options='-p terminal'
 ```
 
+`python3 ci/verify.py` runs the complete check that CI runs on macOS and Linux. [Verifying a change](docs/development.md) explains what it needs, what CI covers and how to read a failure.
+
 Clean build output:
 
 ```bash
