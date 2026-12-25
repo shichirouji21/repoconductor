@@ -2,7 +2,7 @@
 
 -- | The Git calls of Commit & Push.
 module Publish.Git
-  ( Git, openGit, openGitIn, forPlan, forObservation, gitCommand
+  ( Git, openGit, openGitIn, forPlan, forObservation, inByteLocale, gitCommand
   , succeeded, complaint, readbackComplaint, git, gitAction, machineResponse, silentReply
   , asking, askingAs, askingValidatedAs, askingIfAnyAs, askingConfig, askingConfigValidated, validationContext, line, asBytes
   , observe, readAddresses
@@ -52,6 +52,14 @@ forObservation (Git program variables addresses) = do
   return $! Git program settled addresses
   where
     restrictions = [("GIT_OPTIONAL_LOCKS", "0"), ("GIT_ALLOW_PROTOCOL", ""), ("GIT_NO_LAZY_FETCH", "1"), ("GIT_TERMINAL_PROMPT", "0")]
+
+-- | The same Git in a locale in which every byte is a character. Git matches patterns by the characters of the locale, so
+-- in UTF-8 no pattern matches a name with a byte that is none. For questions with a pattern only: in another locale the
+-- programs that Git starts could answer differently. An action for the same reason as 'forObservation'.
+inByteLocale :: Git -> IO Git
+inByteLocale (Git program variables addresses) = do
+  settled <- materialized (("LC_ALL", "C") : filter ((/= "LC_ALL") . fst) variables)
+  return $! Git program settled addresses
 
 -- | The variables with every character of them computed.
 materialized :: [(String, String)] -> IO [(String, String)]

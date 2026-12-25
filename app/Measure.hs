@@ -5,7 +5,7 @@
 -- A look runs two Git commands. Where they leave something open there are more: one asks whether a branch without an
 -- upstream in the status has one configured, and up to three what a HEAD in parentheses is, whether it has an exact tag
 -- and which. With references outside of files there are two more for the operations.
-module Measure (measure, Scope(..), ownRepository, troubleReport) where
+module Measure (Looking, lookingWith, measure, Scope(..), ownRepository, troubleReport) where
 
 import Control.Exception (IOException, try)
 import Control.Monad.Except (ExceptT(..), runExceptT)
@@ -27,6 +27,14 @@ import Publish.Parse
 import Publish.Text (Charset, showText)
 import Reading
 
+-- | Git for looking, and the same for the one question with a pattern. Made once, before the work is spread.
+data Looking = Looking Git Git
+
+lookingWith :: Git -> IO Looking
+lookingWith acquired = do
+  how <- forObservation acquired
+  Looking how <$> inByteLocale how
+
 -- | What a command needs to be the selected directory's own: its repository, or its working tree as well.
 data Scope = OwnRepository | OwnWorktree
   deriving (Eq, Show)
@@ -40,9 +48,9 @@ troubleReport charset label trouble = Report label Failed text [] (map operation
 
 -- | Lets Git find the repository as it does for any command, its checks of the owner included, and then compares what it
 -- found with the directory. Git goes on to the directories above when a @.git@ directory is no repository, and a
--- setting can name another working tree. The Git is one for observation.
-ownRepository :: Git -> FilePath -> Scope -> IO (Either Trouble Own)
-ownRepository how directory scope = do
+-- setting can name another working tree.
+ownRepository :: Looking -> FilePath -> Scope -> IO (Either Trouble Own)
+ownRepository (Looking how _) directory scope = do
   answer <- askingValidatedAs OpaqueFacts how directory ("rev-parse" : questions) found
   case answer of
     Left trouble -> return (Left trouble)
@@ -89,10 +97,10 @@ beginningOf :: Int -> FilePath -> IO ByteString
 beginningOf size path = either (const "" :: IOException -> ByteString) id <$> try (withBinaryFile path ReadMode (`B.hGet` size))
 
 -- | Everything the dashboard shows about a repository, or the report of what could not be read. Nothing is taken from
--- a look that did not succeed as a whole. The Git is one for observation.
-measure :: Charset -> Git -> FilePath -> IO (Either Report Reading)
-measure charset how directory = runExceptT $ do
-  Own place files <- told "Status location" (ownRepository how directory OwnWorktree)
+-- a look that did not succeed as a whole.
+measure :: Charset -> Looking -> FilePath -> IO (Either Report Reading)
+measure charset looking@(Looking how byBytes) directory = runExceptT $ do
+  Own place files <- told "Status location" (ownRepository looking directory OwnWorktree)
   reply <- ExceptT (query charset how directory SilentStderr PorcelainLines "Status"
     [ "status", "--porcelain=v2", "--branch", "--ahead-behind", "--untracked-files=normal", "--ignore-submodules=none" ]
     (const parseStatusSummary))
@@ -120,7 +128,7 @@ measure charset how directory = runExceptT $ do
           | Just distance <- summaryDistance reply = return (BornBranch branch (Compared distance))
           | Just _ <- summaryUpstream reply = return (BornBranch branch CannotCompare)
           | otherwise = do
-              configured <- told "Status upstream" (upstreamConfigured how directory branch)
+              configured <- told "Status upstream" (upstreamConfigured byBytes directory branch)
               return (BornBranch branch (if configured then CannotCompare else NoUpstreamSet))
 
     exactTag commit = do
@@ -179,6 +187,7 @@ headTarget how directory = do
 
 -- | Whether a branch has a branch to merge from configured. A remote alone is only a preference. An empty value takes
 -- back the ones before it. The name is compared here and not passed on, because not every locale can do that exactly.
+-- The Git is one that matches bytes.
 upstreamConfigured :: Git -> FilePath -> ByteString -> IO (Either Trouble Bool)
 upstreamConfigured how directory branch =
   askingConfigValidated ConfigRecords how directory ["-z", "--get-regexp", "^branch\\..*\\.merge$"] False values

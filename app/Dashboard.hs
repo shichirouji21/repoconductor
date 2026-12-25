@@ -51,8 +51,8 @@ manualChoice command = Run (Manual command)
 startupChoice :: Bool -> Choice
 startupChoice enabled = if enabled then Update else NoWork
 
--- | Update measures everything that the scan found, whatever the filters show: a repository can only appear under Dirty
--- once it was measured. An action is followed by its own selection, frozen before the work. The separate confirmation
+-- | Update measures everything that the scan found, whatever the filters show: a repository that a filter hides can only
+-- appear with a later change once it is measured again. An action is followed by its own selection, frozen before the work. The separate confirmation
 -- result supplies preview candidates only when the publish operation was confirmed.
 refreshTargets :: Choice -> [FilePath] -> [FilePath] -> Maybe [FilePath] -> [FilePath]
 refreshTargets choice scanned selection confirmed = case choice of

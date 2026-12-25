@@ -23,12 +23,12 @@ import System.Process (CreateProcess(..), proc, shell, waitForProcess, withCreat
 import Capture
 import Concurrency (jobLimit, runBounded)
 import Dashboard
-import Measure (Scope(..), measure, ownRepository, troubleReport)
+import Measure (Looking, Scope(..), lookingWith, measure, ownRepository, troubleReport)
 import Taggy (readTags, addTagFiltered, removeTagFiltered, clearTagsFiltered)
 import OS (getFreshKey, getSingleChar, terminalSize, withTerminalModes)
 import Publish.Confirm (Confirmed(..), confirm, terminalCharset)
 import Publish.Decide (usableMessage)
-import Publish.Git (Git, asBytes, forObservation, gitCommand, openGit)
+import Publish.Git (Git, asBytes, gitCommand, openGit)
 import Publish.Model (Decision(..), Outcome(..), Plan, PushFailure(..), Trouble)
 import Publish.Run (publishReporting)
 import Publish.Screen (compactOutcome, identities, outcomeLines, reportLines)
@@ -120,7 +120,7 @@ discoverGitRepos recurse root = makeAbsolute root >>= go
           return (not isLink)
 
 -- | Git for the check before an action, and for the action itself.
-data ActionGit = ActionGit Git Git
+data ActionGit = ActionGit Looking Git
 
 -- | Fetch, Pull and Switch work on the selected directory's own repository or not at all: Git would otherwise go on to
 -- a repository above, or to one that a variable or a setting names. Fetch does not need the working tree. Manual and
@@ -358,7 +358,7 @@ process choice = do
         _ | null targets -> return (Left "no repository is selected")
         Manual _ -> return (Left "not used")
         Lazygit  -> return (Left "not used")
-        _        -> openGit >>= traverse (\acting -> (`ActionGit` acting) <$> forObservation acting)
+        _        -> openGit >>= traverse (\acting -> (`ActionGit` acting) <$> lookingWith acting)
   charset <- liftIO terminalCharset
   confirmed <- case choice of
     NoWork -> return Nothing
@@ -398,7 +398,7 @@ process choice = do
 refresh :: Charset -> [FilePath] -> ConductorStateT ()
 refresh _ [] = return ()
 refresh charset targets = do
-  acquired <- liftIO (openGit >>= traverse forObservation)
+  acquired <- liftIO (openGit >>= traverse lookingWith)
   result <- runWithProgress "Refreshing" targets (either (JobErr . operation) (const JobOk)) $ \path ->
     either (return . Left . troubleReport charset "Status") (\how -> measure charset how path) acquired
   state <- get

@@ -97,6 +97,21 @@ stateTests = testGroup "states"
         filterBy terminal "b" "upstream"
         namesOf terminal >>= (@?= [])
         recordedCalls sandbox >>= (@?= [])
+  , testCase "an upstream that cannot be compared is named in every locale, whatever the bytes of the branch" $
+      forM_ ["C", "en_US.UTF-8"] $ \locale -> withSandbox $ \sandbox -> do
+        repo <- newRepo sandbox "repo"
+        let path = repoPath repo
+            name = "\xc3\xa4\xff"
+        _ <- fixtureGit sandbox path ["refs", "migrate", "--ref-format=reftable"]
+        commit <- fixtureGit sandbox path ["rev-parse", "HEAD"]
+        _ <- fixtureGitInput sandbox path ["update-ref", "--stdin", "-z"]
+          ("update refs/heads/" <> name <> "\0" <> commit <> "\0\0symref-update HEAD\0refs/heads/" <> name <> "\0\0\0")
+        B.appendFile (path </> ".git" </> "config") ("[branch \"" <> name <> "\"]\n\tremote = origin\n\tmerge = refs/heads/main\n")
+        _ <- fixtureGit sandbox path ["config", "--replace-all", "remote.origin.fetch", "+refs/heads/other:refs/remotes/origin/other"]
+        withProductOn sandbox [("LC_ALL", locale)] (scanRoot sandbox) [] $ \terminal -> do
+          menu terminal
+          row <- rowOf terminal "repo"
+          drop 2 row @?= ["upstream", "?", "-", "-"]
   , testCase "changes that settings hide from Git's status are under Dirty, and an error of an action alone is not" $ withSandbox $ \sandbox -> do
       [quiet, whole, outer, _] <- mapM (newRepo sandbox) ["quiet", "whole", "outer", "synced"]
       forM_ [(quiet, "no"), (whole, "all")] $ \(repo, mode) -> do

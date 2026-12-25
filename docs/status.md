@@ -36,13 +36,13 @@ Several can apply at once, as in `merge, unmerged 2, ahead`. When a row has no r
 
 In the number columns a blank means zero, `-` means that there is nothing to compare with, and `?` means that nothing was measured. `M` counts changed, staged, untracked and unmerged entries.
 
-Git leaves no record of some operations, such as a `git merge --squash`. Once their conflicts are resolved they look like ordinary changes.
+Git does not mark every operation as in progress. A `git merge --squash`, for example, shows `unmerged` while it has conflicts, and once they are resolved it looks like ordinary changes.
 
 ## When a status fails
 
 After a failure the row keeps its last branch, numbers and operations and is marked `stale`. The next status that succeeds replaces all of it. The report above the menu gives the reason, even when a filter hides the repository. It is separate from the result of an action: a successful Pull can be followed by a failed status, and a status that succeeds does not clear a failed Pull.
 
-A status also counts as failed when Git succeeds but writes something to stderr. Git does that when it could not read a directory, and then changes can be missing from its answer. Because the wording depends on the language and the Git version, RepoConductor does not try to tell harmless warnings apart. A warning that your configuration causes everywhere therefore makes every row `stale` or `failed` until you fix its cause.
+A status also counts as failed when `git status` succeeds but writes something to stderr. It does that when it could not read a directory, and then changes can be missing from its answer. Because the wording depends on the language and the Git version, RepoConductor does not try to tell harmless warnings apart. A warning that your configuration causes everywhere therefore makes every row `stale` or `failed` until you fix its cause. This rule is only for `git status`. Other Git commands that RepoConductor runs for a row, such as the one that looks for a tag, are judged by exit status and output.
 
 ## What is looked at
 
@@ -51,9 +51,9 @@ A status also counts as failed when Git succeeds but writes something to stderr.
 
 Settings inside a submodule still apply to what it contains. A status is Git's local view, not a check of every file in every nested repository.
 
-A status changes nothing. It takes no optional lock, so it does not rewrite the index. If a tool has touched many files without changing them, Git therefore reads them again on every status, until something else updates the index, such as `git status` in a shell.
+For a status, RepoConductor changes nothing in the repository and tells Git to take no optional lock, so Git does not rewrite the index. If a tool has touched many files without changing them, Git therefore reads them again on every status, until something else updates the index, such as `git status` in a shell.
 
-It does not use the network either. Git is kept from starting a transfer, even in a partial clone that lacks an object. If a status needs such an object, it fails. Content filters, file system monitors and other helpers that your Git configuration names still run.
+It also keeps Git from starting a transfer, even in a partial clone that lacks an object. If a status needs such an object, it fails. These limits are for Git itself. Content filters, file system monitors and other helpers that your Git configuration names still run, and RepoConductor does not control what they do.
 
 This behavior is tested with Git 2.56.1 and with Apple's Git 2.50.1. RepoConductor does not check your Git version.
 
@@ -80,7 +80,7 @@ The branch filter compares with the text in `Branch`: the branch, the tag, or `H
 
 ## Which repository Git works on
 
-Started in a directory whose own `.git` is unusable, Git goes on to the repository above it. A variable such as `GIT_DIR` can also send it elsewhere. A status, Fetch, Pull and Switch therefore first check that Git finds the repository of the selected directory:
+If the `.git` directory of a selected directory is not a repository, Git can go on to one in a directory above. A variable such as `GIT_DIR` can also send it elsewhere. A status, Fetch, Pull and Switch therefore first check that Git finds the repository of the selected directory:
 
 - Variables that select a repository are not passed on. Variables that carry configuration are.
 - Git's own checks apply first, including `safe.directory`. If Git refuses a repository, so does RepoConductor.

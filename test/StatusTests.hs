@@ -163,7 +163,7 @@ measured sandbox = measuredWith sandbox []
 measuredWith :: Sandbox -> [(String, String)] -> FilePath -> IO (Either Report Reading)
 measuredWith sandbox more path = do
   how <- openGitIn (sandboxRoot sandbox </> "bin" </> "git")
-    (more ++ filter ((`notElem` map fst more) . fst) (productEnvironment sandbox)) >>= either (assertFailure . C.unpack) forObservation
+    (more ++ filter ((`notElem` map fst more) . fst) (productEnvironment sandbox)) >>= either (assertFailure . C.unpack) lookingWith
   measure Utf8 how path
 
 isRead :: Sandbox -> FilePath -> Reading -> Assertion
@@ -226,7 +226,7 @@ comparisonTests = testGroup "comparison"
       git ["config", "--unset", "branch.topic.remote"] >> cannot
       git ["config", "--unset", "branch.topic.merge"] >> none
   , testCase "an upstream without a mapping for it, and names that look like patterns or options" $ withSandbox $ \sandbox ->
-      forM_ ["main", "a.b+c|d", "-x", "x=y", "\xc3\xa4\xff"] $ \name -> do
+      forM_ ["main", "a.b+c|d", "-x", "x=y", "\xc3\xa4", "\xc3\xa4\xff", "\xff"] $ \name -> do
         repo <- newRepo sandbox "repo"
         let path = repoPath repo
             tables = B.any (== 0xff) name
@@ -236,12 +236,24 @@ comparisonTests = testGroup "comparison"
         _ <- fixtureGitInput sandbox path ["update-ref", "--stdin", "-z"] ("update refs/heads/" <> name <> "\0" <> head' <> "\0\0"
           <> if name == "main" then "" else "symref-update HEAD\0refs/heads/" <> name <> "\0\0\0")
         let section = "[branch \"" <> name <> "\"]\n\tremote = origin\n\tmerge = refs/heads/main\n"
+            -- Git compares patterns with the characters of the locale, and in UTF-8 a stray byte is none.
+            everywhere expected = forM_ ["C", "en_US.UTF-8"] $ \locale ->
+              measuredWith sandbox [("LC_ALL", locale)] path >>= assertEqual locale (Right (branch name expected))
         when (name /= "main") $ do
-          isRead sandbox path (branch name NoUpstreamSet)
+          everywhere NoUpstreamSet
           B.appendFile (path </> ".git" </> "config") section
-        isRead sandbox path (branch name inSync)
+        everywhere inSync
         _ <- fixtureGit sandbox path ["config", "--replace-all", "remote.origin.fetch", "+refs/heads/other:refs/remotes/origin/other"]
-        isRead sandbox path (branch name CannotCompare)
+        everywhere CannotCompare
+        -- The same without another branch's settings beside it, and with nothing but another branch's.
+        when (name /= "main") $ do
+          _ <- fixtureGit sandbox path ["config", "--remove-section", "branch.main"]
+          everywhere CannotCompare
+          settings <- B.readFile (path </> ".git" </> "config")
+          B.writeFile (path </> ".git" </> "config") (fst (B.breakSubstring section settings))
+          everywhere NoUpstreamSet
+          _ <- fixtureGit sandbox path ["config", "branch.main.merge", "refs/heads/main"]
+          everywhere NoUpstreamSet
         removePathForcibly path >> removePathForcibly (repoRemote repo)
   , testCase "a local upstream counts, and one that is no commit does not" $ withSandbox $ \sandbox -> do
       repo <- newRepo sandbox "repo"
@@ -546,7 +558,7 @@ ownTests = testGroup "the selected directory's own repository"
   ]
   where
     own sandbox more path scope = do
-      how <- openGitIn (sandboxRoot sandbox </> "bin" </> "git") (more ++ productEnvironment sandbox) >>= either (assertFailure . C.unpack) forObservation
+      how <- openGitIn (sandboxRoot sandbox </> "bin" </> "git") (more ++ productEnvironment sandbox) >>= either (assertFailure . C.unpack) lookingWith
       either (Just . C.unpack) (const Nothing) <$> ownRepository how path scope
 
 observationTests :: TestTree

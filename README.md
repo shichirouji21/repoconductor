@@ -48,7 +48,7 @@ Which work repos need attention today?
 | Multi-repo status | Shows branch or checked-out tag, state, behind count, ahead count, and changed file count. `ok` appears only for a clean branch that was measured and is in sync with its upstream, as last fetched. |
 | Concurrent operations | Refreshes status and runs built-in actions concurrently with a CPU-relative job cap. |
 | Live progress | A `Job` column shows per-repo state (`wait`, `run`, `ok`, `err`) and the dashboard redraws while work is in flight. |
-| Read-only refresh | A status uses local data only. It does not fetch and does not write to the repository. |
+| Read-only refresh | For a status, RepoConductor changes nothing and keeps Git from fetching and from rewriting the index. |
 | Filters | Show only repositories that are not `ok`, or filter by repository name, branch, or RepoConductor tag. |
 | Actions | Run `fetch`, `pull`, `switch`, commit and push, `lazygit`, or a manual command across filtered repositories. |
 | Deliberate publishing | Commit & Push shows every repository it would change and every path of each new commit, counts the local commits that go out with it, and changes nothing before you confirm. |
@@ -340,7 +340,7 @@ RepoConductor never sets an upstream or picks a remote for you.
 - Each repository is checked again when its turn comes. If it no longer matches the preview, it is refused. The check compares paths and kinds of change, not content: if you edit a listed file after the preview, the newer content is committed.
 - Existing local commits are counted, not listed.
 - Before the push, the new commit is compared with the preview. If a hook added a file, or another program committed in between, the commit stays local and the report says why. The next Commit & Push offers it as an existing commit.
-- Git keeps no record of a `git merge --squash`, `git cherry-pick --no-commit` or `git stash pop`. Once their conflicts are resolved, they are changes like any other.
+- Git does not mark a `git merge --squash`, `git cherry-pick --no-commit` or `git stash pop` as an operation in progress. Once their conflicts are resolved, they are changes like any other.
 - "Upstream" means its state at the last fetch. If the branch was deleted on the remote since then, the push creates it again.
 - If a push fails, the commit is kept and the report says how far the branch is ahead. With several push addresses that number can be 0 although one address was not updated.
 - If a commit fails, for example because a hook rejects it, your staged and unstaged changes are as before. Whatever your own hooks changed is not undone. If Git refuses to take added files out of the index again, the report names them.
