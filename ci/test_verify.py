@@ -818,6 +818,48 @@ class Checkouts(unittest.TestCase):
                 self.assertRaises(verify.Unusable, subject.source)
 
 
+class Terminals(unittest.TestCase):
+    def test_this_machine_has_one(self):
+        verify.examine_terminal()
+
+    def test_both_ends_are_open_while_they_are_asked_and_closed_afterwards(self):
+        # The other end of a closed master answers as it does on Linux, here on every system.
+        opening, closing, asking = verify.pty.openpty, verify.os.close, verify.termios.tcgetattr
+
+        def examined(silent=None):
+            pair, closed = [], []
+
+            def opened():
+                pair.extend(opening())
+                return tuple(pair)
+
+            def close(end):
+                closed.append(end)
+                closing(end)
+
+            def asked(end):
+                if pair[0] in closed or silent is not None and end == pair[silent]:
+                    raise verify.termios.error(5, "Input/output error")
+                return asking(end)
+            with mock.patch.object(verify.pty, "openpty", opened), mock.patch.object(verify.os, "close", close), \
+                    mock.patch.object(verify.termios, "tcgetattr", asked):
+                try:
+                    said = verify.examine_terminal()
+                except verify.termios.error as problem:
+                    said = str(problem)
+            return said, sorted(closed) == sorted(pair)
+        self.assertEqual(examined(), (None, True))
+        for silent in (0, 1):
+            self.assertEqual(examined(silent), ("(5, 'Input/output error')", True))
+
+    def test_the_verifier_refuses_a_machine_without_one(self):
+        for problem in (OSError("out of pty devices"), verify.termios.error(5, "Input/output error")):
+            with verification("") as (subject, _, _said), mock.patch.object(verify, "examine_terminal", side_effect=problem):
+                with self.assertRaises(verify.Unusable) as refused:
+                    subject.surroundings()
+            self.assertIn(f"pseudo-terminals ({problem})", str(refused.exception))
+
+
 class Surroundings(unittest.TestCase):
     def test_the_callers_git_settings_reach_neither_these_tests_nor_the_verifier(self):
         with tempfile.TemporaryDirectory() as name:

@@ -360,6 +360,20 @@ def settle(place, patience):
         time.sleep(0.5)
 
 
+def examine_terminal():
+    """Opens a pseudo-terminal and asks both ends for their settings while both are open. On Linux the other end of a
+    closed master answers with EIO."""
+    master, slave = pty.openpty()
+    try:
+        try:
+            for end in (master, slave):
+                termios.tcgetattr(end)
+        finally:
+            os.close(slave)
+    finally:
+        os.close(master)
+
+
 def remove(place):
     """Removes a directory of ours. A test that was ended can leave one inside that not even its owner may enter; only
     such a one gets another mode."""
@@ -489,9 +503,7 @@ class Verification:
                 missing.append(f"the locale {name}")
         missing += [f"the command {tool}" for tool in TOOLS if not shutil.which(tool, path=self.clean["PATH"])]
         try:
-            for end in pty.openpty():
-                termios.tcgetattr(end)
-                os.close(end)
+            examine_terminal()
         except (OSError, termios.error) as problem:
             missing.append(f"pseudo-terminals ({problem})")
         # Some cases need a repository with reftable references, cloned and converted.
