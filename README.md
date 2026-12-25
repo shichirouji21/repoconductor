@@ -11,11 +11,12 @@ Run it from a directory such as `~/repos`, and it recursively discovers Git repo
 ```text
 [RepoConductor] (v1.4.0)
 
-Name                    Branch          <-   ->   M    Job   Tag
+Name          Branch       Status      <-   ->   M    Job   Tag
 
-RepoConductor           master          ok                ok
-my-service              feature/auth              2        run    work|api
-old-release             v1.2.0          ok                ok
+RepoConductor master       ok
+my-service    feature/auth no upstream -    -    2          work
+old-release   v1.2.0       at tag      -    -
+website       main         behind      3
 
 (F)ilter, (A)ction, (U)pdate, (T)ag, (Q)uit
 ```
@@ -44,16 +45,16 @@ Which work repos need attention today?
 | Feature | Description |
 |---|---|
 | Recursive discovery | Finds Git repositories under the current working directory. No repository path config is required. |
-| Multi-repo status | Shows branch or checked-out tag, behind count, ahead count, and modified file count. |
-| Concurrent operations | Refreshes status and runs built-in actions concurrently across filtered repositories with a CPU-relative job cap. |
+| Multi-repo status | Shows branch or checked-out tag, state, behind count, ahead count, and changed file count. `ok` appears only for a clean branch that was measured and is in sync with its upstream, as last fetched. |
+| Concurrent operations | Refreshes status and runs built-in actions concurrently with a CPU-relative job cap. |
 | Live progress | A `Job` column shows per-repo state (`wait`, `run`, `ok`, `err`) and the dashboard redraws while work is in flight. |
-| Fast refresh | Uses `git status --porcelain=v2 --branch` for compact status collection. |
-| Filters | Filter by dirty state, repository name, branch, or RepoConductor tag. |
+| Read-only refresh | A status uses local data only. It does not fetch and does not write to the repository. |
+| Filters | Show only repositories that are not `ok`, or filter by repository name, branch, or RepoConductor tag. |
 | Actions | Run `fetch`, `pull`, `switch`, commit and push, `lazygit`, or a manual command across filtered repositories. |
 | Deliberate publishing | Commit & Push shows every repository it would change and every path of each new commit, counts the local commits that go out with it, and changes nothing before you confirm. |
 | Failure reporting | Captures stderr from failed Git actions and prints it after the run completes. |
 | Tags | Add, remove, and clear local tags for groups of repositories. |
-| Safer built-ins | Built-in Git actions use argument-list process execution instead of shell string interpolation. |
+| Safer built-ins | Built-in Git actions use argument-list process execution instead of shell string interpolation. They do not run where Git would work on a different repository than the selected one. |
 | Terminal-safe input | Terminal mode is restored even if input handling is interrupted. |
 
 ## Installation
@@ -187,7 +188,7 @@ When a repository itself is found, RepoConductor treats that directory as the re
 | `-p DIR`, `--path DIR` | Scan `DIR` instead of the current working directory. |
 | `--no-recurse` | Only treat immediate children of the path as candidates. |
 | `-j N`, `--jobs N` | Maximum concurrent repository jobs. Default: `max(4, capabilities * 2)`. |
-| `--no-startup-refresh` | Skip the initial status refresh. |
+| `--no-startup-refresh` | Skip the initial status refresh. Rows say `not read` until you press `U` or run an action. |
 | `--debug` | Show all retained stdout and stderr, with capture limits marked. |
 
 Examples:
@@ -219,15 +220,18 @@ sudo install -Dm644 completions/repoconductor.fish /usr/share/fish/vendor_comple
 |---|---|
 | `Name` | Repository directory name. |
 | `Branch` | Current branch, checked-out tag, or `HEAD` when detached without an exact tag. |
+| `Status` | `ok`, or what keeps the repository from being `ok`. |
 | `<-` | Commits behind upstream. |
 | `->` | Commits ahead of upstream. |
-| `M` | Modified, added, deleted, or otherwise changed files. |
+| `M` | Modified, added, deleted, untracked, or otherwise changed files. |
 | `Job` | During work, shows `wait`, `run`, `ok`, `warn`, or `err`. At the menu, `err` marks a retained action or status failure. `warn` marks a successful action with an output capture warning when no retained failure takes precedence. |
 | `Tag` | Local RepoConductor tags assigned to the repository. |
 
-A failed action stays marked after status refresh. The report names the repository, operation and cause even if the repository is filtered out. A failed refresh has its own report and leaves the previous counts in place. A later action that runs for the same repository replaces its previous action result. Update replaces status results only.
+`ok` means that the last status succeeded and found a branch without local changes or an unfinished operation, neither ahead of nor behind its upstream. The upstream is the one you last fetched, not the current state of the server. Other states are named, such as `no upstream`, `detached`, `merge` or `unmerged 2`. In the number columns `-` means that there is nothing to compare with, and `?` that nothing was measured. [What the status says](docs/status.md) lists every state and what a status looks at.
 
-Results appear above the main menu. When space is limited, the dashboard favors known failure details and recognizable diagnostics over progress. Compact previews can miss context from arbitrary command output. Use `D` when Details is offered to read retained output, with `N` and `P` to move between pages. When the table is too long for the menu, Details also lists the full filtered selection, and actions still apply to that selection. A reference such as [#2] distinguishes paths with the same name or names shortened in a compact report. Details pairs the reference with the full path, and the reference stays stable for the current scan. Literal names that look like references are quoted. Output is labelled by stream and terminal controls are escaped. For long streams, RepoConductor keeps the beginning, the end and a limited sample of recognizable diagnostics from the middle. It favors Git conflicts and refusals over progress and marks truncation. A sampled long line can keep its beginning and ending with an explicit omission marker between them. An incomplete capture warning means a pipe could not be read to the end. The report shows a known successful exit or publication alongside that warning. A status query with incomplete capture leaves the last known counts in place and shows a failed refresh.
+A failed action stays marked after status refresh. The report names the repository, operation and cause even if the repository is filtered out. A failed refresh has its own report. The row then keeps the last reading and is marked `stale`, or reads `failed` if there was none. A later action that runs for the same repository replaces its previous action result. Update replaces status results only.
+
+Results appear above the main menu. When space is limited, the dashboard favors known failure details and recognizable diagnostics over progress. Compact previews can miss context from arbitrary command output. Use `D` when Details is offered to read retained output, with `N` and `P` to move between pages. When the table is too long for the menu, Details also lists the full filtered selection, and actions still apply to that selection. A reference such as [#2] distinguishes paths with the same name or names shortened in a compact report. Details pairs the reference with the full path, and the reference stays stable for the current scan. Literal names that look like references are quoted. Output is labelled by stream and terminal controls are escaped. For long streams, RepoConductor keeps the beginning, the end and a limited sample of recognizable diagnostics from the middle. It favors Git conflicts and refusals over progress and marks truncation. A sampled long line can keep its beginning and ending with an explicit omission marker between them. An incomplete capture warning means a pipe could not be read to the end. The report shows a known successful exit or publication alongside that warning. A status query with incomplete capture counts as a failed refresh.
 
 After startup or other work, wait for the next menu before pressing a key. RepoConductor discards earlier input at the menu boundary. Commit & Push also requires a fresh confirmation at every preview.
 
@@ -239,7 +243,7 @@ After startup or other work, wait for the next menu before pressing a key. RepoC
 |---|---|
 | `F` | Open filters. |
 | `A` | Open actions. |
-| `U` | Refresh status without fetching. |
+| `U` | Refresh the status of every repository found by the scan, including any that a filter hides. Does not fetch. |
 | `T` | Add, remove, or clear RepoConductor tags. |
 | `Q` | Quit. |
 
@@ -248,12 +252,12 @@ After startup or other work, wait for the next menu before pressing a key. RepoC
 | Key | Filter |
 |---|---|
 | `A` | Clear all filters. |
-| `D` | Toggle dirty-only repositories. |
+| `D` | Toggle Dirty: only repositories that are not `ok`, including those without an upstream and those whose status failed or has not run. |
 | `N` | Filter by repository name. |
 | `B` | Filter by branch or checked-out tag text. |
 | `T` | Filter by RepoConductor tag. |
 
-Filters affect both the displayed repositories and subsequent actions.
+Filters affect both the displayed repositories and subsequent actions. After `A`, a line says how many repositories are selected. Check it before a bulk action under Dirty, which also selects repositories without local changes.
 
 Name, branch, and tag filters accept multiple space-separated terms. All terms must match. Prefix a term with `!` to exclude repositories containing that term:
 
@@ -275,7 +279,9 @@ api !old   show entries containing "api" but not "old"
 | `L` | Open `lazygit` for each filtered repository, one at a time. |
 | `M` | Prompt for a manual shell command and run it in each filtered repository. |
 
-Actions run in each repository selected when the action begins. RepoConductor refreshes those same repositories after Fetch, Pull, Switch, Manual and lazygit, including when an action fails. A confirmed Commit & Push refreshes its preview candidates. Startup and Update refresh the initial or currently filtered set. Filter changes, tag edits and cancellations do not run a status refresh.
+Actions run in each repository selected when the action begins. RepoConductor refreshes those same repositories after Fetch, Pull, Switch, Manual and lazygit, including when an action fails. A confirmed Commit & Push refreshes its preview candidates. Startup and Update refresh every repository found by the scan. Filter changes, tag edits and cancellations do not run a status refresh.
+
+Fetch, Pull and Switch work only on the selected directory's own repository. Pull and Switch also need the directory to be its working tree, so they are refused where `core.worktree` names another place. See [Which repository Git works on](docs/status.md#which-repository-git-works-on).
 
 Manual passes the whole line to the shell, so quoting, pipes, redirections and operators work as they do in a shell. Even commands named `update` or `lazygit` use the shell in Manual. An empty line cancels. Commands run concurrently within the job limit with EOF on stdin and without a controlling terminal. Use a shell outside RepoConductor for password prompts or editors, or choose the explicit lazygit action for its interactive UI. A background process can outlive the command that started it. It cannot rely on its output pipes staying open or a later status refresh.
 

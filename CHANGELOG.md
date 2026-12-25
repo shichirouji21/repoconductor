@@ -1,4 +1,10 @@
 ## Unreleased
+* Add a `Status` column. `ok` now appears only after a successful status of a clean branch that is in sync with its upstream, as last fetched, and has no unfinished operation. Other states are named, such as `no upstream`, `detached`, `merge` or `not read`
+* Mark a row as `stale` when its status fails, and keep the last reading. A repository whose status never succeeded reads `failed`
+* Dirty shows every repository that is not `ok`, so bulk actions under Dirty can reach more repositories than before. A line after `A` and `T` says how many are selected
+* `U` refreshes every repository found by the scan, including any that a filter hides
+* A status counts untracked files and submodule changes even if the Git configuration hides them, does not rewrite the index, and starts no transfer. It counts as failed when Git writes to stderr
+* A status, Fetch, Pull and Switch are refused where Git would work on a different repository than the selected one. Pull and Switch no longer run where `core.worktree` names another directory
 * Keep action and status failures visible by repository after refresh, with bounded output from both streams and a Details view
 * Run Manual input as a noninteractive shell command and show its output. Use the explicit lazygit action for interactive work
 * Discard keys typed while working before reading the next main menu command

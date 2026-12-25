@@ -593,6 +593,8 @@ observationTests = testGroup "looking changes nothing"
       withSubmodule' sandbox sub
       git path ["add", "sub"] >> git path ["commit", "-q", "-m", "nested"] >> git path ["push", "-q"]
       everywhere synced
+      -- The submodule itself is a repository of its own, too.
+      measured sandbox sub >>= either (assertFailure . show) (const (return ()))
       let childIndex = B.readFile (path </> ".git" </> "modules" </> "sub" </> "index")
       touch (sub </> "a")
       before <- childIndex
