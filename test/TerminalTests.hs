@@ -19,13 +19,14 @@ import System.Directory hiding (createFileLink, executable)
 import System.Environment (getExecutablePath, lookupEnv)
 import System.Exit (ExitCode(..))
 import System.FilePath (isAbsolute, takeDirectory, takeFileName, (</>))
+import System.Info (os)
 import Numeric (showFFloat)
 import System.IO (hFlush, stdout)
 import System.Process (CreateProcess(..), createProcess, getPid, proc, readCreateProcessWithExitCode)
 import System.Posix.Files (createSymbolicLink)
 import System.Posix.Signals (Handler(Catch), installHandler, nullSignal, sigINT, sigKILL, signalProcess)
 import Fixtures
-import OS (getFreshKey, getSingleChar)
+import OS (getSingleChar)
 import Publish.Decide (decide)
 import Publish.Git (observe, openGitIn)
 import qualified Publish.Git as Git
@@ -112,56 +113,266 @@ terminalTests = testGroup "terminal"
           assertBool "a start in no directory" (isLeft (failed :: Either IOException ()))
           shell "exit 3" (\terminal -> waitExit terminal >>= (@?= ExitFailure 3))
       ]
-  , testGroup "fresh key"
-      [ testCase "keys typed while the program works do not answer" $ withHost $ \sandbox terminal -> do
-          toTheHold terminal
-          send terminal "yun\r"
-          release sandbox
-          staysOpen terminal 1
-      , testCase "keys the program has already read into its buffer do not answer" $ withHost $ \sandbox terminal -> do
-          waitFor terminal "two keys>"
-          send terminal "acmessage\ryyuy"
-          waitFor terminal "line \"message\""
-          release sandbox
-          staysOpen terminal 1
-      , testCase "keys sent together with an answer do not answer the next question" $ withHost $ \sandbox terminal -> do
-          toTheHold terminal
-          release sandbox
-          waitFor terminal "question 1>"
-          waitKeyRead terminal
-          send terminal "uyyu"
-          staysOpen terminal 2
-      , testCase "a key typed before the question is on the screen does not answer it" $ withHost $ \sandbox terminal -> do
-          -- The question is written, but this end does not read it: a terminal that is slow to show it.
-          toTheHold terminal
-          release sandbox
-          _ <- eventually "the question being written" $ do
-            there <- doesFileExist (sandboxRoot sandbox </> "written")
-            return (if there then Just () else Nothing)
-          send terminal "y"
-          staysOpen terminal 1
-      , testCase "a key sent at the sign of readiness counts, every time" $ withHost $ \sandbox terminal -> do
-          toTheHold terminal
-          release sandbox
-          forM_ [1 .. 60 :: Int] $ \n -> do
-            waitFor terminal ("question " <> C.pack (show n) <> ">")
-            waitKeySign terminal
-            send terminal "u"
-            waitFor terminal ("answer " <> C.pack (show n) <> " Just 'u'")
-      , testCase "the end of input is no key" $ withHost $ \sandbox terminal -> do
-          toTheHold terminal
-          release sandbox
-          waitFor terminal "question 1>"
-          waitKeyRead terminal
-          send terminal "\EOT"
-          waitFor terminal "answer 1 Just '\\EOT'"
-      , testGroup "in recorded order"
-          [ testCaseInfo "a key sent during the hold, then a fresh one" $ recordedKeys DuringTheHold
-          , testCaseInfo "a key sent while the prompt is written and unread, then a fresh one" $ recordedKeys WhileUnread
-          , testCaseInfo "a fresh key alone" $ recordedKeys NoEarlyKey ]
-      ]
+  , testGroup "fresh key" (freshKeyCases Deployed)
+  , testGroup "reader for Linux" (freshKeyCases ForLinux ++ boundaryCases)
+  , publicationTests
   , isolationTests, cancelTests, scenarioTests, typeAheadTests, targetTests, previewTests, runTests, routeTests, unchangedTests, dashboardIntegrationTests, manualCollisions, publishTransportTests
   ]
+
+-- | Which read of a key is examined: the one that asks before a publication on this system, or the one for Linux, which
+-- works here as well.
+data Reader = Deployed | ForLinux
+
+-- | Whether it asks the terminal if the question has arrived.
+asks :: Reader -> Bool
+asks ForLinux = True
+asks Deployed = os == "linux"
+
+-- | Waits until a key counts as the answer to the question that was read last.
+waitQuestionSign :: Reader -> Terminal -> IO ()
+waitQuestionSign reader = if asks reader then waitAnswered else waitKeySign
+
+freshKeyCases :: Reader -> [TestTree]
+freshKeyCases reader =
+  [ testCase "keys typed while the program works do not answer" $ withHost reader $ \sandbox terminal -> do
+      toTheHold terminal
+      send terminal "yun\r"
+      release sandbox
+      staysOpen reader terminal 1
+  , testCase "keys the program has already read into its buffer do not answer" $ withHost reader $ \sandbox terminal -> do
+      waitFor terminal "two keys>"
+      send terminal "acmessage\ryyuy"
+      waitFor terminal "line \"message\""
+      release sandbox
+      staysOpen reader terminal 1
+  , testCase "keys sent together with an answer do not answer the next question" $ withHost reader $ \sandbox terminal -> do
+      toTheHold terminal
+      release sandbox
+      waitFor terminal "question 1>"
+      waitQuestionSign reader terminal
+      waitKeyRead terminal
+      send terminal "uyyu"
+      staysOpen reader terminal 2
+  , testCase "a key typed before the question is on the screen does not answer it" $ withHost reader $ \sandbox terminal -> do
+      -- The question is written, but this end does not read it: a terminal that is slow to show it.
+      toTheHold terminal
+      release sandbox
+      _ <- eventually "the question being written" $ do
+        there <- doesFileExist (sandboxRoot sandbox </> "written")
+        return (if there then Just () else Nothing)
+      send terminal "y"
+      staysOpen reader terminal 1
+  , testCase "a key sent at the sign of readiness counts, every time" $ withHost reader $ \sandbox terminal -> do
+      toTheHold terminal
+      release sandbox
+      forM_ [1 .. 60 :: Int] $ \n -> do
+        waitFor terminal ("question " <> C.pack (show n) <> ">")
+        waitQuestionSign reader terminal
+        send terminal "u"
+        waitFor terminal ("answer " <> C.pack (show n) <> " Just 'u'")
+  , testCase "the end of input is no key" $ withHost reader $ \sandbox terminal -> do
+      toTheHold terminal
+      release sandbox
+      waitFor terminal "question 1>"
+      waitQuestionSign reader terminal
+      waitKeyRead terminal
+      send terminal "\EOT"
+      waitFor terminal "answer 1 Just '\\EOT'"
+  , testGroup "in recorded order"
+      [ testCaseInfo "a key sent during the hold, then a fresh one" $ recordedKeys reader DuringTheHold
+      , testCaseInfo "a key sent while the prompt is written and unread, then a fresh one" $ recordedKeys reader WhileUnread
+      , testCaseInfo "a fresh key alone" $ recordedKeys reader NoEarlyKey ]
+  ]
+
+-- | What a terminal can send around its answer. The program is at its question and waits for that answer; only the test
+-- gives it.
+boundaryCases :: [TestTree]
+boundaryCases =
+  [ waiting "the answer alone is no key" $ \terminal reports -> do
+      answerWith terminal (B.concat reports)
+      stillOpen terminal 1 >> counts terminal 1
+  , waiting "a y before the answer" $ \terminal reports -> do
+      send terminal "y"
+      answerWith terminal (B.concat reports)
+      stillOpen terminal 1 >> counts terminal 1
+  , waiting "the answer to an earlier question, then y" $ \terminal earlier -> do
+      answerWith terminal (B.concat earlier)
+      counts terminal 1
+      reports <- waitRequest terminal
+      answerWith terminal (B.concat earlier) >> send terminal "y"
+      stillOpen terminal 2
+      answerWith terminal (B.concat (drop 1 earlier)) >> send terminal "y"
+      answerWith terminal (B.concat reports)
+      stillOpen terminal 2 >> counts terminal 2
+  , waiting "function keys that look like a report, then y" $ \terminal reports -> do
+      forM_ ["\ESC[1;2R", "\ESC[1;5R", "\ESCOR", "\ESC[2;2R", "\ESC[A"] $ \key -> send terminal key >> send terminal "y"
+      stillOpen terminal 1
+      answerWith terminal (B.concat reports)
+      stillOpen terminal 1 >> counts terminal 1
+  , waiting "an answer with a report missing, foreign, changed or exchanged, then y" $ \terminal reports -> do
+      let (same, others) = span (== head' reports) reports
+          exchanged = drop 1 same ++ take 1 others ++ take 1 same ++ drop 1 others
+          middle = length reports `div` 2
+      forM_ [ init reports, drop 1 reports, exchanged, init reports ++ ["\ESC[1;1R"]
+            , take middle reports ++ ["\ESC[1;1R"] ++ drop middle reports, map (B.drop 1) reports, map (B.dropEnd 1) reports ] $ \wrong ->
+        answerWith terminal (B.concat ("\ESC[1;1R" : wrong)) >> send terminal "y"
+      stillOpen terminal 1
+      answerWith terminal (B.concat reports)
+      stillOpen terminal 1 >> counts terminal 1
+  , waiting "an answer in single bytes, with keys between its reports" $ \terminal reports -> do
+      forM_ reports $ \report -> do
+        send terminal "y"
+        forM_ (B.unpack report) (answerWith terminal . B.singleton)
+      stillOpen terminal 1 >> counts terminal 1
+  , waiting "a fresh key in one piece with the answer" $ \terminal reports -> do
+      answerWith terminal ("y" <> B.concat reports <> "u")
+      waitFor terminal "answer 1 Just 'u'"
+  , testCase "no answer: refused, and the terminal is as it was" $ inShell $ \terminal _ -> do
+      send terminal "yyy"
+      isRefused terminal
+  , testCase "a window that was made tiny gives another answer: refused" $ inShell $ \terminal reports -> do
+      answerWith terminal (B.concat (map (const "\ESC[2;2R") reports)) >> send terminal "y"
+      isRefused terminal
+  , testCase "Ctrl-C while the question waits: no answer, and the terminal is as it was" $ inShell $ \terminal _ -> do
+      interrupt terminal
+      isBack terminal
+      text <- plain <$> transcript terminal
+      assertBool (C.unpack text) (not (any (`B.isInfixOf` text) ["answer 1", "refused 1"]))
+  , waiting "a terminal that is closed while the question waits" $ \terminal _ -> closeTerminal terminal >> () <$ waitExit terminal
+  , testCase "a terminal of unknown or tiny size is refused without a request" $ forM_ [(0, 0), (0, 100), (1, 100), (2, 15)] $ \size ->
+      withHostIn (resized size) ForLinux $ \sandbox terminal -> do
+        toTheHold terminal
+        release sandbox
+        waitFor terminal "refused 1 the size of the terminal is unknown or too small"
+        text <- transcript terminal
+        assertBool "it was asked" (not ("\ESC7" `B.isInfixOf` text))
+  , testCase "the smallest size that will do" $ withHostIn (resized (2, 16)) ForLinux $ \sandbox terminal -> do
+      toTheHold terminal
+      release sandbox
+      staysOpen ForLinux terminal 1
+  ]
+  where
+    head' = foldr const ""
+
+    waiting name action = testCase name $ withHost ForLinux (atTheQuestion action)
+
+    atTheQuestion action sandbox terminal = do
+      toTheHold terminal
+      withholdAnswers terminal True
+      release sandbox
+      waitRequest terminal >>= action terminal
+
+    stillOpen terminal n = do
+      quietFor terminal 300
+      text <- plain <$> transcript terminal
+      assertBool ("the question was answered:\n" ++ C.unpack text)
+        (not (any (\word -> (word <> C.pack (show (n :: Int))) `B.isInfixOf` text) ["answer ", "refused "]))
+
+    counts terminal n = send terminal "u" >> waitFor terminal ("answer " <> C.pack (show (n :: Int)) <> " Just 'u'")
+
+    -- Below a shell that stays when the program ends.
+    inShell action = withHostIn (\command -> ["-c", "trap : INT; \"$@\"; echo '[back in the shell]'; read answer", "sh"] ++ command)
+      ForLinux (atTheQuestion action)
+
+    isRefused terminal = do
+      waitFor terminal "refused 1 the terminal did not answer"
+      waitLineRead terminal
+      send terminal "\r"
+      isBack terminal
+
+    isBack terminal = do
+      waitFor terminal "[back in the shell]"
+      eventually "echo being on again" (echoing terminal >>= \on -> return (if on then Just () else Nothing))
+
+    resized (rows, columns) command =
+      ["-c", "stty rows " ++ show (rows :: Int) ++ " cols " ++ show (columns :: Int) ++ " && exec \"$@\"", "sh"] ++ command
+
+-- | The question of Commit & Push itself, in the program under test. The index, HEAD, the references and the remote are
+-- compared.
+publicationTests :: TestTree
+publicationTests = testGroup "publication question" $
+  [ testCase "y while the end of the question is unread changes nothing, also after u" $ atTheMessage $ \sandbox repo terminal unchanged -> do
+      let early = do
+            readUpTo terminal "any other key = cancel"
+            -- A read that does not wait for the terminal is ready now, and shows it by turning echo off.
+            offOr 300 terminal
+            send terminal "y"
+            quietFor terminal 300
+            unchanged
+      send terminal "message\r" >> early
+      waitQuestionSign Deployed terminal
+      send terminal "u" >> early
+      waitQuestionSign Deployed terminal
+      publishesBoth sandbox repo terminal
+  , testCase "a terminal of unknown size: refused where the terminal is asked, as before elsewhere" $ withSandbox $ \sandbox -> do
+      repo <- changedRepo sandbox
+      before <- snapshot sandbox (repoPath repo)
+      withProductWindow 0 0 sandbox [] $ \terminal -> do
+        menu terminal
+        promptBy terminal [("a", "(C)ommit & Push"), ("c", "Message:")]
+        send terminal "message\r"
+        if asks Deployed
+          then do
+            waitFor terminal "Commit & Push refused: the size of the terminal is unknown or too small. Nothing was changed."
+            menu terminal
+            snapshot sandbox (repoPath repo) >>= assertUnchanged "the repository" before
+          else question terminal >> confirmed terminal >> assertPublished sandbox repo [("a", Modified)]
+  ] ++ (if not (asks Deployed) then [] else
+  [ testCase "y before the answer, the answer alone and an earlier answer change nothing, also after u" $ atTheMessage $ \sandbox repo terminal unchanged -> do
+      withholdAnswers terminal True
+      send terminal "message\r"
+      first <- waitRequest terminal
+      text <- plain <$> transcript terminal
+      assertBool (C.unpack text) ("any other key = cancel: " `B.isSuffixOf` text)
+      send terminal "y"
+      quietFor terminal 300 >> unchanged
+      answerWith terminal (B.concat first)
+      quietFor terminal 300 >> unchanged
+      send terminal "u"
+      second <- waitRequest terminal
+      answerWith terminal (B.concat first) >> send terminal "y"
+      quietFor terminal 300 >> unchanged
+      answerWith terminal (B.concat second)
+      quietFor terminal 300 >> unchanged
+      publishesBoth sandbox repo terminal
+  , testCase "no answer: refused with the reason, and one that comes late does no harm" $ atTheMessage $ \sandbox repo terminal unchanged -> do
+      withholdAnswers terminal True
+      send terminal "message\r"
+      late <- waitRequest terminal
+      send terminal "y"
+      waitFor terminal "Commit & Push refused: the terminal did not answer. Nothing was changed."
+      menu terminal >> unchanged
+      answerWith terminal (B.concat late)
+      quietFor terminal 300 >> unchanged
+      withholdAnswers terminal False
+      takesKeys terminal
+      _ <- ask terminal "message"
+      send terminal "u" >> () <$ question terminal
+      publishesBoth sandbox repo terminal
+  ])
+  where
+    changedRepo sandbox = do
+      repo <- newRepo sandbox "repo"
+      write (repoPath repo) "a" "two\n"
+      write (repoPath repo) "new" "x"
+      return repo
+
+    atTheMessage action = withSandbox $ \sandbox -> do
+      repo <- changedRepo sandbox
+      before <- snapshot sandbox (repoPath repo)
+      withProduct sandbox [] $ \terminal -> do
+        menu terminal
+        promptBy terminal [("a", "(C)ommit & Push"), ("c", "Message:")]
+        action sandbox repo terminal (snapshot sandbox (repoPath repo) >>= assertUnchanged "the repository" before)
+
+    publishesBoth sandbox repo terminal = do
+      _ <- confirmed terminal
+      assertPublished sandbox repo [("a", Modified), ("new", Added)]
+
+    -- Waits without reading until echo is off, at most so many milliseconds.
+    offOr milliseconds terminal = do
+      on <- echoing terminal
+      when (on && milliseconds > (0 :: Int)) $ threadDelay 5000 >> offOr (milliseconds - 5) terminal
 
 -- | The product under test: the executable built next to this suite, or the one the environment names.
 productExecutable :: IO FilePath
@@ -249,8 +460,8 @@ withProductOn sandbox more root arguments action = do
 
 -- | Reads two keys and a line as the dashboard does, works until the file @go@ exists, then asks question after
 -- question until one is answered with something other than @u@.
-freshKeyHost :: FilePath -> IO ()
-freshKeyHost directory = do
+freshKeyHost :: (IO () -> IO (Either String (Maybe Char))) -> FilePath -> IO ()
+freshKeyHost reader directory = do
   putStrLn "two keys>"
   keys <- (\a b -> [a, b]) <$> getSingleChar <*> getSingleChar
   putStrLn ("keys " ++ show keys)
@@ -264,21 +475,34 @@ freshKeyHost directory = do
       go <- doesFileExist (directory </> "go")
       unless go (threadDelay 2000 >> work)
     questions n = do
-      putStr ("question " ++ show n ++ "> ")
-      hFlush stdout
-      note ("prompt " ++ show n ++ " written")
-      writeFile (directory </> "written") ""
-      key <- getFreshKey
-      note ("prompt " ++ show n ++ " answered by " ++ show key)
-      putStrLn ("answer " ++ show n ++ " " ++ show key)
-      when (key == Just 'u') (questions (n + 1))
+      answer <- reader $ do
+        putStr ("question " ++ show n ++ "> ")
+        hFlush stdout
+        note ("prompt " ++ show n ++ " written")
+        writeFile (directory </> "written") ""
+      case answer of
+        -- It goes on after that, because GHC's runtime puts the terminal in order when a program ends.
+        Left why -> putStrLn ("refused " ++ show n ++ " " ++ why) >> () <$ getLine
+        Right key -> do
+          note ("prompt " ++ show n ++ " answered by " ++ show key)
+          putStrLn ("answer " ++ show n ++ " " ++ show key)
+          when (key == Just 'u') (questions (n + 1))
     -- The clock is the machine's, so these times can be compared with the driver's.
     note what = getMonotonicTime >>= \now -> appendFile (directory </> "events") (show (now, "program: " ++ what) ++ "\n")
 
-withHost :: (Sandbox -> Terminal -> IO a) -> IO a
-withHost action = withSandbox $ \sandbox -> do
+withHost :: Reader -> (Sandbox -> Terminal -> IO a) -> IO a
+withHost reader action = withSandbox $ \sandbox -> do
   self <- getExecutablePath
-  onTerminal (productEnvironment sandbox) (sandboxRoot sandbox) self ["--fresh-key-host", sandboxRoot sandbox] (action sandbox)
+  onTerminal (productEnvironment sandbox) (sandboxRoot sandbox) self (hostArguments reader sandbox) (action sandbox)
+
+-- | The same with a shell that gets these arguments, made from the host's command.
+withHostIn :: ([String] -> [String]) -> Reader -> (Sandbox -> Terminal -> IO a) -> IO a
+withHostIn shell reader action = withSandbox $ \sandbox -> do
+  self <- getExecutablePath
+  onTerminal (productEnvironment sandbox) (sandboxRoot sandbox) "/bin/sh" (shell (self : hostArguments reader sandbox)) (action sandbox)
+
+hostArguments :: Reader -> Sandbox -> [String]
+hostArguments reader sandbox = [case reader of { Deployed -> "--fresh-key-host"; ForLinux -> "--linux-key-host" }, sandboxRoot sandbox]
 
 toTheHold :: Terminal -> IO ()
 toTheHold terminal = do
@@ -296,12 +520,13 @@ release :: Sandbox -> IO ()
 release sandbox = writeFile (sandboxRoot sandbox </> "go") ""
 
 -- | The question appears and nothing answers it; then a fresh key does.
-staysOpen :: Terminal -> Int -> IO ()
-staysOpen terminal n = do
+staysOpen :: Reader -> Terminal -> Int -> IO ()
+staysOpen reader terminal n = do
   waitFor terminal ("question " <> number <> ">")
   quietFor terminal 300
   text <- plain <$> transcript terminal
   assertBool ("earlier keys answered the question:\n" ++ C.unpack text) (not (("answer " <> number) `B.isInfixOf` text))
+  waitQuestionSign reader terminal
   waitKeyRead terminal
   send terminal "y"
   waitFor terminal ("answer " <> number <> " Just 'y'")
@@ -316,8 +541,8 @@ data EarlyKey = DuringTheHold | WhileUnread | NoEarlyKey
 -- The order says how a case came to its end. It does not say when a byte arrived in the terminal's queue, and echo
 -- going off does not say that anybody saw the prompt. If echo changes around the early key, it is not known which of
 -- the two was first, and the case fails as undecided.
-recordedKeys :: EarlyKey -> IO String
-recordedKeys early = withHost $ \sandbox terminal -> do
+recordedKeys :: Reader -> EarlyKey -> IO String
+recordedKeys reader early = withHost reader $ \sandbox terminal -> do
   events <- newIORef []
   let note what = getMonotonicTime >>= \now -> modifyIORef' events ((now, "driver: " ++ what) :)
       noted key what = do
@@ -349,11 +574,11 @@ recordedKeys early = withHost $ \sandbox terminal -> do
     note "the driver begins to read"
     waitFor terminal "question 1>"
     note "the prompt is read"
-    waitKeySign terminal
+    waitQuestionSign reader terminal
     note "a single key is read"
     _ <- noted "u" "fresh u"
     waitForAll terminal ["answer 1 Just 'u'", "question 2>"]
-    waitKeySign terminal
+    waitQuestionSign reader terminal
     note "the second question reads a key"
     send terminal "y"
     waitFor terminal "answer 2 Just 'y'"
@@ -385,7 +610,7 @@ ask terminal message = do
 
 -- | Waits for the question and returns the screen's lines: the preview and the question.
 question :: Terminal -> IO [ByteString]
-question terminal = waitFor terminal "any other key" >> waitKeyRead terminal >> C.lines <$> screen terminal
+question terminal = waitFor terminal "any other key" >> waitQuestionSign Deployed terminal >> waitKeyRead terminal >> C.lines <$> screen terminal
 
 -- | Answers yes at once and returns the report's lines when the dashboard waits for a key again.
 confirmed :: Terminal -> IO [ByteString]
@@ -887,6 +1112,7 @@ typeAheadTests = testGroup "h5-type-ahead"
       waitFor terminal "untracked files included? y = yes"
       quietFor terminal 400
       snapshot sandbox (scanRoot sandbox </> "repo") >>= assertUnchanged "the repository, by a y from before the question," before
+      waitQuestionSign Deployed terminal
       waitKeyRead terminal
       send terminal "u"
   , testCase "the switch while the repositories are read" $ typedAhead (whileReading "u")
@@ -899,7 +1125,7 @@ typeAheadTests = testGroup "h5-type-ahead"
           promptBy terminal [("a", "(C)ommit & Push"), ("c", "Message:")]
           send terminal "message\r"
           waitFor terminal "any other key = cancel: "
-          waitKeySign terminal
+          waitQuestionSign Deployed terminal
           _ <- confirmed terminal
           assertPublished sandbox repo [("a", Modified)]
   ]
@@ -945,6 +1171,7 @@ typeAheadTests = testGroup "h5-type-ahead"
         text <- C.lines <$> screen terminal
         assertBool (show text) (not (null text) && "Publish 1 repository, tracked files only?" `B.isPrefixOf` last text)
         snapshot sandbox (repoPath repo) >>= assertUnchanged "the repository" before
+        waitQuestionSign Deployed terminal
         _ <- confirmed terminal
         assertPublished sandbox repo [("a", Modified), ("b", Modified)]
 

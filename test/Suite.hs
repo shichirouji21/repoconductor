@@ -3,6 +3,7 @@ module Main (main) where
 import CaptureTests (captureHost, captureTests, isolationWorker)
 import DashboardTests (dashboardTests)
 import GHC.IO.Encoding (mkTextEncoding, setFileSystemEncoding, setForeignEncoding, setLocaleEncoding)
+import OS (getAcknowledgedKey, getKeyAtQuestion)
 import System.Environment (getArgs, lookupEnv)
 import System.Posix.Types (Fd(..))
 import Sandbox (withSharedTools)
@@ -24,7 +25,8 @@ main = do
   case arguments of
     -- launch.c does this before the runtime starts. With the threads of the runtime it would not be safe.
     "--exec-on-terminal" : _            -> ioError (userError "launch.c did not run")
-    ["--fresh-key-host", directory]     -> freshKeyHost directory
+    ["--fresh-key-host", directory]     -> freshKeyHost getKeyAtQuestion directory
+    ["--linux-key-host", directory]     -> freshKeyHost getAcknowledgedKey directory
     "--keep-program" : directory : rest -> keepProgram directory rest
     ["--commit-host", directory]        -> commitHost directory
     ["--capture-host", mode]             -> captureHost mode

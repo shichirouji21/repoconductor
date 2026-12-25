@@ -31,8 +31,9 @@ import time
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 
 # The groups of the suite and the least number of cases in each. Raise a number when cases are added; lowering one
-# means that coverage was given up.
-LEAST_CASES = {"unit": 80, "dashboard decisions": 14, "sandbox": 131, "capture": 16, "terminal": 138}
+# means that coverage was given up. Two cases are about a question that the program asks the terminal on Linux only.
+LEAST_CASES = {"unit": 83, "dashboard decisions": 14, "sandbox": 131, "capture": 16,
+               "terminal": 164 if sys.platform.startswith("linux") else 162}
 
 # What runs a second time, on its own: the cases whose result depends most on who is first, and the one about two
 # addresses, which failed once for a reason that is not known.
@@ -40,6 +41,8 @@ AGAIN = [
     ("terminal", "the executable under test"),
     ("terminal", "driver"),
     ("terminal", "fresh key"),
+    ("terminal", "reader for Linux"),
+    ("terminal", "publication question"),
     ("terminal", "h5-type-ahead"),
     ("terminal", "run", "RepoConductor is killed while a hook holds a commit with untracked files"),
     ("terminal", "run", "Ctrl-C while a hook holds a commit with untracked files"),

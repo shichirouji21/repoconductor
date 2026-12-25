@@ -2,6 +2,7 @@
 
 module UnitTests (unitTests) where
 
+import Control.Monad (forM_)
 import Data.ByteString (ByteString)
 import qualified Data.ByteString as B
 import qualified Data.Map.Strict as Map
@@ -11,13 +12,14 @@ import Publish.Model
 import Publish.Parse
 import Publish.Screen
 import Publish.Text
-import Data.List (isInfixOf)
+import Data.List (inits, isInfixOf)
+import OS (acknowledges, drawPlaces, nothingReceived, placesFor, receive)
 import Test.Tasty
 import Test.Tasty.HUnit
 
 unitTests :: TestTree
 unitTests = testGroup "unit"
-  [ decisionTests, precedenceTests, contentTests, untrackedTests, parserTests, nameTests, maskingTests
+  [ decisionTests, precedenceTests, contentTests, untrackedTests, parserTests, nameTests, terminalReportTests, maskingTests
   , messageTests, answerTests, comparisonTests, commitResultTests, obstacleTests, previewTests, reportTests ]
 
 -- | A repository with one changed file, one untracked file and nothing in the way.
@@ -273,6 +275,48 @@ nameTests = testGroup "names on the screen"
       showName AsciiOnly "caf\xc3\xa9" @?= "\"caf\\u{e9}\""
   , testCase "running text keeps its lines and loses its power" $
       showText Utf8 "one\r\ntwo\ESC[31m red\nback\\slash" @?= ["one", "two\\x1b[31m red", "back\\slash"]
+  ]
+
+-- | The answer that opens the question of Commit & Push on Linux.
+terminalReportTests :: TestTree
+terminalReportTests = testGroup "reports from a terminal"
+  [ testCase "only the whole row counts, in its order and with nothing foreign in it" $ do
+      let places = [(2, 1), (40, 100), (2, 1), (7, 5)]
+          whole = ["\ESC[2;1R", "\ESC[40;100R", "\ESC[2;1R", "\ESC[7;5R"]
+          sentBytes = foldl (receive (length places)) nothingReceived
+          opens sent = places `acknowledges` sentBytes (B.unpack (B.concat sent))
+      map opens
+        [ whole, "y" : whole, "\ESC" : whole, "\ESC[2;" : whole, "\ESC[1;2R" : whole, take 2 whole ++ whole, whole ++ whole
+        , concatMap (\report -> ["y", report]) whole, ["\ESC[2;1Ry\ESC[A\ESC[40;100R\ESCOR\ESC[2;1R\195\169\ESC[7;5R"] ]
+        @?= replicate 9 True
+      [n | (n, part) <- zip [0 :: Int ..] (inits (B.unpack (B.concat whole)))
+         , places `acknowledges` sentBytes part] @?= [B.length (B.concat whole)]
+      map opens
+        [ [], drop 1 whole, reverse whole, take 2 whole ++ ["\ESC[1;1R"] ++ drop 2 whole, init whole ++ ["\ESC[7;6R"]
+        , init whole ++ ["[7;5R"], init whole ++ ["\ESC[7;5"], init whole ++ ["\ESC[+7;5R"], init whole ++ ["\ESC[7;5;1R"]
+        , init whole ++ ["\ESC[;5R"], init whole ++ ["\ESC[7;R"], init whole ++ ["\ESC[ 7;5R"], init whole ++ ["\ESC[7;5r"] ]
+        @?= replicate 13 False
+  , testCase "places: at least 2^128 rows of them, inside the window and never in its first line" $ do
+      map (fmap fst . placesFor) [(0, 0), (-1, 9), (100, 0), (100, 1), (15, 2), (5, 4)] @?= replicate 6 Nothing
+      forM_ [(16, 2), (1, 17), (80, 24), (100, 40), (256, 257), (65535, 65535)] $ \(columns, rows) -> case placesFor (columns, rows) of
+        Nothing -> assertFailure ("too small: " ++ show (columns, rows))
+        Just (count, place) -> do
+          let choices = toInteger columns * toInteger (rows - 1)
+          assertBool (show (columns, rows, count)) (choices ^ count >= (2 :: Integer) ^ (128 :: Int) && count <= 32)
+          [place 0, place (choices - 1), place choices] @?= [(2, 1), (rows, columns), (2, 1)]
+          let some = [place number | number <- take 5000 [0 ..], number < choices]
+          Set.size (Set.fromList some) @?= length some
+          assertBool "a place outside" (all (\(line, column) -> line >= 2 && line <= rows && column >= 1 && column <= columns) some)
+  , testCase "no places without a usable size or without enough random bytes" $ do
+      let size = Just (100, 40)
+      forM_ ["/dev/null", "/there/is/none", "/"] $ \source ->
+        drawPlaces source size >>= (@?= Left "the system gave no random numbers")
+      forM_ [Nothing, Just (0, 0), Just (100, 1)] $ \bad ->
+        drawPlaces "/dev/urandom" bad >>= (@?= Left "the size of the terminal is unknown or too small")
+      drawPlaces "/dev/zero" size >>= (@?= Right (replicate 11 (2, 1)))
+      one <- drawPlaces "/dev/urandom" size
+      other <- drawPlaces "/dev/urandom" size
+      assertBool "the same places twice" (one /= other)
   ]
 
 maskingTests :: TestTree

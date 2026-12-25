@@ -6,7 +6,7 @@ import Data.ByteString (ByteString)
 import qualified Data.ByteString.Char8 as C
 import System.IO (hFlush, hGetEncoding, stdout)
 import Concurrency (runBounded)
-import OS (getFreshKey)
+import OS (getKeyAtQuestion)
 import Publish.Decide
 import Publish.Git
 import Publish.Model
@@ -18,8 +18,9 @@ import Static (clearScreen)
 data Confirmed = Confirmed Inclusion [(FilePath, Decision)]
 
 -- | Asks until the user confirms or cancels. Every preview is made from a fresh look at the same repositories, and
--- every question waits for a key that was pressed after it had appeared.
-confirm :: Git -> Int -> Charset -> [(FilePath, String)] -> ByteString -> IO (Maybe Confirmed)
+-- every question waits for a key that was pressed after it had appeared. Without a confirmation there are lines that
+-- say so.
+confirm :: Git -> Int -> Charset -> [(FilePath, String)] -> ByteString -> IO (Either [String] Confirmed)
 confirm how limit charset repositories message = ask TrackedOnly
   where
     ask inclusion = do
@@ -33,13 +34,15 @@ confirm how limit charset repositories message = ask TrackedOnly
           named = zipWith (\(_, name) (_, decision) -> (name, decision)) repositories decisions
       putStr clearScreen
       forM_ (previewLines charset inclusion message named) putStrLn
-      putStr (questionLine inclusion count)
-      key <- getFreshKey
+      answer <- getKeyAtQuestion (putStr (questionLine inclusion count))
       putStrLn ""
-      case answerFor (count > 0) key of
-        Confirm         -> return (Just (Confirmed inclusion decisions))
-        SwitchUntracked -> ask (if inclusion == TrackedOnly then WithUntracked else TrackedOnly)
-        Cancel          -> return Nothing
+      case answerFor (count > 0) <$> answer of
+        Right Confirm         -> return (Right (Confirmed inclusion decisions))
+        Right SwitchUntracked -> ask (if inclusion == TrackedOnly then WithUntracked else TrackedOnly)
+        Right Cancel          -> return (Left ["Commit & Push cancelled. Nothing was changed."])
+        Left reason           -> return (Left
+          [ "Commit & Push refused: " ++ reason ++ ". Nothing was changed."
+          , "On Linux the terminal has to report that it received the question before a key can answer it." ])
 
 -- | What can be printed without an error.
 terminalCharset :: IO Charset

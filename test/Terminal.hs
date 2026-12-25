@@ -8,6 +8,7 @@ module Terminal
   ( Terminal, onTerminal
   , send, waitFor, waitForAll, waitKeySign, waitKeyRead, waitLineRead, quietFor, waitExit, closeTerminal, interrupt
   , echoing, ownedProgram
+  , waitAnswered, withholdAnswers, waitRequest, answerWith, readUpTo
   , screen, transcript, plain
   ) where
 
@@ -42,6 +43,10 @@ data Terminal = Terminal
   , program :: ProcessHandle
   , seen    :: IORef ByteString      -- ^ everything the program wrote
   , asked   :: IORef Int             -- ^ how much of it had been written when the last key was sent
+  , searched :: IORef Int            -- ^ how much of it was searched for requests to this terminal
+  , requestEnd :: IORef Int          -- ^ where the last request ended
+  , withheld :: IORef Bool           -- ^ requests are not answered but kept
+  , unanswered :: IORef (Maybe [ByteString])  -- ^ the reports that the last request is waiting for
   }
 
 -- | Runs a program with a new pseudo-terminal as its controlling terminal, ends it afterwards. The new process starts as
@@ -61,7 +66,7 @@ onTerminal environment directory executable arguments action =
           (_, _, _, handle) <- createProcess (proc self ("--exec-on-terminal" : name : executable : arguments))
             { cwd = Just directory, env = Just environment, close_fds = True, new_session = True }
           Terminal masterEnd <$> newIORef False <*> pure slaveEnd <*> newIORef False <*> pure handle
-            <*> newIORef "" <*> newIORef 0)
+            <*> newIORef "" <*> newIORef 0 <*> newIORef 0 <*> newIORef 0 <*> newIORef False <*> newIORef Nothing)
         `onException` (closeFd slaveEnd >> closeFd masterEnd)
     started terminal = do
       -- This end stays open until the program has its own, so that the terminal does not count as closed.
@@ -87,15 +92,103 @@ closeOnce done end = do
 
 -- | Reads what is there, waiting up to the given number of milliseconds for something to come.
 pump :: Terminal -> Double -> IO ()
-pump terminal milliseconds = do
+pump terminal = readSome terminal 65536
+
+readSome :: Terminal -> Int -> Double -> IO ()
+readSome terminal most milliseconds = do
   isClosed <- readIORef (closed terminal)
   unless isClosed $ do
     ready <- timeout (max 1 (round (milliseconds * 1000))) (threadWaitRead (master terminal))
     when (isJust ready) $ do
-      chunk <- try (B.createAndTrim 65536 (\buffer -> fromIntegral <$> fdReadBuf (master terminal) (castPtr buffer) 65536))
+      chunk <- try (B.createAndTrim most (\buffer -> fromIntegral <$> fdReadBuf (master terminal) (castPtr buffer) (fromIntegral most)))
       case chunk :: Either IOException ByteString of
-        Right bytes -> modifyIORef' (seen terminal) (<> bytes)
+        Right bytes -> modifyIORef' (seen terminal) (<> bytes) >> serve terminal
         Left _      -> return ()
+
+-- ---------------------------------------------------------------------------
+-- What a terminal answers
+
+data Asked = NoRequest | Unfinished | Request [ByteString] Int
+
+-- | The one request this terminal knows, if the text begins with it: save the cursor, move it to a place and ask where
+-- it is, any number of times, put it back. With it come the reports, one for each time, and its length. Anything else
+-- is output like any other.
+requestAt :: ByteString -> Asked
+requestAt text
+  | text `B.isPrefixOf` "\ESC7" = Unfinished
+  | Just body <- B.stripPrefix "\ESC7" text = case B.breakSubstring "\ESC8" body of
+      (moves, end)
+        | not (B.null end) -> maybe NoRequest (\reports -> Request reports (B.length moves + 4)) (reportsFor moves)
+        | B.length body < 2000 && C.all (`elem` ("\ESC[0123456789;Hn" :: String)) body -> Unfinished
+      _ -> NoRequest
+  | otherwise = NoRequest
+  where
+    reportsFor moves
+      | B.null moves = Nothing
+      | otherwise = go moves
+    go "" = Just []
+    go moves = do
+      (row, more) <- B.stripPrefix "\ESC[" moves >>= number
+      (column, rest) <- B.stripPrefix ";" more >>= number
+      following <- B.stripPrefix "H\ESC[6n" rest
+      (("\ESC[" <> row <> ";" <> column <> "R") :) <$> go following
+    number digits = case C.span (`elem` ("0123456789" :: String)) digits of
+      ("", _) -> Nothing
+      found   -> Just found
+
+-- | Answers the requests in what was read, in order, unless a test withholds that.
+serve :: Terminal -> IO ()
+serve terminal = do
+  text <- readIORef (seen terminal)
+  from <- readIORef (searched terminal)
+  let (before, rest) = C.break (== '\ESC') (B.drop from text)
+      at = from + B.length before
+  if B.null rest then writeIORef (searched terminal) at else case requestAt rest of
+    Unfinished -> writeIORef (searched terminal) at
+    NoRequest -> writeIORef (searched terminal) (at + 1) >> serve terminal
+    Request reports size -> do
+      writeIORef (searched terminal) (at + size)
+      writeIORef (requestEnd terminal) (at + size)
+      kept <- readIORef (withheld terminal)
+      writeIORef (unanswered terminal) (if kept then Just reports else Nothing)
+      unless kept $ answerWith terminal (B.concat reports)
+      serve terminal
+
+-- | Sends what is not a key of the user, such as an answer.
+answerWith :: Terminal -> ByteString -> IO ()
+answerWith terminal = writeAll (master terminal)
+
+-- | From now on requests are answered or kept.
+withholdAnswers :: Terminal -> Bool -> IO ()
+withholdAnswers terminal = writeIORef (withheld terminal)
+
+-- | Waits for a request that is kept, and returns the reports that would answer it.
+waitRequest :: Terminal -> IO [ByteString]
+waitRequest terminal = do
+  waitOn terminal "a request to the terminal" (isJust <$> readIORef (unanswered terminal))
+  reports <- readIORef (unanswered terminal)
+  writeIORef (unanswered terminal) Nothing
+  return (concat reports)
+
+-- | Waits until a request that came after the last key has been answered: from then on a key counts.
+waitAnswered :: Terminal -> IO ()
+waitAnswered terminal = waitOn terminal "a request that is answered" $ do
+  end <- readIORef (requestEnd terminal)
+  key <- readIORef (asked terminal)
+  open <- readIORef (unanswered terminal)
+  return (end > key && not (isJust open))
+
+-- | Reads single bytes until the output ends with the text. What follows stays unread.
+readUpTo :: Terminal -> ByteString -> IO ()
+readUpTo terminal text = getMonotonicTime >>= go
+  where
+    go start = do
+      have <- readIORef (seen terminal)
+      unless (text `B.isSuffixOf` have) $ do
+        now <- getMonotonicTime
+        when (now - start > deadlineSeconds) $
+          assertFailure ("waited in vain to read up to " ++ show text ++ "; the terminal ends with:\n" ++ C.unpack (C.takeEnd 3000 (plain have)))
+        readSome terminal 1 1 >> go start
 
 deadlineSeconds :: Double
 deadlineSeconds = 30
@@ -163,11 +256,12 @@ send :: Terminal -> ByteString -> IO ()
 send terminal keys = do
   text <- readIORef (seen terminal)
   writeIORef (asked terminal) (B.length text)
-  go keys
-  where
-    go bytes = unless (B.null bytes) $ do
-      count <- B.unsafeUseAsCStringLen bytes (\(buffer, size) -> fdWriteBuf (master terminal) (castPtr buffer) (fromIntegral size))
-      go (B.drop (fromIntegral count) bytes)
+  writeAll (master terminal) keys
+
+writeAll :: Fd -> ByteString -> IO ()
+writeAll end bytes = unless (B.null bytes) $ do
+  count <- B.unsafeUseAsCStringLen bytes (\(buffer, size) -> fdWriteBuf end (castPtr buffer) (fromIntegral size))
+  writeAll end (B.drop (fromIntegral count) bytes)
 
 -- | Reads for the given time; for statements that something does not happen.
 quietFor :: Terminal -> Double -> IO ()
@@ -203,11 +297,12 @@ screen terminal = plain . snd . B.breakEnd (== 0) . marked <$> readIORef (seen t
       (before, rest) | B.null rest -> [before]
                      | otherwise   -> before : pieces (B.drop 7 rest)
 
--- | Text without colours and carriage returns.
+-- | Text without colours, carriage returns and requests to the terminal, which show nothing.
 plain :: ByteString -> ByteString
 plain text = case C.break (== '\ESC') text of
   (before, rest)
     | B.null rest -> clean before
+    | Request _ size <- requestAt rest -> clean before <> plain (B.drop size rest)
     | "\ESC[" `B.isPrefixOf` rest, (_, final) <- C.span (`elem` ("0123456789;" :: String)) (B.drop 2 rest)
     , Just ('m', more) <- C.uncons final -> clean before <> plain more
     | otherwise -> clean before <> "\ESC" <> plain (B.drop 1 rest)

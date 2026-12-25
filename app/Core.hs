@@ -304,8 +304,8 @@ commitAndPush candidates = do
           limit <- liftIO $ jobCap (options state)
           answer <- liftIO $ confirm how limit charset names messageBytes
           case answer of
-            Nothing -> notify ["Commit & Push cancelled. Nothing was changed."]
-            Just confirmed -> do
+            Left why -> notify why
+            Right confirmed -> do
               carryOut charset how messageBytes names confirmed
               return (Just candidates)
 
