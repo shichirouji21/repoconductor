@@ -12,7 +12,7 @@ python3 ci/verify.py
 
 It takes a few minutes and goes through these steps:
 
-1. Build the program and the test suite from scratch in a temporary directory. A compiler message that is not on the list of known ones is a failure.
+1. Build the program and the test suite from scratch in a temporary directory. The log must show GHC compiling both entry points. Project warnings fail the build.
 2. Check `--version`, `--help` and the refusal of an unknown option.
 3. Run the whole suite against the program it has just built, then run a selection a second time: the timing-sensitive tests, and one that has failed once without a known cause.
 4. Compare the results with the list of tests. A test without a result, a skipped test or a result that is not on the list is a failure.
@@ -26,7 +26,7 @@ A CI job runs the same script with stricter input. It insists on a clean checkou
 
 You need:
 
-- GHC and Cabal on your `PATH`. CI uses GHC 9.10.3 and Cabal 3.18.1.0. With another GHC the known compiler messages can differ, and the check then fails.
+- GHC and Cabal on your `PATH`. CI uses GHC 9.10.3 and Cabal 3.18.1.0. Another compiler version may issue different warnings.
 - A Git that knows the reftable format and `git refs migrate`. The script tries both before it builds anything.
 - Python 3.9 or later. The flake does not name it for the development shell, so use the one of your system.
 - The locale `en_US.UTF-8`, on Linux also `C.UTF-8`.
@@ -46,9 +46,11 @@ One of them applies to macOS only and is skipped on Linux.
 
 The suite and the program under test get an environment made from nothing: a temporary home, their own Git configuration, and remotes that are local directories. Git may use the file protocol only. A test fails before it starts the program if it cannot establish that every repository and remote lies inside the temporary directory.
 
+The [local tag tests](tags.md) use private stores. They make two editors contend for the same lock and stop a writer just before or after it replaces the file. They then check which labels survived. They need a local filesystem with directory birth times and a user subject to ordinary file permissions.
+
 ### The question before a publication
 
-Keys typed before the question of Commit & Push must not answer it. On macOS the system tells when the terminal has received the question. On Linux it does not, so the program asks the terminal itself. The group `reader for Linux` tests that part on macOS as well. Two cases that need it in the whole program run on Linux only, so the suite has two more cases there.
+Commit & Push and the review of old tags both require a fresh key at the question. On macOS the system tells when the terminal has received the question. On Linux it does not, so the program asks the terminal itself. The group `reader for Linux` tests that part on macOS as well. Two cases that need it in the whole program run on Linux only, so the suite has two more cases there.
 
 ### Open files and leftover processes
 
@@ -103,5 +105,5 @@ Near the end of the step **Build and test** there is a JSON block, `Verification
 
 - **A test is added:** raise the number of its group in `LEAST_CASES` in `ci/verify.py`. The check fails when a group has fewer tests than that, so a lost test is noticed.
 - **A test depends on timing, or failed without a known cause:** add it to `AGAIN` in the same file, so that it runs twice.
-- **A known compiler message is fixed:** remove it from `KNOWN_WARNINGS`. The check expects the known messages, because a build that shows none of them may have lost its output.
+- **Compiler output changes.** Keep both entry points in `ENTRY_POINTS` aligned with the Cabal components. The project build treats warnings as errors. The verifier also checks the captured diagnostics. Its tests use a synthetic warning list to exercise the count checks.
 - **GHC, Cabal or a dependency is updated:** change the versions in the workflow file together with the flake, so that both keep using the same ones.

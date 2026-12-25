@@ -76,6 +76,8 @@ Selected: 3 of 4 repositories. Dirty includes 2 without a current comparison.
 (F)etch, (P)ull, (S)witch, (C)ommit & Push, (L)azygit, (M)anual
 ```
 
+[Local tag filters](tags.md) exclude rows whose labels are unavailable. Before starting a tag-filtered action in each directory, RepoConductor checks that the directory still matches the scan. Update checks hidden rows too.
+
 The branch filter compares with the text in `Branch`: the branch, the tag, or `HEAD` for a detached `HEAD` without a tag. It never compares with the status words.
 
 ## Which repository Git works on

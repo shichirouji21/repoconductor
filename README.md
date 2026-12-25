@@ -225,7 +225,7 @@ sudo install -Dm644 completions/repoconductor.fish /usr/share/fish/vendor_comple
 | `->` | Commits ahead of upstream. |
 | `M` | Modified, added, deleted, untracked, or otherwise changed files. |
 | `Job` | During work, shows `wait`, `run`, `ok`, `warn`, or `err`. At the menu, `err` marks a retained action or status failure. `warn` marks a successful action with an output capture warning when no retained failure takes precedence. |
-| `Tag` | Local RepoConductor tags assigned to the repository. |
+| `Tag` | Local RepoConductor labels. Check the message or Details if the column shows `?`. |
 
 `ok` means that the last status succeeded and found a branch without local changes or an unfinished operation, neither ahead of nor behind its upstream. The upstream is the one you last fetched, not the current state of the server. Other states are named, such as `no upstream`, `detached`, `merge` or `unmerged 2`. In the number columns `-` means that there is nothing to compare with, and `?` that nothing was measured. [What the status says](docs/status.md) lists every state and what a status looks at.
 
@@ -244,7 +244,7 @@ After startup or other work, wait for the next menu before pressing a key. RepoC
 | `F` | Open filters. |
 | `A` | Open actions. |
 | `U` | Refresh the status of every repository found by the scan, including any that a filter hides. Does not fetch. |
-| `T` | Add, remove, or clear RepoConductor tags. |
+| `T` | Add, remove or clear local tags, or review old labels with `V`. |
 | `Q` | Quit. |
 
 ### Filters
@@ -352,26 +352,11 @@ RepoConductor never sets an upstream or picks a remote for you.
 
 ## Tags
 
-RepoConductor tags are local labels for grouping repositories. They are separate from Git tags.
+RepoConductor keeps local labels in `~/.config/repoconductor/tags.shi`, separate from Git tags. Opening the dashboard leaves the store alone. Use `T` to check the selected count, then `A` to add, `R` to remove or `C` to clear. To find work projects, try `F` then `T` and enter `work !archive`.
 
-Examples:
+**Close older copies of RepoConductor before you edit tags.** Starting one can overwrite your converted labels. In this unreleased build, use `T` then `V` to review old labels and confirm which directory owns them. An edit that converts the file makes a private backup. Tag filters exclude unavailable or unresolved rows, even for an exclusion like `!archive`.
 
-```text
-work
-haskell
-client-a
-archive
-```
-
-Use tags to filter and act on meaningful groups of repositories, such as all work projects or all Haskell projects.
-
-Tag data is stored at:
-
-```text
-~/.config/repoconductor/tags.shi
-```
-
-Tags are keyed by absolute repository path, so repositories with the same directory name do not collide.
+You see the same labels whichever path you use to open a working directory. Linked worktrees and different clones keep their own. If a directory changes during a session, reopen the dashboard. See [Local tags and recovery](docs/tags.md) for directory requirements, concurrent edits, conflicts and how to recover without losing later changes.
 
 ## Notes
 

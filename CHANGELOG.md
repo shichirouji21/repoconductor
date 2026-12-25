@@ -1,4 +1,7 @@
 ## Unreleased
+* Read local tags without changing the file. Serialize edits across windows and publish complete files by atomic replacement
+* Bind labels to working directories and review old records with `T` then `V`. Conversion saves a backup. Older builds can overwrite the new format, so close them before editing
+* Exclude unresolved rows from tag filters and refuse tag-filtered work when a directory changes. See [Local tags and recovery](docs/tags.md)
 * Add a `Status` column. `ok` now appears only after a successful status of a clean branch that is in sync with its upstream, as last fetched, and has no unfinished operation. Other states are named, such as `no upstream`, `detached`, `merge` or `not read`
 * Mark a row as `stale` when its status fails, and keep the last reading. A repository whose status never succeeded reads `failed`
 * Dirty shows every repository that is not `ok`, so bulk actions under Dirty can reach more repositories than before. A line after `A` and `T` says how many are selected
