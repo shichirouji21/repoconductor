@@ -2,9 +2,9 @@
 
 -- | One look at a repository for the dashboard, and the check that Git works on the directory that was selected.
 --
--- A look runs two Git commands, and at most two more where the first answers leave something open: which branch or tag
--- a HEAD in parentheses is, or whether a branch without an upstream in the status has one configured. With references
--- outside of files there are two more for the operations.
+-- A look runs two Git commands. Where they leave something open there are more: one asks whether a branch without an
+-- upstream in the status has one configured, and up to three what a HEAD in parentheses is, whether it has an exact tag
+-- and which. With references outside of files there are two more for the operations.
 module Measure (measure, Scope(..), ownRepository, troubleReport) where
 
 import Control.Exception (IOException, try)

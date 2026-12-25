@@ -97,6 +97,29 @@ stateTests = testGroup "states"
         filterBy terminal "b" "upstream"
         namesOf terminal >>= (@?= [])
         recordedCalls sandbox >>= (@?= [])
+  , testCase "changes that settings hide from Git's status are under Dirty, and an error of an action alone is not" $ withSandbox $ \sandbox -> do
+      [quiet, whole, outer, _] <- mapM (newRepo sandbox) ["quiet", "whole", "outer", "synced"]
+      forM_ [(quiet, "no"), (whole, "all")] $ \(repo, mode) -> do
+        _ <- fixtureGit sandbox (repoPath repo) ["config", "status.showUntrackedFiles", mode]
+        forM_ ["one", "two"] $ \name -> write (repoPath repo) ("dir/" ++ name) "new\n"
+      withSubmodule sandbox (repoPath outer)
+      _ <- fixtureGit sandbox (repoPath outer) ["push", "-q"]
+      _ <- fixtureGit sandbox (repoPath outer) ["config", "submodule.sub.ignore", "all"]
+      write (repoPath outer) "sub/a" "inside\n"
+      forM_ [quiet, outer] $ \repo -> fixtureGit sandbox (repoPath repo) ["status", "--porcelain"] >>= (@?= "")
+      withProduct sandbox [] $ \terminal -> do
+        menu terminal
+        toggleDirty terminal
+        rowsOf terminal >>= (@?= [["outer", "main", "changed", "1"], ["quiet", "main", "changed", "1"], ["whole", "main", "changed", "1"]])
+        manualByMenu terminal "echo ran > ../../ran-$(basename \"$PWD\")"
+        forM_ [("outer", True), ("quiet", True), ("whole", True), ("synced", False)] $ \(name, expected) ->
+          doesFileExist (sandboxRoot sandbox </> "ran-" ++ name) >>= (@?= expected)
+        clearFilters terminal >> filterBy terminal "n" "synced"
+        manualByMenu terminal "echo 'fatal: only the action' >&2; exit 4"
+        rowsOf terminal >>= (@?= [["synced", "main", "ok", "err"]])
+        toggleDirty terminal
+        rowsOf terminal >>= (@?= [])
+        settled terminal ["synced | Manual | err", "fatal: only the action"]
   , testCase "what the row says does not decide what is published" $ withSandbox $ \sandbox -> do
       path <- diverged sandbox [] "repo"
       write path "b" "ours\n" >> commitAll sandbox path "to publish"
@@ -168,6 +191,29 @@ freshnessTests = testGroup "freshness"
           settled terminal ["repo | Manual | err"]
           frame <- screen terminal
           assertBool (C.unpack frame) (not ("Status | err" `B.isInfixOf` frame))
+  , testCase "one warning that every status shares leaves no row current, and U writes to no index" $ withSandbox $ \sandbox -> do
+      repos <- mapM (newRepo sandbox) ["alpha", "beta"]
+      installGitWrapper sandbox
+        [ "if [ \"$1\" = status ] && [ -f \"$root/warns\" ]; then echo 'warning: a setting of yours is deprecated' >&2; fi" ]
+      withProduct sandbox [] $ \terminal -> do
+        menu terminal
+        toggleDirty terminal
+        namesOf terminal >>= (@?= [])
+        forM_ repos $ \repo -> mapM_ (touch . (repoPath repo </>)) ["a", "b"]
+        before <- mapM (snapshotWithGitDirectory sandbox . repoPath) repos
+        writeFile (sandboxRoot sandbox </> "warns") ""
+        update terminal
+        rowsOf terminal >>= (@?= [["alpha", "main", "stale", "err"], ["beta", "main", "stale", "err"]])
+        settled terminal ["alpha | Status | err", "beta | Status | err", "Status may be incomplete: Git wrote to stderr", "a setting of yours is deprecated"]
+        removeFile (sandboxRoot sandbox </> "warns")
+        update terminal
+        namesOf terminal >>= (@?= [])
+        after <- mapM (snapshotWithGitDirectory sandbox . repoPath) repos
+        forM_ (zip before after) $ uncurry (assertUnchanged "a repository that was only looked at")
+        -- The same files make Git alone write.
+        forM_ repos $ \repo -> fixtureGit sandbox (repoPath repo) ["status"]
+        written <- mapM (snapshotWithGitDirectory sandbox . repoPath) repos
+        assertBool "the fixture would show a write" (all not (zipWith (==) after written))
   , testCase "U measures what the filters hide: a new change appears, and a hidden failure is reported" $ withSandbox $ \sandbox -> do
       repos <- mapM (newRepo sandbox) ["alpha", "beta", "gamma"]
       marker <- failingStatus sandbox "*/alpha"

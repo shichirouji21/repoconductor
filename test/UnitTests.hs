@@ -184,14 +184,14 @@ parserTests = testGroup "Git's output"
           copy = "2 C. N... 100644 100644 100644 " <> object64 <> " " <> object64 <> " C75 copied\toriginal"
           linesOf rows = B.intercalate "\n" rows <> "\n"
           invalid = Left "git status: unexpected record"
-      parseStatusSummary (linesOf (actual ++ [rename, copy, "! ignored"])) 
+      parseStatusSummary (linesOf (actual ++ [rename, copy, "! ignored"]))
         @?= Right (Summary "main" object64 Nothing Nothing 5 1)
       parseStatusSummary (linesOf (actual ++ ["fatal: not a change"])) @?= invalid
       parseStatusSummary (linesOf actual <> "fatal: unfinished") @?= Left "git status: incomplete records"
       parseStatusSummary (linesOf (actual ++ [B.takeWhile (/= 9) rename])) @?= invalid
       parseStatusSummary (linesOf (actual ++ [ordinary object40 <> "wrong width"])) @?= invalid
       parseStatusSummary (linesOf (actual ++ ["# branch.ab ++5 -0"])) @?= Left "git status: unexpected ahead and behind counts"
-      parseStatusSummary (linesOf ["# branch.oid (initial)", "# branch.head main"]) 
+      parseStatusSummary (linesOf ["# branch.oid (initial)", "# branch.head main"])
         @?= Right (Summary "main" "(initial)" Nothing Nothing 0 0)
       parseStatusSummary (linesOf ["# branch.oid " <> object40, "# branch.head (detached)"])
         @?= Right (Summary "(detached)" object40 Nothing Nothing 0 0)
