@@ -1,7 +1,7 @@
 -- | The live name changes at exactly one rename. Only the editor holds the
 -- parent lock. A reader keeps its own open file across a replacement.
 module Tags.Store
-  ( entry, readStore, readExactly, transact, Change(..), Stage(..), Result(..) ) where
+  ( entry, readStore, readExactly, transact, transactWith, CopyOps(..), Change(..), Stage(..), Result(..) ) where
 
 import Control.Concurrent (threadDelay)
 import Control.Exception (IOException, bracket, bracket_, catch, finally, mask, mask_, try)
@@ -160,8 +160,18 @@ acquire tell fd = do
           loop False
   loop True
 
+-- | The operations that can report a late write error. Close consumes the
+-- descriptor even on failure. Production callers always use 'transact'.
+data CopyOps = CopyOps
+  { syncCopy :: FilePath -> Fd -> IO ()
+  , closeCopy :: FilePath -> Fd -> IO ()
+  }
+
 transact :: (Stage -> IO ()) -> FilePath -> (Maybe ByteString -> IO (Maybe Change)) -> IO Result
-transact tell path decide = mask $ \restore -> do
+transact = transactWith (CopyOps (const syncFile) (const closeFd))
+
+transactWith :: CopyOps -> (Stage -> IO ()) -> FilePath -> (Maybe ByteString -> IO (Maybe Change)) -> IO Result
+transactWith ops tell path decide = mask $ \restore -> do
   committed <- newIORef False
   problems <- newIORef []
   let note e = modifyIORef' problems (show (e :: IOException) :)
@@ -188,12 +198,12 @@ transact tell path decide = mask $ \restore -> do
                 checkProtection stage
               case original of
                 Just (_,raw) | backup change ->
-                  withCopy cleanup tell (return False) dir "original" raw Nothing $ \temp -> do
+                  withCopy ops cleanup tell (return False) dir "original" raw Nothing $ \temp -> do
                     let name = parent </> ("tags.shi.backup-" ++ takeFileName dir)
                     createLink temp name
                     tell BackupReady
                 _ -> return ()
-              withCopy cleanup tell (readIORef committed) dir "candidate" (output change) (fst <$> original) $ \temp -> do
+              withCopy ops cleanup tell (readIORef committed) dir "candidate" (output change) (fst <$> original) $ \temp -> do
                 tell Staged
                 recheck change
                 mask_ $ do
@@ -220,9 +230,9 @@ owned mode s = do
 
 -- Every payload is inside a fresh, checked 0700 directory even when the
 -- final mode is less restrictive. A failed exclusive create owns no name.
-withCopy :: (IO () -> IO ()) -> (Stage -> IO ()) -> IO Bool -> FilePath -> FilePath
+withCopy :: CopyOps -> (IO () -> IO ()) -> (Stage -> IO ()) -> IO Bool -> FilePath -> FilePath
          -> ByteString -> Maybe FileStatus -> (FilePath -> IO ()) -> IO ()
-withCopy cleanup tell published dir name bytes metadata use = mask $ \restore -> do
+withCopy ops cleanup tell published dir name bytes metadata use = mask $ \restore -> do
   let path = dir </> name
       remove = do
         moved <- published
@@ -248,9 +258,9 @@ withCopy cleanup tell published dir name bytes metadata use = mask $ \restore ->
             unless (fileGroup actual == fileGroup old) $ fail "tag group would change"
             checkProtection fd
         tell (Syncing path)
-        syncFile fd
+        syncCopy ops name fd
   fd <- openPrivate path
-  (do restore (fill fd) `finally` closeFd fd
+  (do restore (fill fd) `finally` closeCopy ops name fd
       restore $ do
         tell (Closed path)
         verified <- readRegular False path

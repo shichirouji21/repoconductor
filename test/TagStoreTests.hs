@@ -21,7 +21,7 @@ import Tags.Format
 import System.Posix.IO (closeFd)
 import qualified Tags.Names as Names
 import qualified Data.Set as S
-import Tags.Native (openInput, openDirectory, tryLock)
+import Tags.Native (fingerprint, openInput, openDirectory, syncFile, tryLock)
 import Tags.Store
 import Test.Tasty hiding (after)
 import Test.Tasty.HUnit
@@ -557,4 +557,64 @@ publication = testGroup "publication"
           edit quiet f roots [r] (AddTag "x") >>= (@?= Saved [])
       | name <- ["candidate","original"]
       , (operation,at) <- [("creation",Created),("partial write",Partial),("fsync",Syncing),("late close",Closed)] ]
+  , testGroup "operation results" $
+      testCase "successful sync and close for each file" (operationResult Nothing) :
+      [testCase (name ++ " reports " ++ op ++ " failure") (operationResult (Just (name,op)))
+      | name <- ["original","candidate"], op <- ["sync","close"]]
   ]
+
+-- Model an error returned by an operation after the OS has consumed the
+-- bytes or descriptor. Record disposal even on sync failure. A second
+-- close is a test failure before it can touch a recycled descriptor.
+operationResult :: Maybe (FilePath,String) -> Assertion
+operationResult fault = fixture $ \r file -> do
+  let old = "outside/keep\n"
+      parent = takeDirectory file
+  B.writeFile file old
+  before <- getFileStatus file
+  identity <- fingerprint r
+  let proposed = [Pending Slash "outside" ["keep"], Bound r identity ["new"]]
+  bytes <- either assertFailure return (encodeStore proposed)
+  events <- newIORef []
+  stages <- newIORef []
+  let operate op real name fd = do
+        let key = (name,op)
+        seen <- readIORef events
+        when (key `elem` seen) (assertFailure ("duplicate operation " ++ show key))
+        modifyIORef' events (++ [key])
+        () <- real fd
+        when (Just key == fault) (fail ("late failure of " ++ show key))
+      ops = CopyOps (operate "sync" syncFile) (operate "close" closeFd)
+      record stage = modifyIORef' stages (++ [stage])
+      prepare raw = do
+        raw @?= Just old
+        let check = when (fault /= Nothing) $
+              assertFailure "publication attempted after injected operation failure"
+        return (Just (Change bytes True check))
+      both name = [(name,"sync"),(name,"close")]
+      reachedCandidate = fmap fst fault /= Just "original"
+  answer <- transactWith ops record file prepare
+  readIORef events >>= (@?= both "original" ++ [op | reachedCandidate, op <- both "candidate"])
+  points <- readIORef stages
+  length (filter (== Published) points) @?= if fault == Nothing then 1 else 0
+  length (filter (== BackupReady) points) @?= if reachedCandidate then 1 else 0
+  case fault of
+    Nothing -> do
+      answer @?= Saved []
+      B.readFile file >>= (@?= bytes)
+    Just failed -> do
+      case answer of
+        NotSaved why -> assertBool why (("late failure of " ++ show failed) `isInfixOf` why)
+        _ -> assertFailure ("operation failure lost: " ++ show answer)
+      fileID <$> getFileStatus file >>= (@?= fileID before)
+      B.readFile file >>= (@?= old)
+  bracket (openDirectory parent) closeFd tryLock >>= (@?= True)
+  children <- listDirectory parent
+  filter (".tags-" `isPrefixOf`) children @?= []
+  let backups = filter ("tags.shi.backup-" `isPrefixOf`) children
+  length backups @?= if reachedCandidate then 1 else 0
+  forM_ backups $ \p -> B.readFile (parent </> p) >>= (@?= old)
+  roots <- scan [r]
+  edit quiet file roots [r] (AddTag "retry") >>= (@?= Saved [])
+  labels file r >>= (@?= Right (["new" | fault == Nothing] ++ ["retry"]))
+  forM_ backups $ \p -> B.readFile (parent </> p) >>= (@?= old)
