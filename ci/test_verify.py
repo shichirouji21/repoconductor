@@ -5,11 +5,13 @@ import contextlib
 import io
 import os
 import pathlib
+import re
 import shutil
 import signal
 import subprocess
 import sys
 import tempfile
+import textwrap
 import time
 import unittest
 from unittest import mock
@@ -549,7 +551,7 @@ class Runs(unittest.TestCase):
         self.assertIn(f"Kept: {subject.place}\n", said.getvalue())
         shutil.rmtree(subject.place)
 
-    def whole(self, first):
+    def whole(self, first, total=1980):
         """The whole verification after the build, with a stand-in that writes down how it was called."""
         script = """echo "$*" >> calls
 case "$*" in *--list-tests*) cat names; exit 0;; esac
@@ -560,8 +562,10 @@ case "$*" in *--list-tests*) cat names; exit 0;; esac
             with mock.patch.multiple(subject, source=lambda: {}, surroundings=lambda: None, build=lambda: (work / "program", work / "suite"),
                                      program_itself=lambda _: "repoconductor 1.4.0"), \
                     mock.patch.multiple(verify, judge_inventory=lambda _: [], chosen=lambda names: (names, []), PATIENCE=0):
-                subject.options.suite_limit = 3
-                subject.verify()
+                subject.options.suite_limit = 3 if total == 1980 else 1000
+                subject.ending = time.monotonic() + total
+                with contextlib.suppress(verify.Unusable):
+                    subject.verify()
             calls = (work / "calls").read_text().splitlines()
             return ["list" if "--list-tests" in call else "run" for call in calls], subject.problems, verify.settle(subject.place, 30)
 
@@ -573,6 +577,19 @@ case "$*" in *--list-tests*) cat names; exit 0;; esac
         self.assertEqual(problems[1:], ["second run: not started, because the first one was ended or left processes"])
         calls, problems, _ = self.whole("exec sleep 30\n")
         self.assertEqual((calls, problems[0]), (["list", "run"], "whole suite: the suite did not end in time"))
+
+    def test_the_limit_for_all_steps_ends_the_suite_and_starts_nothing_more(self):
+        began = time.monotonic()
+        calls, problems, _ = self.whole("head -5 report; exec sleep 60\n", total=3)
+        self.assertLess(time.monotonic() - began, 20)
+        self.assertEqual((calls, problems[0]), (["list", "run"], "whole suite: the suite did not end in time"))
+        self.assertIn("second run: not started, because the first one was ended or left processes", problems)
+        with verification("") as (subject, _, said):
+            subject.ending = time.monotonic() - 1
+            self.assertRaisesRegex(verify.Unusable, "the time limit of 1980 seconds for the build and the tests is reached", subject.ask, "true")
+            subject.failed("found before")
+            self.assertFalse(subject.close())  # the report does not depend on time that is left
+            self.assertRegex(said.getvalue(), r"Verification record\n(.*\n)*FAILED: found before\nOutcome: failed\n$")
 
     def test_both_runs_are_kept_after_an_ordinary_failure(self):
         calls, problems, _ = self.whole("cat report; exit 4\n")
@@ -598,6 +615,110 @@ class Steps(unittest.TestCase):
 
 def commit(git, message):
     git("-c", "user.name=x", "-c", "user.email=x@example.invalid", "commit", "-q", "--allow-empty", "-m", message)
+
+
+class Workflow(unittest.TestCase):
+    """Runs the steps of the workflow as they are written there, in the shell that a runner uses for them. The programs
+    they call are stand-ins: PATH leads to nothing else."""
+    text = (pathlib.Path(__file__).resolve().parent.parent / ".github/workflows/verify.yml").read_text()
+
+    def step(self, name):
+        part = self.text.split(f"- name: {name}\n")[1].split("\n      - name: ")[0]
+        return part, textwrap.dedent(part.partition("run: |\n")[2].partition("\n\n")[0]) + "\n"
+
+    def start(self, place, script, programs, **environment):
+        for name, body in programs.items():
+            (place / name).write_text("#!/bin/sh\n" + body)
+            (place / name).chmod(0o755)
+        (place / "step.sh").write_text(script)
+        return verify.start(["/bin/bash", "--noprofile", "--norc", "-eo", "pipefail", place / "step.sh"], place,
+                            {"PATH": str(place), "AT": str(place), **environment}, open(place / "said", "wb"), subprocess.STDOUT)
+
+    def test_what_the_linux_image_lacks_is_there_afterwards_or_the_step_fails(self):
+        update, install, language = "apt-get update", "apt-get install --yes --no-install-recommends libgmp-dev", "locale-gen en_US.UTF-8"
+        script = self.step("Add what the image may lack")[1]
+        self.assertEqual(script.count("sudo "), 3)
+        programs = {
+            "dpkg-query": """[ "$*" = '--show --showformat=${db:Status-Status} libgmp-dev' ] || exit 9; [ -e "$AT/library" ] || exit 1; /bin/cat "$AT/library"
+if [ -e "$AT/library-fails" ]; then exit 7; fi\n""",
+            "locale": '[ "$LC_ALL $*" = "en_US.UTF-8 charmap" ] || exit 9; if [ -e "$AT/language" ]; then echo UTF-8; else echo ANSI_X3.4-1968; echo no >&2; fi; if [ -e "$AT/language-fails" ]; then exit 7; fi\n',
+            "sudo": """echo "$*" >> "$AT/calls"
+case "$*" in "$FAILS"*) exit 42;; esac
+case "$*" in "$WITHOUT_EFFECT"*) exit 0;; esac
+case "$*" in "apt-get install "*) printf installed > "$AT/library";; "locale-gen "*) : > "$AT/language";; esac
+"""}
+        nothing = "nothing"
+        # The files library and language are what the machine has. With library-fails or language-fails the program that
+        # is asked about it prints the right answer and fails.
+        for name, there, fails, without, status, calls in (
+                ("all there", ("installed", True), nothing, nothing, 0, []),
+                ("all missing", (None, False), nothing, nothing, 0, [update, install, language]),
+                ("known to dpkg and not installed", ("config-files", True), nothing, nothing, 0, [update, install]),
+                ("only the locale missing", ("installed", False), nothing, nothing, 0, [language]),
+                ("the update fails", (None, True), "apt-get update", nothing, 42, [update]),
+                ("the installation fails", (None, True), "apt-get install", nothing, 42, [update, install]),
+                ("the installation does nothing", (None, True), nothing, "apt-get install", 1, [update, install]),
+                ("the locale fails", ("installed", False), "locale-gen", nothing, 42, [language]),
+                ("the locale does nothing", ("installed", False), nothing, "locale-gen", 1, [language]),
+                ("dpkg-query says installed and fails", ("installed", True, "library-fails"), nothing, nothing, 7, [update, install]),
+                ("locale says UTF-8 and fails", ("installed", True, "language-fails"), nothing, nothing, 7, [language])):
+            with self.subTest(name), tempfile.TemporaryDirectory() as directory:
+                place = pathlib.Path(directory)
+                if there[0]:
+                    (place / "library").write_text(there[0])
+                for present in (("language",) if there[1] else ()) + there[2:]:
+                    (place / present).touch()
+                child = self.start(place, script, programs, FAILS=fails, WITHOUT_EFFECT=without)
+                self.assertEqual(verify.finish(child, 20), status, (place / "said").read_text())
+                made = (place / "calls").read_text().splitlines() if (place / "calls").exists() else []
+                self.assertEqual(made, calls)
+
+    def test_the_script_is_the_process_that_the_runner_tells_to_stop(self):
+        code = f"""import sys
+sys.path.insert(0, {str(pathlib.Path(verify.__file__).parent)!r})
+import verify
+class StandIn(verify.Verification):
+    def verify(self):
+        self.record["options"] = [self.options.commit, self.options.pull_request_head, self.options.platform, self.options.ghc, len(self.options.cabal_option)]
+        self.run(["/bin/sh", "-c", 'echo $$ > "$0"; exec sleep 60', {{place!r}} + "/started"], "suite", 60)
+verify.Verification = StandIn
+verify.main()"""
+        script = self.step("Build and test")[1]
+        for number in (signal.SIGINT, signal.SIGTERM):
+            with self.subTest(number), tempfile.TemporaryDirectory() as directory:
+                place = pathlib.Path(directory).resolve()
+                (place / "tmp").mkdir()
+                (place / "inner.py").write_text(code.replace("{place!r}", repr(str(place))))
+                python = f"""[ "$1 $2" = "-B ci/verify.py" ] || exit 9; shift 2; echo $$ > "$AT/python"
+PATH={os.environ['PATH']}; export PATH; exec {sys.executable} -B "$AT/inner.py" "$@"\n"""
+                child = self.start(place, script, {"python3": python}, HOME=str(place), TMPDIR=str(place / "tmp"), GITHUB_SHA="a" * 40, PULL_REQUEST_HEAD="b" * 40,
+                                   PLATFORM="linux-x86_64", GHC_VERSION="9.10.3", CABAL_VERSION="3.18.1.0", INDEX_STATE="2026-12-20T00:00:00Z")
+                try:
+                    until = time.monotonic() + 30
+                    while not (place / "started").exists() and child.poll() is None and time.monotonic() < until:
+                        time.sleep(0.02)
+                    self.assertIsNone(child.poll(), (place / "said").read_text())
+                    self.assertEqual((place / "python").read_text().strip(), str(child.pid))
+                    asked = time.monotonic()
+                    os.kill(child.pid, number)  # right after the answer that it is there
+                    self.assertEqual(verify.finish(child, 30), 1)
+                    self.assertLess(time.monotonic() - asked, 5)  # a runner waits 7.5 seconds after the first signal
+                finally:
+                    verify.end(child)
+                said = (place / "said").read_text()
+                self.assertRegex(said, rf"FAILED: told to stop by {number.name}\n(.*\n)*Outcome: failed\n$")
+                self.assertRegex(said, r'"a{40}",\n +"b{40}",\n +"linux-x86_64",\n +"9.10.3",\n +5\n')
+                self.assertEqual(list((place / "tmp").iterdir()), [])
+
+    def test_the_limits_leave_time_for_the_report(self):
+        job = int(re.search(r"^    timeout-minutes: (\d+)$", self.text, re.MULTILINE)[1])
+        steps = [int(minutes) for minutes in re.findall(r"^        timeout-minutes: (\d+)$", self.text, re.MULTILINE)]
+        self.assertEqual(len(steps), self.text.count("\n      - name: "))  # each step has one
+        self.assertLess(sum(steps), job)
+        self.assertLessEqual(job, 60)
+        main = int(re.search(r"timeout-minutes: (\d+)", self.step("Build and test")[0])[1])
+        self.assertNotIn("-limit", self.step("Build and test")[1])
+        self.assertGreaterEqual(main * 60 - verify.arguments([]).total_limit, 240)
 
 
 class OpenFiles(unittest.TestCase):

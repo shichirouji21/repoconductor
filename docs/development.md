@@ -14,7 +14,7 @@ It takes a few minutes and goes through these steps:
 
 1. Build the program and the test suite from scratch in a temporary directory. A compiler message that is not on the list of known ones is a failure.
 2. Check `--version`, `--help` and the refusal of an unknown option.
-3. Run the whole suite against the program it has just built, then run the timing-sensitive tests a second time.
+3. Run the whole suite against the program it has just built, then run a selection a second time: the timing-sensitive tests, and one that has failed once without a known cause.
 4. Compare the results with the list of tests. A test without a result, a skipped test or a result that is not on the list is a failure.
 5. Print a record of what was tested and remove the temporary directory.
 
@@ -66,6 +66,8 @@ A job first runs the script's own tests. Then it installs GHC, Cabal and, on Lin
 
 The versions of GHC, Cabal, the package index and the four direct dependencies outside GHC are set in the workflow file.
 
+The script gives the build and the tests 33 minutes together. The last look for leftover processes, the cleanup and the report come after that, and the limits of the step and the job leave them time. When a job is cancelled, the script ends the suite and reports, if GitHub gives it the time.
+
 ### Reading a failure
 
 Open the run under **Actions**, then the job of the platform, then the step that failed. If that is **Build and test**, its last lines name what went wrong:
@@ -75,7 +77,7 @@ Open the run under **Actions**, then the job of the platform, then the step that
 - `FAILED: new compiler message …` names the component, file and message code.
 - `FAILED: missing here: …` lists what the machine lacks.
 
-The same problems appear as `PROBLEM:` where they were found. After a failure in an earlier step, such as the installation of GHC, the suite has not run and there is no record. A job that was cancelled can also end without one.
+The same problems appear as `PROBLEM:` where they were found. After a failure in an earlier step, such as the installation of GHC, the suite has not run and there is no record. A job that GitHub ended by force can also be without one.
 
 The tests under `fresh key` / `in recorded order` print the order in which the prompt, the keys and changes of the terminal's echo followed each other, even when they pass.
 
@@ -96,6 +98,6 @@ Near the end of the step **Build and test** there is a JSON block, `Verification
 ## When you change something
 
 - **A test is added:** raise the number of its group in `LEAST_CASES` in `ci/verify.py`. The check fails when a group has fewer tests than that, so a lost test is noticed.
-- **A test depends on timing:** add it to `AGAIN` in the same file, so that it runs twice.
+- **A test depends on timing, or failed without a known cause:** add it to `AGAIN` in the same file, so that it runs twice.
 - **A known compiler message is fixed:** remove it from `KNOWN_WARNINGS`. The check expects the known messages, because a build that shows none of them may have lost its output.
 - **GHC, Cabal or a dependency is updated:** change the versions in the workflow file together with the flake, so that both keep using the same ones.

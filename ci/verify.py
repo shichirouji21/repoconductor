@@ -34,7 +34,8 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 # means that coverage was given up.
 LEAST_CASES = {"unit": 80, "dashboard decisions": 14, "sandbox": 130, "capture": 16, "terminal": 138}
 
-# What runs a second time, on its own: the cases whose result depends most on who is first.
+# What runs a second time, on its own: the cases whose result depends most on who is first, and the one about two
+# addresses, which failed once for a reason that is not known.
 AGAIN = [
     ("terminal", "the executable under test"),
     ("terminal", "driver"),
@@ -44,6 +45,8 @@ AGAIN = [
     ("terminal", "run", "Ctrl-C while a hook holds a commit with untracked files"),
     ("terminal", "publication transport",
      "Ctrl-C during an incomplete add feed leaves the prefix staged and stops publication"),
+    ("sandbox", "the push moves one branch to one commit",
+     "of two addresses the second rejects: not completed, although Git's local view is in sync"),
     ("capture",),
 ]
 
@@ -386,6 +389,7 @@ class Verification:
         self.record = {"outcome": "not finished", "problems": []}
         self.problems = self.record["problems"]
         self.unsettled = False
+        self.ending = time.monotonic() + options.total_limit
         self.locale = "en_US.UTF-8" if sys.platform == "darwin" else "C.UTF-8"
         (self.place / "bin" / "git").symlink_to(self.git)
         # Nothing of the caller's environment reaches the suite, its programs or the program under test.
@@ -412,6 +416,9 @@ class Verification:
     def run(self, command, log, limit, cwd=None, env=None, messages=None):
         """The exit status of a command, or None at its time limit. Its output goes to the file log, its messages to a
         file of their own or in their order between the output."""
+        limit = min(limit, self.ending - time.monotonic())
+        if limit <= 0:
+            raise Unusable(f"the time limit of {self.options.total_limit} seconds for the build and the tests is reached")
         with open(self.logs / log, "wb") as out, open(self.logs / messages if messages else os.devnull, "wb") as err:
             return finish(start(command, cwd or self.place / "work", env or self.clean, out,
                                 err if messages else subprocess.STDOUT), limit)
@@ -504,7 +511,8 @@ class Verification:
 
     def step(self, title, command, log, limit, messages=None, cwd=None, env=None):
         """Runs a long command with its time limit and reports how long it took."""
-        print(f"{title} (at most {limit // 60} minutes) ...", flush=True)
+        left = max(0, self.ending - time.monotonic())
+        print(f"{title} (at most {min(limit, left) / 60:.0f} minutes) ...", flush=True)
         start = time.monotonic()
         status = self.run(command, log, limit, cwd, env, messages)
         ended = "did not end in time and was ended" if status is None else f"ended with status {status}"
@@ -585,7 +593,8 @@ class Verification:
         self.show(f"{title}: report", output)
         if self.read(log + ".err"):
             self.show(f"{title}: messages", self.read(log + ".err"))
-        settled = self.settled(PATIENCE)
+        # What is left of a run that used up the time gets a minute, so that there is time for the report.
+        settled = self.settled(min(PATIENCE, max(60, self.ending - time.monotonic())))
         counts, problems = judge_results(expected, status, output)
         problems += judge_identity(output, program, self.record["program"]["git blob"], version)
         self.record[log] = counts
@@ -643,8 +652,9 @@ class Verification:
         """Takes a last look, removes the private directory, prints the record and says whether everything was verified.
         A directory that cannot be removed is a failure like any other."""
         try:
+            hurry = self.unsettled or told_to_stop  # who tells this to stop does not wait long
             self.stopped()
-            self.settled(0 if self.unsettled else 5)
+            self.settled(0 if hurry else 5)
             if self.options.keep or self.unsettled:
                 print("Kept:", self.place)
             else:
@@ -675,6 +685,7 @@ def arguments(given=None):
     expected.add_argument("--ghc", metavar="VERSION")
     expected.add_argument("--cabal", metavar="VERSION")
     limits = parser.add_argument_group("time limits in seconds")
+    limits.add_argument("--total-limit", type=int, default=1980, help="for the build and the tests together; cleanup and the report come after it")
     limits.add_argument("--dependencies-limit", type=int, default=540)
     limits.add_argument("--build-limit", type=int, default=420)
     limits.add_argument("--suite-limit", type=int, default=1080)

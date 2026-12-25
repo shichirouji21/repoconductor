@@ -42,41 +42,53 @@ jobs:
     steps:
       - name: Check out the tested commit
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        timeout-minutes: 2
         with:
           persist-credentials: false
 
       - name: Check the verifier itself
         timeout-minutes: 3
-        run: python3 -B ci/test_verify.py
+        run: python3 -B ci/test_verify.py -v
 
       - name: Add what the image may lack
         if: runner.os == 'Linux'
-        timeout-minutes: 5
+        timeout-minutes: 3
         run: |
-          dpkg -s libgmp-dev > /dev/null 2>&1 ||
-            { sudo apt-get update && sudo apt-get install --yes --no-install-recommends libgmp-dev; }
-          [ "$(LC_ALL=en_US.UTF-8 locale charmap 2> /dev/null)" = UTF-8 ] || sudo locale-gen en_US.UTF-8
+          # Both the answer and the success of the command that gives it count.
+          library() { state=$(dpkg-query --show --showformat='${db:Status-Status}' libgmp-dev 2> /dev/null) && [ "$state" = installed ]; }
+          language() { charmap=$(LC_ALL=en_US.UTF-8 locale charmap 2> /dev/null) && [ "$charmap" = UTF-8 ]; }
+          if ! library; then
+            sudo apt-get update
+            sudo apt-get install --yes --no-install-recommends libgmp-dev
+            library
+          fi
+          if ! language; then
+            sudo locale-gen en_US.UTF-8
+            language
+          fi
 
       - name: Install GHC and Cabal
         uses: haskell-actions/setup@0f8e8c99d88aeb3fbfd523f1ef2c6f762d10d64d  # v2.12.1
-        timeout-minutes: 12
+        timeout-minutes: 8
         with:
           ghc-version: ${{ env.GHC_VERSION }}
           cabal-version: ${{ env.CABAL_VERSION }}
           cabal-update: false
 
       - name: Fetch the package index
-        timeout-minutes: 5
+        timeout-minutes: 3
         run: cabal update "hackage.haskell.org,$INDEX_STATE"
 
-      # The constraints are the versions in the locked Nix package set.
+      # The constraints are the versions in the locked Nix package set. The script gives the build and the tests
+      # 33 minutes together. Cleanup and the report have the rest, and all steps together stay below the limit of the job.
+      # The script replaces the shell: when a job is stopped, the runner tells the first process of the step.
       - name: Build and test
-        timeout-minutes: 48
+        timeout-minutes: 37
         env:
           PLATFORM: ${{ matrix.platform }}
           PULL_REQUEST_HEAD: ${{ github.event.pull_request.head.sha }}
         run: |
-          python3 -B ci/verify.py \
+          exec python3 -B ci/verify.py \
             --commit "$GITHUB_SHA" ${PULL_REQUEST_HEAD:+--pull-request-head "$PULL_REQUEST_HEAD"} \
             --platform "$PLATFORM" --ghc "$GHC_VERSION" --cabal "$CABAL_VERSION" \
             --cabal-option="--index-state=$INDEX_STATE" \
