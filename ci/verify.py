@@ -32,7 +32,7 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 
 # The groups of the suite and the least number of cases in each. Raise a number when cases are added; lowering one
 # means that coverage was given up.
-LEAST_CASES = {"unit": 80, "dashboard decisions": 14, "sandbox": 130, "capture": 16, "terminal": 138}
+LEAST_CASES = {"unit": 80, "dashboard decisions": 14, "sandbox": 131, "capture": 16, "terminal": 138}
 
 # What runs a second time, on its own: the cases whose result depends most on who is first, and the one about two
 # addresses, which failed once for a reason that is not known.

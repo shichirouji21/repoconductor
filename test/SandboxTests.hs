@@ -5,7 +5,7 @@ module SandboxTests (sandboxTests, commitHost, alterations, leftNamed, faultyGit
 import Control.Concurrent.Async (wait, withAsync)
 import Control.Concurrent.MVar (MVar, newEmptyMVar, putMVar, takeMVar)
 import Control.Exception (try)
-import Control.Monad (forM_, unless, when)
+import Control.Monad (forM, forM_, unless, void, when)
 import Data.ByteString (ByteString)
 import qualified Data.ByteString as B
 import qualified Data.ByteString.Char8 as C
@@ -172,6 +172,24 @@ harnessTests = testGroup "harness"
       _ <- snapshot sandbox (repoPath repo)
       removePathForcibly (repoRemote repo)
       failsWith "there is no remote at " (snapshot sandbox (repoPath repo))
+  , testCase "Git's maintenance is off for fixtures, the remote's side included, and as usual for the program" $ withSandbox $ \sandbox -> do
+      repo <- newRepo sandbox "repo"
+      let trace = sandboxRoot sandbox </> "trace"
+          commands = [["commit", "-q", "--allow-empty", "-m", "more"], ["push", "-q"], ["fetch", "-q"]]
+          maintained run = forM commands $ \arguments -> do
+            () <- run arguments
+            found <- B.isInfixOf "\"maintenance\"" <$> B.readFile trace
+            removeFile trace
+            return found
+          asTheProgram arguments = do
+            (code, _, said) <- readCreateProcessWithExitCode (proc (realGit sandbox) arguments)
+              { cwd = Just (repoPath repo), env = Just (productEnvironment sandbox) } ""
+            unless (code == ExitSuccess) $ assertFailure said
+      -- Git takes the place for its trace from this file, too. In the foreground nothing outlives the test.
+      appendFile (sandboxRoot sandbox </> "gitconfig") $ unlines
+        ["[trace2]", "\teventTarget = " ++ trace, "[maintenance]", "\tautoDetach = false", "[gc]", "\tautoDetach = false"]
+      maintained (void . fixtureGit sandbox (repoPath repo)) >>= (@?= [False, False, False])
+      maintained asTheProgram >>= (@?= [True, True, True])
   , testCase "a held call that gives up is told from one that is released, and from an earlier hold" $ withSandbox $ \sandbox -> do
       repo <- newRepo sandbox "repo"
       let start program arguments = do

@@ -68,6 +68,7 @@ furnish root = do
     writeFile (root </> "gitconfig") $ unlines
       [ "[user]", "\tname = Sandbox", "\temail = sandbox@example.invalid"
       , "[init]", "\tdefaultBranch = main", "\ttemplateDir =", "[advice]", "\tdetachedHead = false" ]
+    writeFile (root </> "gitconfig-fixtures") $ unlines ["[include]", "\tpath = gitconfig", "[maintenance]", "\tauto = false"]
     shared <- sharedTools
     createSymbolicLink (shared </> "git") (tools sandbox </> "git")
     createSymbolicLink (shared </> "hold-manual") (tools sandbox </> "hold-manual")
@@ -175,10 +176,13 @@ productEnvironment sandbox =
   , ("TERM", "xterm")
   ]
 
--- | The environment in which fixtures are built: the same, with fixed dates.
+-- | The environment in which fixtures are built: the same, with fixed dates and without Git's maintenance. That would
+-- go on in the background after a commit, push or fetch, with a lock that a snapshot could catch. It is switched off in
+-- a file and not in a variable, because Git does not hand such variables to the remote's side of a push.
 fixtureEnvironment :: Sandbox -> [(String, String)]
-fixtureEnvironment sandbox = productEnvironment sandbox ++
-  [("GIT_AUTHOR_DATE", "2026-01-02T03:04:05Z"), ("GIT_COMMITTER_DATE", "2026-01-02T03:04:05Z")]
+fixtureEnvironment sandbox = filter ((/= "GIT_CONFIG_GLOBAL") . fst) (productEnvironment sandbox) ++
+  [ ("GIT_CONFIG_GLOBAL", sandboxRoot sandbox </> "gitconfig-fixtures")
+  , ("GIT_AUTHOR_DATE", "2026-01-02T03:04:05Z"), ("GIT_COMMITTER_DATE", "2026-01-02T03:04:05Z")]
 
 -- ---------------------------------------------------------------------------
 -- Failing closed

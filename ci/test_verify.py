@@ -613,8 +613,13 @@ class Steps(unittest.TestCase):
                              (1, "", "FAILED: there is nowhere to write the report\n"))
 
 
-def commit(git, message):
-    git("-c", "user.name=x", "-c", "user.email=x@example.invalid", "commit", "-q", "--allow-empty", "-m", message)
+# After a commit or a merge Git starts its maintenance in the background, and returns while that still has a lock.
+IDENTITY = ("-c", "user.name=x", "-c", "user.email=x@example.invalid")
+QUIET = (*IDENTITY, "-c", "maintenance.auto=false")
+
+
+def commit(git, message, options=QUIET):
+    git(*options, "commit", "-q", "--allow-empty", "-m", message)
 
 
 class Workflow(unittest.TestCase):
@@ -782,7 +787,7 @@ class Checkouts(unittest.TestCase):
             commit(git, "head")
             head = git("rev-parse", "HEAD")
             git("checkout", "-q", "main")
-            git("-c", "user.name=x", "-c", "user.email=x@example.invalid", "merge", "-q", "--no-ff", "-m", "merge", "topic")
+            git(*QUIET, "merge", "-q", "--no-ff", "-m", "merge", "topic")
             merge = git("rev-parse", "HEAD")
             git("checkout", "-q", "topic")
             commit(git, f"ordinary\n\nparent {head}\nparent {merge}")  # its header has one parent, its message two more
@@ -861,6 +866,19 @@ class Terminals(unittest.TestCase):
 
 
 class Surroundings(unittest.TestCase):
+    def test_a_commit_made_here_leaves_no_work_of_git_behind(self):
+        with tempfile.TemporaryDirectory() as name:
+            trace = pathlib.Path(name) / "trace"
+
+            def git(*arguments):
+                subprocess.run(["git", "-C", name, *arguments], env={**os.environ, "GIT_TRACE2_EVENT": str(trace)}, check=True, capture_output=True)
+            git("init", "-q", "--template=")
+            commit(git, "one")
+            self.assertNotIn('"maintenance"', trace.read_text())
+            # Otherwise Git does start some. In the foreground, so that this leaves nothing behind either.
+            commit(git, "two", (*IDENTITY, "-c", "maintenance.autoDetach=false", "-c", "gc.autoDetach=false"))
+            self.assertIn('"maintenance"', trace.read_text())
+
     def test_the_callers_git_settings_reach_neither_these_tests_nor_the_verifier(self):
         with tempfile.TemporaryDirectory() as name:
             place = pathlib.Path(name).resolve()
@@ -884,6 +902,7 @@ class Surroundings(unittest.TestCase):
             settings.update(HOME=str(home), GIT_DIR=str(decoy / ".git"), GIT_WORK_TREE=str(decoy), GIT_INDEX_FILE=str(decoy / ".git/index"),
                             GIT_SSH_COMMAND=f"touch {mark}", GIT_EDITOR=f"touch {mark}", GIT_CONFIG_COUNT="1",
                             GIT_CONFIG_KEY_0="core.hooksPath", GIT_CONFIG_VALUE_0=str(hooks), SOME_TOKEN="synthetic")
+            tip = plain(os.environ, "rev-parse", "HEAD").stdout
             before = state()
             answer = subprocess.run([sys.executable, "-B", __file__, "Checkouts", "Runs.test_success"], env=settings, cwd=place,
                                     stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=120)
@@ -895,6 +914,7 @@ class Surroundings(unittest.TestCase):
             # The settings do have an effect on a Git that sees them.
             commit(lambda *arguments: plain(settings, *arguments), "through the settings")
             self.assertIn("pre-commit", mark.read_text())
+            self.assertNotEqual(plain(os.environ, "rev-parse", "HEAD").stdout, tip)
             self.assertNotEqual(state(), before)
 
 
