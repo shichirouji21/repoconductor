@@ -19,6 +19,8 @@ import System.Posix.Files
 import Taggy
 import Tags.Format
 import System.Posix.IO (closeFd)
+import qualified Tags.Names as Names
+import qualified Data.Set as S
 import Tags.Native (openInput, openDirectory, tryLock)
 import Tags.Store
 import Test.Tasty hiding (after)
@@ -170,7 +172,7 @@ ownership = testGroup "owners"
       conflict
       B.readFile f >>= (@?= "repo/red\n")
   , testCase "missing birth evidence is distinct from a new or empty store" $ fixture $ \r f -> do
-      let noProof = M.singleton r (Left "birth unavailable")
+      let noProof = Scan (M.singleton r (Left "birth unavailable")) mempty mempty
       load f noProof >>= (@?= M.singleton r (Left "birth unavailable"))
       edit quiet f noProof [r] (AddTag "x") >>= refused
       doesPathExist f >>= (@?= False)
@@ -307,7 +309,114 @@ ownership = testGroup "owners"
       take 1000 (records result) @?= records old
       labels f r >>= (@?= Right ["new"])
       return (show (B.length original) ++ " bytes, 500 absolute and 500 basename records, " ++ show (end-start) ++ " s")
+  , testGroup "old names"
+      [ testCase "folded ambiguity is not lost before the first review" $ folded "repo" "REPO"
+      , testCase "normalization ambiguity is not lost after a rename" $ folded "é" "e\x301"
+      , testCase "a distinct sibling file, directory or broken link does not own this directory" $ fixture $ \r f -> do
+          let sibling = takeDirectory r </> "é"
+              unrelated = C.pack (show ("é"::String,["old"]::[String]) ++ "\n")
+          roots <- scan [r]
+          forM_ [(B.writeFile sibling "file",removeFile sibling),
+                 (createSymbolicLink "never-present" sibling, removeLink sibling),
+                 (createDirectory sibling,removeDirectory sibling)] $ \(make,clean) ->
+            bracket_ make clean $ do
+              B.writeFile f unrelated
+              labels f r >>= (@?= Right [])
+              edit quiet f roots [r] (AddTag "local") >>= (@?= Saved [])
+              labels f r >>= (@?= Right ["local"])
+              edit quiet f roots [r] ClearTags >>= (@?= Saved [])
+              store <- B.readFile f >>= either assertFailure return . decodeStore
+              assertBool "unrelated source lost" (Pending Tuple "é" ["old"] `elem` records store)
+      , testCase "folding in one parent cannot grant labels in another" $ do
+          let one = S.singleton (Just (Stamp 1 1 1 1))
+              two = S.singleton (Just (Stamp 2 1 1 1))
+              key = S.singleton "REPO"
+              a = (M.singleton "repo" one, M.fromList [("repo",(1,1)),("REPO",(1,1))], S.empty)
+              distinct = (M.singleton "repo" two, M.fromList [("repo",(2,1)),("REPO",(2,2))], S.empty)
+              absent = (M.singleton "repo" two, M.singleton "repo" (2,1), S.empty)
+              unknown = (M.singleton "repo" two, M.empty, S.empty)
+          Names.combine key [a,distinct] @?= M.singleton "REPO" one
+          Names.combine key [absent,a] @?= M.singleton "REPO" one
+          Names.combine key [unknown,a] @?= M.singleton "REPO" (S.insert Nothing one)
+          Names.combine key [distinct,absent] @?= M.empty
+      , testCase "a separate link to the same target is not an alternate case spelling" $ fixture $ \r f -> do
+          let other = takeDirectory r </> "unrelated-é"
+          createSymbolicLink r other
+          B.writeFile f (C.pack (show ("unrelated-é"::String,["old"]::[String]) ++ "\n"))
+          labels f r >>= (@?= Right [])
+      , testCase "a pending absolute path cannot change its destination after deferral" $ fixture $ \r f -> do
+          let alias = r ++ "-legacy"
+              other = r ++ "-other"
+              old = C.pack (show (alias,["red"]::[String]) ++ "\n")
+          createDirectory other
+          createSymbolicLink r alias
+          B.writeFile f old
+          initial <- scan [other,r]
+          (frozen,_) <- initialView f initial
+          removeLink alias
+          createSymbolicLink other alias
+          forM_ [other,r] $ \p -> do
+            review f frozen p >>= either (const (return ())) (const (assertFailure "owner transferred"))
+            edit quiet f frozen [p] (AddTag "no") >>= refused
+            B.readFile f >>= (@?= old)
+          fresh <- scan [other,r]
+          consent <- review f fresh other >>= either assertFailure return
+          adopt quiet f fresh consent >>= (@?= Saved [])
+          labels f other >>= (@?= Right ["red"])
+          labels f r >>= (@?= Right [])
+      , testCaseInfo "many non-ASCII names in one parent" $ fixture $ \r f -> do
+          let paths = [takeDirectory r </> ("path-é-" ++ show n) | n <- [1..100::Int]]
+              raw = C.pack (unlines [show ("other-ä-" ++ show n,["x"]::[String]) | n <- [1..200::Int]])
+          mapM_ createDirectory paths
+          B.writeFile f raw
+          roots <- scan paths
+          start <- getMonotonicTime
+          observed <- load f roots
+          observed @?= M.fromList [(p,Right []) | p <- paths]
+          edit quiet f roots (take 1 paths) (AddTag "new") >>= (@?= Saved [])
+          finish <- getMonotonicTime
+          return ("100 directories, 200 non-ASCII names, load and edit in " ++ show (finish - start) ++ " s")
+      ]
   ]
+
+folded :: FilePath -> FilePath -> Assertion
+folded name variant = fixture $ \r f -> do
+  let a = takeDirectory r </> "A" </> name
+      b = takeDirectory r </> "B" </> name
+      alt p = takeDirectory p </> variant
+      off = b ++ "-away"
+      source vs = C.pack (show (variant,vs::[String]) ++ "\n")
+  mapM_ (createDirectoryIfMissing True) [a,b]
+  roots <- scan [a,b]
+  same <- doesDirectoryExist (alt a)
+  B.writeFile f (source ["archive"])
+  if not same then do
+    labels f a >>= (@?= Right [])
+    createDirectory (alt a)
+    labels f a >>= (@?= Right [])
+    labels f (alt a) >>= either (const (return ())) (const (assertFailure "not pending"))
+  else do
+    let blocked state old = do
+          question <- review f state a
+          case question of
+            Left why -> assertBool why ("possible owner" `isInfixOf` why)
+            Right _ -> assertFailure "unsafe adoption"
+          edit quiet f state [a] (AddTag "no") >>= refused
+          B.readFile f >>= (@?= old)
+    renameDirectory b off
+    blocked roots (source ["archive"])
+    B.writeFile f (source [])
+    blocked roots (source [])
+    renameDirectory off b
+    B.writeFile f (source ["archive"])
+    (frozen,_) <- initialView f roots
+    blocked frozen (source ["archive"])
+    renameDirectory b off
+    blocked frozen (source ["archive"])
+    reopened <- scan [a]
+    consent <- review f reopened a >>= either assertFailure return
+    adopt quiet f reopened consent >>= (@?= Saved [])
+    labels f a >>= (@?= Right ["archive"])
 
 publication :: TestTree
 publication = testGroup "publication"

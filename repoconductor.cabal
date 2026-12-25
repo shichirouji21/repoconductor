@@ -16,7 +16,7 @@ common dashboard
     hs-source-dirs:   app
     if !os(windows)
         c-sources:    app/terminal-size.c app/tag-files.c
-    other-modules:    Tags.Format, Tags.Native, Tags.Match, Tags.Store,
+    other-modules:    Tags.Format, Tags.Native, Tags.Match, Tags.Names, Tags.Store,
                       Core, Purity, OS, Taggy, Static, Types, Concurrency, Capture, Dashboard, DiagnosticEvidence, Reading, Measure,
                       Publish.Model, Publish.Parse, Publish.Decide, Publish.Text, Publish.Git,
                       Publish.Run, Publish.Screen, Publish.Confirm, Publish.Diagnostic

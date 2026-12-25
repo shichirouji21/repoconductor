@@ -1,29 +1,35 @@
 -- | Observe once for the dashboard. For an edit, work only from the latest
 -- complete file under the writer lock, keeping the original scan identities.
 module Taggy
-  ( Scan, View, scan, discover, verify, load, edit, editView
+  ( Scan(..), Observations, View, scan, discover, verify, load, initialView, edit, editView
   , Review, review, describe, adopt, adoptView, tagPath ) where
 
 import Control.Exception (IOException, try)
 import Control.Monad (unless)
 import Data.ByteString (ByteString)
-import Data.Char (isAscii, toLower)
 import Data.IORef
 import qualified Data.Map.Strict as M
 import Data.Map.Strict (Map)
 import Data.List (intercalate)
 import qualified Data.Set as S
-import System.FilePath ((</>), isAbsolute, dropTrailingPathSeparator, takeDirectory)
+import System.FilePath ((</>), isAbsolute)
 import Dashboard (TagEdit)
 import OS (getConfigPath)
 import Publish.Git (asBytes, fileName)
 import Publish.Text (pathBytes, pathString)
 import Tags.Format
 import Tags.Match
+import Tags.Names (basenameClaims)
 import Tags.Native
 import Tags.Store
 
-type Scan = Observations
+-- Keep confirmed spelling evidence for unbound sources, not their labels.
+-- A rescan alone discards the original directory observations.
+data Scan = Scan
+  { discovered :: Observations
+  , priorNames :: Claims
+  , priorPaths :: Claims
+  }
 type View = Map FilePath (Either String [String])
 
 tagPath :: IO FilePath
@@ -46,12 +52,14 @@ discover path = observe $ do
   Directory <$> (pathString <$> asBytes resolved) <*> pure identity
 
 scan :: [FilePath] -> IO Scan
-scan paths = traverse discover (M.fromList [(p,p) | p <- paths])
+scan paths = do
+  roots <- traverse discover (M.fromList [(p,p) | p <- paths])
+  return (Scan roots M.empty M.empty)
 
 -- Discovery failures never turn into new identities in this dashboard.
 checked :: Scan -> Observations -> FilePath -> Either String Directory
 checked roots now p = do
-  original <- at roots
+  original <- at (discovered roots)
   latest <- at now
   if latest == original then Right original else Left "directory changed. Rescan before using tags"
   where at m = M.findWithDefault (Left "not in the original scan") p m
@@ -72,48 +80,18 @@ observeStore roots store = do
         native <- fileName (pathBytes p)
         maybe (return (Left "cannot decode saved path")) discover native
   known <- traverse saved (M.fromSet id paths)
-  current <- scan (M.keys roots)
-  let allPaths = claims roots current known rows
-  names' <- basenameClaims allPaths names
-  return (Evidence current known allPaths names')
-
--- Check spelling variants in the actual parent of each candidate. Textual
--- similarity only narrows the probes. It is never a positive match. An
--- inaccessible probe cannot make an uncertain negative filter look safe.
-basenameClaims :: Claims -> S.Set FilePath -> IO Claims
-basenameClaims paths names = do
-  let exact = M.mapKeysWith S.union baseName paths
-      (ascii,other) = S.partition (all isAscii) names
-      byCase = M.fromListWith (++) [(map toLower name,[name]) | name <- S.toList ascii]
-      alternatives name
-        | all isAscii name = M.findWithDefault [] (map toLower name) byCase ++ S.toList other
-        | otherwise = S.toList names
-      variants = [(name, path, owners) | (path,owners) <- M.toList paths
-                 , name <- alternatives (baseName path), name /= baseName path, name `notElem` [".",".."]]
-      probe (name,path,owners) = do
-        let sibling = takeDirectory (dropTrailingPathSeparator path) </> name
-        native <- fileName (pathBytes sibling)
-        result <- case native of
-          Nothing -> return (Left "cannot decode sibling name")
-          Just p -> observe $ do
-            found <- entry p
-            case found of
-              Nothing -> return Nothing
-              Just _ -> Just <$> fingerprint p
-        return (name, case result of
-          Right (Just s) | S.member (Just s) owners -> owners
-          Left _ -> S.insert Nothing owners
-          _ -> S.empty)
-  case S.null names of
-    True -> return M.empty
-    False -> M.unionWith S.union exact . M.fromListWith S.union <$> mapM probe variants
-
+  current <- traverse discover (M.mapWithKey const (discovered roots))
+  let fresh = claims (discovered roots) current known rows
+      pathsNow = M.unionWith S.union fresh (M.restrictKeys (priorPaths roots) (S.map spelling paths))
+  namesNow <- basenameClaims pathsNow names
+  let combined = M.unionWith S.union namesNow (M.restrictKeys (priorNames roots) names)
+  return (Evidence current known pathsNow combined)
 
 parse :: Maybe ByteString -> IO Store
 parse Nothing = return (Store False [])
 parse (Just bytes) = either fail return (decodeStore bytes)
 
-project :: Scan -> Store -> IO View
+project :: Scan -> Store -> IO (Scan,View)
 project roots store = do
   now <- observeStore roots store
   let resolve = match (records store) now
@@ -123,12 +101,17 @@ project roots store = do
           Known _ tags -> Right tags
           Reviewable _ -> Left "old tags need review in T"
           Conflict _ why -> Left (why ++ ". Check the records in T")
-  return (M.mapWithKey row roots)
+  let pending = S.fromList [spelling p | Pending _ p _ <- records store, isAbsolute p]
+      frozen = roots { priorNames = basenames now, priorPaths = M.restrictKeys (absolute now) pending }
+  return (frozen,M.mapWithKey row (discovered roots))
 
 load :: FilePath -> Scan -> IO View
-load path roots = do
+load path roots = snd <$> initialView path roots
+
+initialView :: FilePath -> Scan -> IO (Scan,View)
+initialView path roots = do
   result <- observe (readStore path >>= parse >>= project roots)
-  return $ either (\why -> M.map (const (Left why)) roots) id result
+  return $ either (\why -> (roots,M.map (const (Left why)) (discovered roots))) id result
 
 -- Consent names the exact file, destination and ordered sources. A user
 -- reading a preview owns no lock, even if they leave the question open.
@@ -181,17 +164,17 @@ decide (Edit targets action) roots store now _ = do
 edit :: (Stage -> IO ()) -> FilePath -> Scan -> [FilePath] -> TagEdit -> IO Result
 edit tell path roots targets action = fst <$> editView tell path roots targets action
 
-editView :: (Stage -> IO ()) -> FilePath -> Scan -> [FilePath] -> TagEdit -> IO (Result, Maybe View)
+editView :: (Stage -> IO ()) -> FilePath -> Scan -> [FilePath] -> TagEdit -> IO (Result, Maybe (Scan,View))
 editView _ _ _ [] _ = return (Unchanged, Nothing)
 editView tell path roots targets action = save tell path roots (Edit targets action)
 
 adopt :: (Stage -> IO ()) -> FilePath -> Scan -> Review -> IO Result
 adopt tell path roots consent = fst <$> adoptView tell path roots consent
 
-adoptView :: (Stage -> IO ()) -> FilePath -> Scan -> Review -> IO (Result, Maybe View)
+adoptView :: (Stage -> IO ()) -> FilePath -> Scan -> Review -> IO (Result, Maybe (Scan,View))
 adoptView tell path roots consent = save tell path roots (Adopt consent)
 
-save :: (Stage -> IO ()) -> FilePath -> Scan -> Intent -> IO (Result, Maybe View)
+save :: (Stage -> IO ()) -> FilePath -> Scan -> Intent -> IO (Result, Maybe (Scan,View))
 save tell path roots intent = do
   snapshot <- newIORef Nothing
   result <- transact tell path $ \raw -> do

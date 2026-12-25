@@ -4,6 +4,7 @@ module Main where
 
 import Control.Monad.State (evalStateT)
 import Dashboard (emptyResults)
+import qualified Taggy
 import Core (runConductor, ConductorState(..))
 import Data.Version (showVersion)
 import Options.Applicative
@@ -59,7 +60,7 @@ main = do
      <> header   ("RepoConductor " ++ showVersion version ++ " - multi-repo dashboard") )
     initialState userOptions = ConductorState {
       repoMap      = mempty,
-      tagScan      = mempty,
+      tagScan      = Taggy.Scan mempty mempty mempty,
       filters      = RepoFilters {
         filterDirty = False,
         filterName = mempty,

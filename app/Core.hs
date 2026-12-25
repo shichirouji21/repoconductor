@@ -76,15 +76,16 @@ fire root = do
       initialize gitFolders
       process (startupChoice (optionStartupRefresh opts))
 
-initialize :: Taggy.Scan -> ConductorStateT ()
+initialize :: Taggy.Observations -> ConductorStateT ()
 initialize roots = do
   state <- get
   config <- liftIO (try Taggy.tagPath)
-  tags <- liftIO $ case config of
-    Left e -> return (Map.map (const (Left (show (e :: IOException)))) roots)
-    Right path -> Taggy.load path roots
+  let initial = Taggy.Scan roots mempty mempty
+  (frozen, tags) <- liftIO $ case config of
+    Left e -> return (initial, Map.map (const (Left (show (e :: IOException)))) roots)
+    Right path -> Taggy.initialView path initial
   let fresh _ = RepoStatus NotRead "" Nothing JobIdle
-  put state { repoMap = applyView tags (Map.map fresh roots), tagScan = roots }
+  put state { repoMap = applyView tags (Map.map fresh roots), tagScan = frozen }
 
 applyView :: Taggy.View -> RepoMap -> RepoMap
 applyView tags = Map.mapWithKey update
@@ -94,7 +95,7 @@ applyView tags = Map.mapWithKey update
       Just (Left why) -> status { tagProblem = Just why }
       Nothing -> status { tagProblem = Just "missing scan identity" }
 
-discoverGitRepos :: Bool -> FilePath -> IO Taggy.Scan
+discoverGitRepos :: Bool -> FilePath -> IO Taggy.Observations
 discoverGitRepos recurse root = makeAbsolute root >>= go
   where
     go dir = do
@@ -107,7 +108,7 @@ discoverGitRepos recurse root = makeAbsolute root >>= go
 
     immediate path = do
       found <- doesPathExist (path </> ".git")
-      if found then Taggy.scan [path] else return Map.empty
+      if found then Map.singleton path <$> Taggy.discover path else return Map.empty
 
     listChildDirectories dir = do
       result <- try (listDirectory dir) :: IO (Either SomeException [FilePath])
@@ -372,15 +373,16 @@ process choice = do
       (result, view) <- liftIO $ case config of
         Left e -> return (NotSaved (show (e :: IOException)), Nothing)
         Right path -> Taggy.editView waiting path (tagScan state) targets edit
-      let updated = maybe (repoMap state) (\tags -> applyView tags (repoMap state)) view
+      let updated = maybe (repoMap state) (\(_,tags) -> applyView tags (repoMap state)) view
+          frozen = maybe (tagScan state) fst view
           stale row = row { tagProblem = Just "tags may be stale. Retry or rescan" }
           problem why = unwords (showText charset (pathBytes why))
       put $ case result of
         NotSaved why -> state { repoMap = Map.map stale updated
           , notice = Just (Notice ["Tags not saved. " ++ problem why] True) }
-        Saved (why:_) -> state { repoMap = updated
+        Saved (why:_) -> state { repoMap = updated, tagScan = frozen
           , notice = Just (Notice ["Tags saved. Check cleanup. " ++ problem why] True) }
-        _ -> state { repoMap = updated }
+        _ -> state { repoMap = updated, tagScan = frozen }
       return Nothing
     Run action -> do
       acquired <- liftIO (acquire action)
