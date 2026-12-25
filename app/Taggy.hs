@@ -2,7 +2,7 @@
 -- complete file under the writer lock, keeping the original scan identities.
 module Taggy
   ( Scan(..), Observations, View, scan, discover, verify, load, initialView, edit, editView
-  , Review, review, describe, adopt, adoptView, tagPath ) where
+  , Review, review, reviewView, describe, adopt, adoptView, tagPath ) where
 
 import Control.Exception (IOException, try)
 import Control.Monad (unless)
@@ -92,8 +92,10 @@ parse Nothing = return (Store False [])
 parse (Just bytes) = either fail return (decodeStore bytes)
 
 project :: Scan -> Store -> IO (Scan,View)
-project roots store = do
-  now <- observeStore roots store
+project roots store = projection roots store <$> observeStore roots store
+
+projection :: Scan -> Store -> Evidence -> (Scan,View)
+projection roots store now =
   let resolve = match (records store) now
       row p _ = do
         dir <- checked roots (currentScan now) p
@@ -101,9 +103,9 @@ project roots store = do
           Known _ tags -> Right tags
           Reviewable _ -> Left "old tags need review in T"
           Conflict _ why -> Left (why ++ ". Check the records in T")
-  let pending = S.fromList [spelling p | Pending _ p _ <- records store, isAbsolute p]
+      pending = S.fromList [spelling p | Pending _ p _ <- records store, isAbsolute p]
       frozen = roots { priorNames = basenames now, priorPaths = M.restrictKeys (absolute now) pending }
-  return (frozen,M.mapWithKey row (discovered roots))
+  in (frozen,M.mapWithKey row (discovered roots))
 
 load :: FilePath -> Scan -> IO View
 load path roots = snd <$> initialView path roots
@@ -132,11 +134,20 @@ proposal roots store now raw p = do
     Known _ _ -> Left "no old tags to review for this directory"
 
 review :: FilePath -> Scan -> FilePath -> IO (Either String Review)
-review path roots p = observe $ do
-  raw <- readStore path
-  store <- parse raw
-  now <- observeStore roots store
-  either fail return (proposal roots store now raw p)
+review path roots p = snd <$> reviewView path roots p
+
+-- The decision offered to the user and every row in the dashboard must
+-- describe the same file and the same owner observations, even on refusal.
+reviewView :: FilePath -> Scan -> FilePath -> IO ((Scan,View), Either String Review)
+reviewView path roots p = do
+  result <- observe $ do
+    raw <- readStore path
+    store <- parse raw
+    now <- observeStore roots store
+    return (projection roots store now, proposal roots store now raw p)
+  return $ case result of
+    Left why -> ((roots,M.map (const (Left why)) (discovered roots)),Left why)
+    Right answer -> answer
 
 data Intent = Edit [FilePath] TagEdit | Adopt Review
 

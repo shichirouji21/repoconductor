@@ -12,7 +12,7 @@ import Data.Char (toLower)
 import Publish.Text (Charset, pathBytes, showName)
 import Reading
 import Static
-import Types (RepoFilters(..), RepoMap, RepoStatus(..), JobState(..), jobLabel)
+import Types (RepoFilters(..), RepoMap, RepoStatus(..), unavailableTags, JobState(..), jobLabel)
 
 getRepoName :: FilePath -> String
 getRepoName path =
@@ -23,7 +23,7 @@ usesTags :: RepoFilters -> Bool
 usesTags = any (/= "!") . words . filterTag
 
 tagCaption :: RepoStatus -> String
-tagCaption status = case tagProblem status of
+tagCaption status = case unavailableTags status of
   Nothing -> intercalate "|" (statusTags status)
   Just _ -> "?"
 
@@ -36,7 +36,7 @@ filterMap repos repoFilters =
       let passesDirty = not (filterDirty filters) || not (measuredOk (statusObservation status))
           passesName = matchesFilterText (filterName filters) (getRepoName key)
           passesBranch = matchesFilterText (filterBranch filters) (branchText (statusObservation status))
-          passesTag = not (usesTags filters) || tagProblem status == Nothing && matchesFilterText (filterTag filters) (tagCaption status)
+          passesTag = not (usesTags filters) || unavailableTags status == Nothing && matchesFilterText (filterTag filters) (tagCaption status)
       in  passesDirty && passesName && passesBranch && passesTag
 
 -- | What the next action would apply to, said before it is chosen. Dirty can select repositories for which nothing

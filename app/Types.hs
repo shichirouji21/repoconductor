@@ -1,4 +1,4 @@
-module Types (RepoFilters(..), RepoMap, RepoStatus(..), JobState(..), jobLabel, ConductorOptions(..), defaultOptions, Notice(..)) where
+module Types (RepoFilters(..), RepoMap, RepoStatus(..), unavailableTags, JobState(..), jobLabel, ConductorOptions(..), defaultOptions, Notice(..)) where
 
 import Data.Map (Map)
 import Reading (Observation)
@@ -24,8 +24,17 @@ data RepoStatus = RepoStatus {
   statusObservation :: Observation,
   statusTags        :: [String],
   tagProblem        :: Maybe String,
+  statusOwnerProblem :: Maybe String,
   statusJob         :: JobState
 } deriving (Eq, Show)
+
+-- Tag reads establish the labels. Only status measurements establish
+-- whether the retained reading can be shown and filtered with those labels.
+unavailableTags :: RepoStatus -> Maybe String
+unavailableTags row = case (tagProblem row, statusOwnerProblem row) of
+  (problem, Nothing) -> problem
+  (problem, Just why) -> Just (maybe "" (++ ". ") problem ++ why
+    ++ ". Check the directory and use U to measure it again")
 
 type RepoMap = Map FilePath RepoStatus
 

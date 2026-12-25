@@ -39,7 +39,7 @@ import Purity
   , filterMap, getRepoName, getPrint, safeInit, selectionLine, shareCells, showCount )
 import Reading
 import Static
-import Types (RepoFilters(..), RepoMap, RepoStatus(..), JobState(..), ConductorOptions(..), Notice(..))
+import Types (RepoFilters(..), RepoMap, RepoStatus(..), unavailableTags, JobState(..), ConductorOptions(..), Notice(..))
 
 data ConductorState = ConductorState {
   repoMap      :: RepoMap,
@@ -85,7 +85,7 @@ initialize roots = do
   (frozen, tags) <- liftIO $ case config of
     Left e -> return (initial, Map.map (const (Left (show (e :: IOException)))) roots)
     Right path -> Taggy.initialView path initial
-  let fresh _ = RepoStatus NotRead [] Nothing JobIdle
+  let fresh _ = RepoStatus NotRead [] Nothing Nothing JobIdle
   put state { repoMap = applyView tags (Map.map fresh roots), tagScan = frozen }
 
 applyView :: Taggy.View -> RepoMap -> RepoMap
@@ -357,32 +357,22 @@ publicationCauses charset plan outcome diagnostics = operationCause heading : ev
 -- ---------------------------------------------------------------------------
 -- Main loop
 
--- | Review never holds the store lock over input. Only a fresh yes at
--- this particular preview can turn the displayed sources into a binding.
-askForReview :: FilePath -> Taggy.Scan -> [FilePath] -> IO (Either String Taggy.Review)
-askForReview path roots targets = do
+-- | Selection of a review target gives no authority to adopt anything.
+chooseReview :: [FilePath] -> IO (Maybe FilePath)
+chooseReview [] = return Nothing
+chooseReview [one] = return (Just one)
+chooseReview targets = do
   let choices = zip (map show [1::Int ..]) targets
-  chosen <- case targets of
-    [] -> return Nothing
-    [one] -> return (Just one)
-    _ -> do
-      mapM_ (\(number,p) -> putStrLn (number ++ "  " ++ show p)) choices
-      putStrLn "Repository number to review (Enter cancels):"
-      (`lookup` choices) <$> getLine
-  case chosen of
-    Nothing -> return (Left "Tag review cancelled")
-    Just p -> do
-      proposed <- Taggy.review path roots p
-      case proposed of
-        Left why -> return (Left why)
-        Right question -> do
-          putStr clearScreen
-          mapM_ putStrLn (Taggy.describe question)
-          answer <- getKeyAtQuestion (putStr "Use these local tags? y = bind, any other key = cancel: ")
-          return $ case answer of
-            Right (Just 'y') -> Right question
-            Left why -> Left ("Tag review refused. " ++ why)
-            _ -> Left "Tag review cancelled"
+  mapM_ (\(number,p) -> putStrLn (number ++ "  " ++ show p)) choices
+  putStrLn "Repository number to review (Enter cancels):"
+  (`lookup` choices) <$> getLine
+
+-- No lock over input. Only a fresh yes at this preview binds these sources.
+askForReview :: Taggy.Review -> IO (Either String (Maybe Char))
+askForReview question = do
+  putStr clearScreen
+  mapM_ putStrLn (Taggy.describe question)
+  getKeyAtQuestion (putStr "Use these local tags? y = bind, any other key = cancel: ")
 
 -- The caller freezes the selection before presenting any further questions.
 -- A newly matching row can appear on redraw but is never added to this edit.
@@ -390,31 +380,51 @@ changeTags :: Charset -> [FilePath] -> Maybe TagEdit -> ConductorStateT ()
 changeTags charset targets request = do
   state <- get
   let roots = tagScan state
-      notify :: String -> ConductorStateT ()
-      notify message = put state { notice = Just (Notice [message] True) }
+      notify :: ConductorState -> String -> ConductorStateT ()
+      notify current message = put current { notice = Just (Notice [message] True) }
       safe = unwords . showText charset . pathBytes
       waiting Waiting = putStrLn "Waiting for another tag editor..." >> hFlush stdout
       waiting _ = return ()
-      finish :: FilePath -> (Result, Maybe (Taggy.Scan,Taggy.View)) -> ConductorStateT ()
-      finish path (result,view) = case result of
+      shown current (frozen,tags) = current
+        { repoMap = applyView tags (repoMap current), tagScan = frozen }
+      finish :: ConductorState -> FilePath -> (Result, Maybe (Taggy.Scan,Taggy.View)) -> ConductorStateT ()
+      finish previous path (result,view) = case result of
         NotSaved why -> do
           -- A refused batch can leave some rows fully usable. Keep the last
           -- displayed labels, excluding only rows we cannot confirm.
-          (frozen,latest) <- liftIO $ Taggy.initialView path roots
+          (frozen,latest) <- liftIO $ Taggy.initialView path (tagScan previous)
           let retain p old = case Map.lookup p latest of
                 Just (Right labels) | statusTags old == labels -> old
                 Just (Left reason) -> old { tagProblem = Just reason }
                 _ -> old { tagProblem = Just "tags may be stale. Rescan before using them" }
-          put state { repoMap = Map.mapWithKey retain (repoMap state), tagScan = frozen
-                    , tagWarning = Just ("Tags not saved. " ++ safe why ++ ". Check the store and retry.") }
+          put previous { repoMap = Map.mapWithKey retain (repoMap previous), tagScan = frozen
+                       , tagWarning = Just ("Tags not saved. " ++ safe why ++ ". Check the store and retry.") }
         _ -> do
-          let updated = maybe (repoMap state) (\(_,tags) -> applyView tags (repoMap state)) view
-              frozen = maybe roots fst view
+          let current = maybe previous (shown previous) view
               warning = case result of
                 Saved (why:more) -> Just ("Tags saved. Check cleanup. " ++ safe (unwords (why:more)))
                 _ -> Nothing
-          put state { repoMap = updated, tagScan = frozen, tagWarning = warning }
-  if null targets then notify "No repositories selected. Clear filters to review unavailable tags."
+          put current { tagWarning = warning }
+      review path p = do
+        (snapshot,proposal) <- liftIO $ Taggy.reviewView path roots p
+        let observed = shown state snapshot
+        case proposal of
+          Left why -> notify observed (safe why)
+          Right consent -> do
+            response <- liftIO (tryIO (askForReview consent))
+            case response of
+              Right (Right (Just 'y')) ->
+                liftIO (Taggy.adoptView waiting path (tagScan observed) consent) >>= finish observed path
+              _ -> do
+                -- The preview was a real observation even if declined. A
+                -- path or the store may also have changed during the prompt.
+                now <- liftIO $ Taggy.initialView path (tagScan observed)
+                let cause = case response of
+                      Left e -> "Tag review refused. " ++ safe (show e)
+                      Right (Left why) -> "Tag review refused. " ++ safe why
+                      _ -> "Tag review cancelled"
+                notify (shown observed now) cause
+  if null targets then notify state "No repositories selected. Clear filters to review unavailable tags."
   else do
     config <- liftIO (tryIO Taggy.tagPath)
     case config of
@@ -422,13 +432,14 @@ changeTags charset targets request = do
         { repoMap = Map.map (\r -> r { tagProblem = Just (show e) }) (repoMap state)
         , tagWarning = Just "Tags not saved. Check the configuration directory." }
       Right path -> case request of
-        Just edit -> liftIO (Taggy.editView waiting path roots targets edit) >>= finish path
+        Just edit -> liftIO (Taggy.editView waiting path roots targets edit) >>= finish state path
         Nothing -> do
-          response <- liftIO (tryIO (askForReview path roots targets))
-          case response of
-            Left e -> notify ("Tag review refused. " ++ safe (show e))
-            Right (Left why) -> notify (safe why)
-            Right (Right consent) -> liftIO (Taggy.adoptView waiting path roots consent) >>= finish path
+          selection <- liftIO (tryIO (chooseReview targets))
+          case selection of
+            Left e -> notify state ("Tag review refused. " ++ safe (show e))
+            Right Nothing -> notify state "Tag review cancelled"
+            Right (Just p) -> review path p
+
 
 -- A refusal while queued belongs to the scan even if the name is restored
 -- before the dashboard next draws. Keep it through repeated previews too.
@@ -508,23 +519,41 @@ process choice = do
 refresh :: Charset -> [FilePath] -> ConductorStateT ()
 refresh _ [] = return ()
 refresh charset targets = do
-  acquired <- liftIO (openGit >>= traverse lookingWith)
-  result <- runWithProgress "Refreshing" targets (either (JobErr . operation) (const JobOk)) $ \path ->
-    either (return . Left . troubleReport charset "Status") (\how -> measure charset how path) acquired
   state <- get
-  let settled = Map.fromList [(path, either (Left . internalFailure charset "Status") id item) | (path, item) <- result]
-      observe path status = case Map.lookup path settled of
-        Nothing -> status
-        Just outcome -> status { statusObservation = settle (either (const Nothing) Just outcome) (statusObservation status) }
-      updated = Map.mapWithKey observe (repoMap state)
-      reportsByPath = Map.map (either Just (const Nothing)) settled
-      recheck path row = do
-        valid <- Taggy.verify (tagScan state) path
-        return $ case valid of
-          Left why -> row { tagProblem = Just why }
-          Right () -> row
-  verified <- liftIO $ Map.traverseWithKey recheck updated
+  acquired <- liftIO (openGit >>= traverse lookingWith)
+  -- A queued worker can start on a different directory, or finish on the
+  -- original one after reading a replacement. Preserve M4's status either
+  -- way. Only a verified reading may be combined with the scan's labels.
+  let verify = Taggy.verify (tagScan state)
+      measureOne path = do
+        before <- verify path
+        reading <- either (return . Left . troubleReport charset "Status")
+                    (\how -> measure charset how path) acquired
+        after <- verify path
+        return (reading,before >> after)
+      job = either (JobErr . operation) (const JobOk) . fst
+  result <- runWithProgress "Refreshing" targets job measureOne
+  let failure why = (Left (internalFailure charset "Status" why),Left "unverified status owner")
+      settled = Map.fromList [(path, either failure id item) | (path, item) <- result]
+      reportsByPath = Map.map (either Just (const Nothing) . fst) settled
+      observe path status = do
+        atSettlement <- verify path
+        let retain problem = case atSettlement of
+              Left why -> Just why
+              Right () -> problem
+        return $ case Map.lookup path settled of
+          Nothing -> status { statusOwnerProblem = retain (statusOwnerProblem status) }
+          Just (reading,handoff) ->
+            let association = case handoff >> atSettlement of
+                  Left why -> Just why
+                  Right () -> case reading of
+                    Right _ -> Nothing
+                    Left _ -> statusOwnerProblem status
+            in status { statusObservation = settle (either (const Nothing) Just reading) (statusObservation status)
+                      , statusOwnerProblem = association }
+  verified <- liftIO $ Map.traverseWithKey observe (repoMap state)
   put state { repoMap = verified, outcomes = recordStatus reportsByPath (outcomes state) }
+
 
 redraw :: Charset -> Bool -> Int -> ConductorStateT ()
 redraw charset fresh page = do
@@ -546,7 +575,7 @@ redraw charset fresh page = do
       duplicate = duplicateNames allRepos
       needsTableReference path = Map.findWithDefault 0 (getRepoName path) duplicate > 1
       rowLines = rows charset widths captions marked
-      uncertain = [(path, why) | (path, status) <- Map.toList allRepos, Just why <- [tagProblem status]]
+      uncertain = [(path, why) | (path, status) <- Map.toList allRepos, Just why <- [unavailableTags status]]
       tagCauses = maybe [] (:[]) (tagWarning state) ++
         [names Map.! path ++ " | Tags unavailable. " ++ unwords (showText charset (pathBytes why))
         | (path,why) <- uncertain]

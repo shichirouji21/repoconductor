@@ -12,7 +12,7 @@ import Sandbox
 import System.Directory
 import System.FilePath ((</>),takeDirectory,takeFileName)
 import System.Info (os)
-import System.Posix.Files (createSymbolicLink,rename)
+import System.Posix.Files (createSymbolicLink,rename,setFileMode)
 import Terminal
 import TerminalTests
 import Test.Tasty
@@ -261,6 +261,186 @@ tagDashboardTests = testGroup "tag dashboard"
         clearTags t
         rowOf t "one" >>= (@?= ["one","not","read","?","?","?"])
         recordedCalls box >>= (@?= [])
+  , testGroup "observation lifetime"
+      [ testCase "restoring a link and editing tags cannot adopt the other branch" $
+          switched $ \box link a b t -> do
+            moveRoot link b
+            update t
+            rowOf t "selection" >>= assertElem "OWNER_B"
+            moveRoot link a
+            forgetCalls box
+            remove t "absent"
+            recordedCalls box >>= (@?= [])
+            rowOf t "selection" >>= assertElem "?"
+            excluded box t a "OWNER_B"
+            clearFilters t
+            update t
+            rowOf t "selection" >>= assertElem "main"
+            rowOf t "selection" >>= assertElem "archive"
+            filterBy t "t" "arc"
+            counts t 1 1
+            manualByMenu t "echo valid > allowed"
+            B.readFile (repoPath a </> "allowed") >>= (@?= "valid\n")
+      , testCase "a stale reading retains its owner through a subsequent add and review" $
+          switched $ \box link a b t -> do
+            moveRoot link b
+            update t
+            moveRoot link a
+            writeFile (sandboxRoot box </> "deny-status") ""
+            update t
+            rowOf t "selection" >>= assertElem "stale,"
+            rowOf t "selection" >>= assertElem "OWNER_B"
+            removeFile (sandboxRoot box </> "deny-status")
+            forgetCalls box
+            addDashboardTag t "added"
+            inspectOnly t
+            recordedCalls box >>= (@?= [])
+            excluded box t a "OWNER_B"
+      , testCase "a failed action measures the changed directory even when the link comes back" $
+          switched $ \box link a b t -> do
+            promptBy t [("a","(M)anual"),("m","Command:")]
+            bracket_ (holdCommand box "manual") (releaseCommand box "manual") $ do
+              send t "hold-manual; echo deliberately-failed >&2; exit 31\r"
+              _ <- waitHeld box "manual" 1
+              moveRoot link b
+            menu t
+            settled t ["OWNER_B","deliberately-failed"]
+            moveRoot link a
+            addDashboardTag t "new"
+            rowOf t "selection" >>= assertElem "?"
+            excluded box t a "OWNER_B"
+      , testCase "applying consent after a swap cannot repair a foreign status" $
+          switched $ \box link a b t -> do
+            moveRoot link b
+            update t
+            moveRoot link a
+            putOld box (C.pack (show (repoPath a,["approved"]::[String]) ++ "\n"))
+            review t
+            send t "y" >> menu t
+            rowOf t "selection" >>= assertElem "?"
+            filterBy t "t" "approved"
+            counts t 0 1
+            update t
+            counts t 1 1
+            rowOf t "selection" >>= assertElem "approved"
+      , testCase "the measured directory can change back while Git status is running" $
+          switched $ \box link a b t -> do
+            moveRoot link b
+            bracket_ (holdCommand box "status") (releaseCommand box "status") $ do
+              send t "u"
+              _ <- waitHeld box "status" 1
+              moveRoot link a
+            menu t
+            settled t ["Tags unavailable","directory changed"]
+            remove t "absent"
+            filterBy t "t" "arc"
+            counts t 0 1
+            update t
+            counts t 1 1
+      , testCase "an unrelated edit cannot repair a hidden row's status association" $ withSandbox $ \box -> do
+          first <- newRepo box "one"
+          _ <- newRepo box "two"
+          replacement <- newClone box first "replacement"
+          _ <- fixtureGit box replacement ["switch","-c","OWNER_B"]
+          requireSafeRepositories box (productEnvironment box) replacement
+          let path = repoPath first
+              saved = sandboxRoot box </> "saved"
+          withProduct box ["--no-startup-refresh"] $ \t -> do
+            menu t
+            addDashboardTag t "archive"
+            filterBy t "n" "two"
+            renameDirectory path saved
+            renameDirectory replacement path
+            update t
+            renameDirectory path replacement
+            renameDirectory saved path
+            forgetCalls box
+            addDashboardTag t "local"
+            clearFilters t
+            rowOf t "one" >>= assertElem "OWNER_B"
+            rowOf t "one" >>= assertElem "?"
+            readDetails t ["Tag archive|local"]
+            send t "d" >> menu t
+            filterBy t "t" "arc"
+            counts t 1 2
+            recordedCalls box >>= (@?= [])
+            update t
+            counts t 2 2
+      , testCase "corrupt review persists after dismissal until clean reread" $ withSandbox $ \box -> do
+          a <- newRepo box "one"
+          withProduct box ["--no-startup-refresh"] $ \t -> do
+            menu t
+            addDashboardTag t "archive"
+            old <- B.readFile (store box)
+            putOld box "bad\n"
+            inspectOnly t
+            send t "x" >> menu t
+            settled t ["Tags unavailable","unsupported"]
+            readDetails t ["unsupported","Last confirmed tags"]
+            send t "d" >> menu t
+            filterBy t "t" "arc"
+            counts t 0 1
+            clearFilters t
+            filterBy t "t" "!blue"
+            counts t 0 1
+            manualByMenu t "echo wrong > denied"
+            doesPathExist (repoPath a </> "denied") >>= (@?= False)
+            recordedCalls box >>= (@?= [])
+            clearFilters t
+            update t
+            settled t ["Tags unavailable","unsupported"]
+            putOld box old
+            forgetCalls box
+            inspectOnly t
+            rowOf t "one" >>= assertElem "archive"
+            recordedCalls box >>= (@?= [])
+      , testCase "reviewing an inaccessible store or retargeted path cannot preserve an active label" $
+          switched $ \box link _ b t -> do
+            bracket_ (setFileMode (store box) 0) (setFileMode (store box) 0o600) $ do
+              inspectOnly t
+              send t "x" >> menu t
+              settled t ["Tags unavailable","permission denied"]
+              filterBy t "t" "!blue"
+              counts t 0 1
+            clearFilters t
+            inspectOnly t
+            rowOf t "selection" >>= assertElem "archive"
+            moveRoot link b
+            inspectOnly t
+            send t "x" >> menu t
+            settled t ["directory changed"]
+            filterBy t "t" "arc"
+            counts t 0 1
+      , testCase "a declined review retains fresh conflicts and leaves a stable owner usable" $
+          withSandbox $ \box -> do
+            a <- newRepo box "one"
+            _ <- newRepo box "two"
+            withProduct box ["--no-startup-refresh"] $ \t -> do
+              menu t
+              addDashboardTag t "archive"
+              let f = store box
+              rows <- C.lines <$> B.readFile f
+              let keep = [line | line <- rows, "Bound " `B.isPrefixOf` line, "/two\"" `B.isInfixOf` line]
+                  pending p tag = C.pack ("Pending Tuple " ++ show p ++ " " ++ show [tag::String])
+                  alias = sandboxRoot box </> "other-one"
+              length keep @?= 1
+              putOld box (C.unlines (["RepoConductor tags 1",pending (repoPath a) "red"] ++ keep ++ ["End 2"]))
+              filterBy t "n" "one"
+              review t
+              createSymbolicLink (repoPath a) alias
+              let updated = C.unlines ([ "RepoConductor tags 1", pending (repoPath a) "red", pending alias "blue" ]
+                            ++ keep ++ ["End 3"])
+              putOld box updated
+              send t "n" >> menu t
+              send t "x" >> menu t
+              settled t ["different ordered"]
+              clearFilters t
+              filterBy t "t" "!blue"
+              counts t 1 2
+              rowOf t "two" >>= assertElem "archive"
+              recordedCalls box >>= (@?= [])
+              B.readFile f >>= (@?= updated)
+      ]
   , testGroup "dispatch" [retarget action term | action <- [BeforePreview,Again,Confirm,Refresh,Failed], term <- ["arc","!blue"]]
   , testCase "a stable alias still allows a confirmed publication" $ pair $ \box link a _ -> do
       write (repoPath a) "a" "changed\n"
@@ -296,6 +476,38 @@ tagDashboardTests = testGroup "tag dashboard"
         length ran @?= 1
         length <$> refreshes box >>= (@?= 2)
   ]
+
+update :: Terminal -> IO ()
+update t = send t "u" >> menu t
+
+inspectOnly :: Terminal -> IO ()
+inspectOnly t = do
+  send t "t" >> waitFor t "(V)iew" >> waitKeyRead t
+  send t "v" >> menu t
+
+switched :: (Sandbox -> FilePath -> Repo -> Repo -> Terminal -> IO ()) -> Assertion
+switched action = pair $ \box link a b -> do
+  _ <- fixtureGit box (repoPath b) ["switch","-c","OWNER_B"]
+  installGitWrapper box
+    ["if [ \"$1\" = status ] && [ -f \"$root/deny-status\" ]; then echo withheld >&2; exit 31; fi"]
+  withProductOn box [] link ["--no-startup-refresh"] $ \t -> do
+    menu t
+    addDashboardTag t "archive"
+    action box link a b t
+
+excluded :: Sandbox -> Terminal -> Repo -> ByteString -> Assertion
+excluded box t a branch = do
+  filterBy t "b" branch
+  counts t 1 1
+  filterBy t "t" "arc"
+  counts t 0 1
+  forgetCalls box
+  manualByMenu t "echo wrong > denied"
+  doesPathExist (repoPath a </> "denied") >>= (@?= False)
+  promptBy t [("a","(C)ommit & Push"),("c","Message:")]
+  send t "refuse\r" >> menu t
+  settled t ["no repository is shown"]
+  recordedCalls box >>= (@?= [])
 
 data Moment = BeforePreview | Again | Confirm | Refresh | Failed deriving (Eq,Show)
 
