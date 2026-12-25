@@ -8,11 +8,12 @@
 module Terminal
   ( Terminal, onTerminal, execOnTerminal
   , send, waitFor, waitForAll, waitKeySign, waitKeyRead, waitLineRead, quietFor, waitExit, closeTerminal, interrupt
+  , echoing, ownedProgram
   , screen, transcript, plain
   ) where
 
-import Control.Exception (IOException, bracket, try)
-import Control.Monad (unless, when)
+import Control.Exception (IOException, bracket, onException, try)
+import Control.Monad (forM_, unless, when)
 import Data.ByteString (ByteString)
 import qualified Data.ByteString as B
 import qualified Data.ByteString.Char8 as C
@@ -24,7 +25,7 @@ import Foreign.Ptr (castPtr)
 import GHC.Clock (getMonotonicTime)
 import System.Environment (getExecutablePath)
 import System.Exit (ExitCode)
-import System.Posix.IO (OpenMode(ReadWrite), closeFd, defaultFileFlags, fdReadBuf, fdWriteBuf, openFd)
+import System.Posix.IO (FdOption(CloseOnExec), OpenMode(ReadWrite), closeFd, defaultFileFlags, fdReadBuf, fdWriteBuf, openFd, setFdOption)
 import System.Posix.Process (executeFile)
 import System.Posix.Signals (sigKILL, signalProcess)
 import System.Posix.Terminal
@@ -39,34 +40,52 @@ import Test.Tasty.HUnit
 data Terminal = Terminal
   { master  :: Fd
   , closed  :: IORef Bool
+  , slave   :: Fd                    -- ^ this end's own hold on the program's side, until the program has started
+  , letGone :: IORef Bool
   , program :: ProcessHandle
-  , programId :: ProcessID
   , seen    :: IORef ByteString      -- ^ everything the program wrote
   , asked   :: IORef Int             -- ^ how much of it had been written when the last key was sent
   }
 
 -- | Runs a program with a new pseudo-terminal as its controlling terminal, ends it afterwards.
 onTerminal :: [(String, String)] -> FilePath -> FilePath -> [String] -> (Terminal -> IO a) -> IO a
-onTerminal environment directory executable arguments = bracket start stop
+onTerminal environment directory executable arguments action =
+  bracket start stop $ \terminal -> started terminal >> action terminal
   where
+    -- Nothing in here waits. What was opened and started belongs to 'stop' from then on, also when the program never
+    -- gets as far as its terminal.
     start = do
       (masterEnd, slaveEnd) <- openPseudoTerminal
-      name <- getSlaveTerminalName masterEnd
-      self <- getExecutablePath
-      (_, _, _, handle) <- createProcess (proc self ("--exec-on-terminal" : name : executable : arguments))
-        { cwd = Just directory, env = Just environment, close_fds = True, new_session = True }
-      pid <- maybe (assertFailure "the program ended at once") return =<< getPid handle
-      terminal <- Terminal masterEnd <$> newIORef False <*> pure handle <*> pure pid <*> newIORef "" <*> newIORef 0
+      (do -- A program that another test starts at this moment must not keep the terminal open.
+          forM_ [masterEnd, slaveEnd] $ \end -> setFdOption end CloseOnExec True
+          name <- getSlaveTerminalName masterEnd
+          self <- getExecutablePath
+          (_, _, _, handle) <- createProcess (proc self ("--exec-on-terminal" : name : executable : arguments))
+            { cwd = Just directory, env = Just environment, close_fds = True, new_session = True }
+          Terminal masterEnd <$> newIORef False <*> pure slaveEnd <*> newIORef False <*> pure handle
+            <*> newIORef "" <*> newIORef 0)
+        `onException` (closeFd slaveEnd >> closeFd masterEnd)
+    started terminal = do
       -- This end stays open until the program has its own, so that the terminal does not count as closed.
       waitOn terminal "the program to start on its terminal" (not . B.null <$> readIORef (seen terminal))
-      closeFd slaveEnd
-      return terminal
+      closeOnce (letGone terminal) (slave terminal)
     stop terminal = do
-      _ <- try (signalProcess sigKILL (programId terminal)) :: IO (Either IOException ())
+      ownedProgram terminal >>= mapM_ (\pid -> try (signalProcess sigKILL pid) :: IO (Either IOException ()))
       -- In this order: on macOS a program that leads its terminal's session does not finish ending before its output
       -- is read or the terminal is gone.
+      closeOnce (letGone terminal) (slave terminal)
       closeTerminal terminal
       () <$ waitForProcess (program terminal)
+
+-- | The program's process id for as long as the program has not been waited for. After that the number can belong to
+-- anyone. The driver is the only one who waits, and it does so in one thread.
+ownedProgram :: Terminal -> IO (Maybe ProcessID)
+ownedProgram = getPid . program
+
+closeOnce :: IORef Bool -> Fd -> IO ()
+closeOnce done end = do
+  already <- readIORef done
+  unless already $ writeIORef done True >> closeFd end
 
 foreign import ccall unsafe "login_tty" c_login_tty :: CInt -> IO CInt
 
@@ -127,8 +146,11 @@ waitForAll terminal texts = waitOn terminal (show texts) $ do
 -- | Waits until the program reads a single key. Echo goes off last, also where earlier input is discarded, so from
 -- then on a key counts. To be called after the prompt has appeared: an earlier read had echo off, too.
 waitKeySign :: Terminal -> IO ()
-waitKeySign terminal = waitOn terminal "a read of a single key" $
-  not . terminalMode EnableEcho <$> getTerminalAttributes (master terminal)
+waitKeySign terminal = waitOn terminal "a read of a single key" (not <$> echoing terminal)
+
+-- | Whether the terminal shows what is typed, at this moment.
+echoing :: Terminal -> IO Bool
+echoing terminal = terminalMode EnableEcho <$> getTerminalAttributes (master terminal)
 
 -- | The same, and what the program wrote before is read to its end.
 waitKeyRead :: Terminal -> IO ()
@@ -177,9 +199,7 @@ waitExit terminal = eventually "the end of the program" $ do
 
 -- | Closes the driver's end, as a terminal window that is closed.
 closeTerminal :: Terminal -> IO ()
-closeTerminal terminal = do
-  isClosed <- readIORef (closed terminal)
-  unless isClosed $ writeIORef (closed terminal) True >> closeFd (master terminal)
+closeTerminal terminal = closeOnce (closed terminal) (master terminal)
 
 -- | Types Ctrl-C: the terminal sends the interrupt to every process in its foreground.
 interrupt :: Terminal -> IO ()

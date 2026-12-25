@@ -3,20 +3,24 @@
 module TerminalTests (terminalTests, freshKeyHost) where
 
 import Control.Concurrent (threadDelay)
-import Control.Exception (SomeException, onException, try)
-import Control.Monad (forM, forM_, unless, void, when)
+import Control.Exception (IOException, SomeException, handle, onException, throwIO, try)
+import Control.Monad (forM, forM_, unless, void, when, (<=<))
 import Data.ByteString (ByteString)
 import qualified Data.ByteString as B
 import qualified Data.ByteString.Char8 as C
-import Data.List (isPrefixOf, sort)
+import Data.Char (isHexDigit)
+import Data.Either (isLeft)
+import Data.IORef (modifyIORef', newIORef, readIORef, writeIORef)
+import Data.List (isPrefixOf, sort, sortOn)
 import qualified Data.Map.Strict as Map
 import System.Directory hiding (createFileLink, executable)
 import System.Environment (getExecutablePath, lookupEnv)
 import System.Exit (ExitCode(..))
 import System.FilePath (isAbsolute, takeDirectory, takeFileName, (</>))
+import Numeric (showFFloat)
 import System.IO (hFlush, stdout)
 import System.Process (CreateProcess(..), proc, readCreateProcessWithExitCode)
-import System.Posix.Files (createSymbolicLink, setFileMode)
+import System.Posix.Files (createSymbolicLink)
 import System.Posix.Signals (nullSignal, sigKILL, signalProcess)
 import Fixtures
 import OS (getFreshKey, getSingleChar)
@@ -25,12 +29,13 @@ import Publish.Git (observe, openGitIn)
 import qualified Publish.Git as Git
 import Publish.Model
 import qualified Publish.Run as PublishRun
+import GHC.Clock (getMonotonicTime)
 import Sandbox
-import SandboxTests (alterations, leftNamed)
+import SandboxTests (alterations, faultyGit, leftNamed)
 import Terminal
 import Test.Tasty hiding (after)
 import Test.Tasty.HUnit
-import Test.Tasty.Providers (IsTest(..), singleTest, testPassed)
+import Test.Tasty.Providers (IsTest(..), singleTest, testFailed, testPassed)
 
 terminalTests :: TestTree
 terminalTests = testGroup "terminal"
@@ -55,6 +60,32 @@ terminalTests = testGroup "terminal"
                 threadDelay 200000
                 now <- progress
                 return (if before == now && not (B.null now) then Just () else Nothing)
+      , testCase "a program is signalled by its number only until it has been waited for" $ withSandbox $ \sandbox -> do
+          let shell script = onTerminal (productEnvironment sandbox) (sandboxRoot sandbox) "/bin/sh" ["-c", script]
+              owned = maybe (assertFailure "the driver lost its program") return <=< ownedProgram
+          -- It ends by itself, and is waited for before the terminal is closed.
+          shell "exit 3" $ \terminal -> do
+            waitExit terminal >>= (@?= ExitFailure 3)
+            ownedProgram terminal >>= (@?= Nothing)
+          -- The terminal is closed first, and that ends it.
+          shell "echo reading; read answer" $ \terminal -> do
+            waitFor terminal "reading"
+            _ <- owned terminal
+            closeTerminal terminal
+            _ <- waitExit terminal
+            ownedProgram terminal >>= (@?= Nothing)
+          -- Nobody ends it but the driver, also when the test fails.
+          left <- newIORef Nothing
+          result <- try $ shell "trap '' HUP; echo reading; n=0; while [ $n -lt 1500 ]; do n=$((n+1)); sleep 0.02; done" $ \terminal -> do
+            waitFor terminal "reading"
+            owned terminal >>= writeIORef left . Just
+            assertFailure "a failing test"
+          case result of
+            Left (HUnitFailure _ "a failing test") -> return ()
+            other -> assertFailure (show (other :: Either HUnitFailure ()))
+          pid <- readIORef left >>= maybe (assertFailure "it did not run") return
+          gone <- try (signalProcess nullSignal pid) :: IO (Either IOException ())
+          assertBool "the driver left its program behind" (isLeft gone)
       ]
   , testGroup "fresh key"
       [ testCase "keys typed while the program works do not answer" $ withHost $ \sandbox terminal -> do
@@ -99,6 +130,10 @@ terminalTests = testGroup "terminal"
           waitKeyRead terminal
           send terminal "\EOT"
           waitFor terminal "answer 1 Just '\\EOT'"
+      , testGroup "in recorded order"
+          [ testCaseInfo "a key sent during the hold, then a fresh one" $ recordedKeys DuringTheHold
+          , testCaseInfo "a key sent while the prompt is written and unread, then a fresh one" $ recordedKeys WhileUnread
+          , testCaseInfo "a fresh key alone" $ recordedKeys NoEarlyKey ]
       ]
   , isolationTests, cancelTests, scenarioTests, typeAheadTests, targetTests, previewTests, runTests, routeTests, unchangedTests, dashboardIntegrationTests, manualCollisions, publishTransportTests
   ]
@@ -122,17 +157,21 @@ productExecutable = do
 
 data Identity = Identity
 
--- | Not a check but a statement for the log: which executable the terminal tests drive.
+-- | A statement for the log: which executable the terminal tests drive. It fails if the executable or Git cannot tell.
 instance IsTest Identity where
   testOptions = return []
   run _ _ _ = withSandbox $ \sandbox -> do
     path <- productExecutable
     let quiet = (proc path ["--version"]) { env = Just (productEnvironment sandbox), cwd = Just (sandboxRoot sandbox) }
-    (_, version, _) <- readCreateProcessWithExitCode quiet ""
-    (_, hash, _) <- readCreateProcessWithExitCode
+    version <- readCreateProcessWithExitCode quiet ""
+    hash <- readCreateProcessWithExitCode
       (proc (realGit sandbox) ["hash-object", "--no-filters", path])
         { env = Just (productEnvironment sandbox), cwd = Just (sandboxRoot sandbox) } ""
-    return (testPassed (path ++ "\n" ++ concat (lines version) ++ ", content " ++ concat (lines hash)))
+    return $ case (version, hash) of
+      ((ExitSuccess, said, ""), (ExitSuccess, listed, ""))
+        | [name] <- lines said, [content] <- lines listed, length content == 40, all isHexDigit content ->
+            testPassed (path ++ "\n" ++ name ++ ", content " ++ content)
+      _ -> testFailed ("cannot identify " ++ path ++ ": --version " ++ show version ++ ", hash " ++ show hash)
 
 -- | Starts the product on the sandbox's repositories, after checking that they are all inside.
 withProduct :: Sandbox -> [String] -> (Terminal -> IO a) -> IO a
@@ -178,10 +217,14 @@ freshKeyHost directory = do
     questions n = do
       putStr ("question " ++ show n ++ "> ")
       hFlush stdout
+      note ("prompt " ++ show n ++ " written")
       writeFile (directory </> "written") ""
       key <- getFreshKey
+      note ("prompt " ++ show n ++ " answered by " ++ show key)
       putStrLn ("answer " ++ show n ++ " " ++ show key)
       when (key == Just 'u') (questions (n + 1))
+    -- The clock is the machine's, so these times can be compared with the driver's.
+    note what = getMonotonicTime >>= \now -> appendFile (directory </> "events") (show (now, "program: " ++ what) ++ "\n")
 
 withHost :: (Sandbox -> Terminal -> IO a) -> IO a
 withHost action = withSandbox $ \sandbox -> do
@@ -214,6 +257,61 @@ staysOpen terminal n = do
   send terminal "y"
   waitFor terminal ("answer " <> number <> " Just 'y'")
   where number = C.pack (show n)
+
+data EarlyKey = DuringTheHold | WhileUnread | NoEarlyKey
+  deriving Eq
+
+-- | One question with an early @y@ and a fresh @u@, and the order in which things happened as seen from both ends. Only
+-- the fresh key can bring up the second question, so a late answer by the early key is not taken for it.
+--
+-- The order says how a case came to its end. It does not say when a byte arrived in the terminal's queue, and echo
+-- going off does not say that anybody saw the prompt. If echo changes around the early key, it is not known which of
+-- the two was first, and the case fails as undecided.
+recordedKeys :: EarlyKey -> IO String
+recordedKeys early = withHost $ \sandbox terminal -> do
+  events <- newIORef []
+  let note what = getMonotonicTime >>= \now -> modifyIORef' events ((now, "driver: " ++ what) :)
+      noted key what = do
+        before <- echoing terminal
+        send terminal key
+        after <- echoing terminal
+        note (what ++ " sent, echo " ++ shown before ++ " before and " ++ shown after ++ " after")
+        return (before, after)
+      shown on = if on then "on" else "off"
+      record = do
+        ours <- readIORef events
+        there <- doesFileExist (sandboxRoot sandbox </> "events")
+        theirs <- if there then map read . lines . C.unpack <$> B.readFile (sandboxRoot sandbox </> "events") else return []
+        let ordered = sortOn fst (reverse ours ++ theirs)
+        return (unlines [ showFFloat (Just 2) ((time - fst (head' ordered)) * 1000) " ms  " ++ what | (time, what) <- ordered ])
+      head' = foldr const (0, "")
+      withRecord = handle $ \(HUnitFailure place why) -> record >>= \order -> throwIO (HUnitFailure place (why ++ "\nin this order:\n" ++ order))
+  withRecord $ do
+    toTheHold terminal
+    note "the program is at the hold"
+    during <- if early == DuringTheHold then noted "y" "early y" else return (True, True)
+    assertEqual "echo around a key during the hold" (True, True) during
+    note "the hold is released"
+    release sandbox
+    unread <- if early /= WhileUnread then return Nothing else do
+      eventually "the question being written" $ appeared (sandboxRoot sandbox </> "written")
+      note "the prompt is known to be written, and unread"
+      Just <$> noted "y" "early y"
+    note "the driver begins to read"
+    waitFor terminal "question 1>"
+    note "the prompt is read"
+    waitKeySign terminal
+    note "a single key is read"
+    _ <- noted "u" "fresh u"
+    waitForAll terminal ["answer 1 Just 'u'", "question 2>"]
+    waitKeySign terminal
+    note "the second question reads a key"
+    send terminal "y"
+    waitFor terminal "answer 2 Just 'y'"
+    case unread of
+      Just (before, after) | before /= after -> assertFailure "undecided: echo changed while the early key was sent"
+      _ -> return ()
+  record
 
 -- ---------------------------------------------------------------------------
 -- Driving the dashboard
@@ -305,6 +403,23 @@ isolationTests = testGroup "isolation through the product"
       stored <- doesFileExist (home sandbox </> ".config" </> "repoconductor" </> "tags.shi")
       assertBool "no tag store in the sandbox's home" stored
       fixtureGit sandbox (repoPath repo) ["log", "-1", "--format=%an <%ae>"] >>= (@?= "Sandbox <sandbox@example.invalid>")
+  , testCase "a safety probe that fails starts neither the product nor its Git" $ withSandbox $ \sandbox -> do
+      _ <- newRepo sandbox "single"
+      let starts = [\with -> withProduct with [], underShell, \with -> withSizedProduct with []]
+          notARepository = "echo 'fatal: not a git repository (or any of the parent directories): .git' >&2; exit 128"
+      forM_ [ ("git-no-top", "--show-toplevel", "exit 70"), ("git-lookalike", "--show-toplevel", notARepository)
+            , ("git-no-addresses", "--get-regexp", "exit 70"), ("git-cut-addresses", "--get-regexp", "printf remote.origin.url; exit 0") ] $
+        \(name, query, fault) -> do
+          broken <- faultyGit sandbox name query fault
+          forM_ starts $ \start -> do
+            result <- try (start broken menu)
+            case result of
+              Left (OutsideSandbox _) -> return ()
+              Right ()                -> assertFailure ("the product was started after " ++ show fault)
+      recordedCalls sandbox >>= (@?= [])
+      listDirectory (home sandbox) >>= (@?= [])
+      forM_ starts $ \start -> start sandbox menu
+      recordedCalls sandbox >>= assertBool "the product itself was not started" . not . null
   ]
 
 cancelTests :: TestTree
@@ -641,17 +756,7 @@ typeAheadTests = testGroup "h5-type-ahead"
         withProduct sandbox [] $ \terminal -> do
           menu terminal
           before <- snapshot sandbox (repoPath repo)
-          let hold = sandboxRoot sandbox </> "hold-manual"
-          writeFile hold ""
-          holdCommand sandbox "status"
-          promptBy terminal [("a", "(M)anual"), ("m", "Command:")]
-          send terminal ("echo > ../../manual-runs; while [ -e " <> C.pack hold <> " ]; do sleep 0.02; done\r")
-          _ <- eventually "the manual command" $ appeared (sandboxRoot sandbox </> "manual-runs")
-          send terminal "qacmessage\ry"
-          removeFile hold
-          _ <- waitHeld sandbox "status" 1
-          send terminal "qacmessage\ry\r"
-          releaseCommand sandbox "status"
+          duringManualAndRefresh sandbox terminal "hold-manual" "qacmessage\ry" "qacmessage\ry\r"
           waitFor terminal "(Q)uit"
           waitKeySign terminal
           send terminal "a"
@@ -668,25 +773,12 @@ typeAheadTests = testGroup "h5-type-ahead"
   , testCase "failed Manual and its held refresh discard busy keys and keep the marked report" $
       withSandbox $ \sandbox -> do
         repo <- mixed sandbox "repo"
-        let hold = sandboxRoot sandbox </> "hold-failed-manual"
-            ran = sandboxRoot sandbox </> "ran-failed-manual"
-            burst = "qacbusy publish message\ry\r"
+        let burst = "qacbusy publish message\ry\r"
         withProduct sandbox [] $ \terminal -> do
           menu terminal
           before <- snapshot sandbox (repoPath repo)
           forgetCalls sandbox
-          writeFile hold ""
-          holdCommand sandbox "status"
-          promptBy terminal [("a", "(M)anual"), ("m", "Command:")]
-          send terminal ("touch " <> C.pack ran <> "; n=0; while [ -e " <> C.pack hold
-            <> " ] && [ \"$n\" -lt 400 ]; do n=$((n+1)); sleep 0.02; done; printf 'fatal: held Manual failed on purpose\\n' >&2; exit 37\r")
-          _ <- eventually "the failing Manual fixture to start" (appeared ran)
-          send terminal burst
-          removeFile hold
-          [target] <- waitHeld sandbox "status" 1
-          target @?= sandboxRoot sandbox
-          send terminal burst
-          releaseCommand sandbox "status"
+          duringManualAndRefresh sandbox terminal failingManual burst burst
           waitFor terminal "(Q)uit"
           waitKeySign terminal
           settled terminal ["repo | Manual | err", "stderr | fatal: held Manual failed on purpose", "Exited with status 37"]
@@ -703,6 +795,20 @@ typeAheadTests = testGroup "h5-type-ahead"
           calls <- recordedCalls sandbox
           publishWrites calls @?= []
           snapshot sandbox (repoPath repo) >>= assertUnchanged "the repository after busy input and fresh navigation" before
+  , testCase "a held Manual that nobody releases is not taken for one that failed on purpose" $
+      withSandbox $ \sandbox -> do
+        _ <- mixed sandbox "repo"
+        withProduct sandbox [] $ \terminal -> do
+          menu terminal
+          limitHolds sandbox 3
+          holdCommand sandbox "manual"
+          manualByMenu terminal failingManual
+          settled terminal ["repo | Manual | err", "Exited with status 97"]
+          forM_ [stillHeld, endedByRelease] $ \check -> do
+            result <- try (check sandbox "manual")
+            case result of
+              Left (HUnitFailure _ _) -> return ()
+              Right ()                -> assertFailure "the hold that ran out counted as one in force or released"
   , testCase "the same keys in one burst before the program reads" $ typedAhead $ \_ terminal ->
       send terminal "acmessage\ry"
   , testCase "a key left over in the program's buffer does not reach the main menu after a cancel" $ withSandbox $ \sandbox -> do
@@ -751,7 +857,28 @@ typeAheadTests = testGroup "h5-type-ahead"
       send terminal "message\r"
       _ <- waitHeld sandbox "status" 1
       send terminal keys
+      stillHeld sandbox "status"
       releaseCommand sandbox "status"
+      endedByRelease sandbox "status"
+
+    failingManual = "hold-manual || exit; printf 'fatal: held Manual failed on purpose\\n' >&2; exit 37"
+
+    -- Types while a Manual command runs and again while the refresh after it runs. Both are held by the test, both
+    -- times the keys are known to have been sent during the hold, and both end because the test lets them go.
+    duringManualAndRefresh sandbox terminal command first second = do
+      forM_ ["manual", "status"] (holdCommand sandbox)
+      promptBy terminal [("a", "(M)anual"), ("m", "Command:")]
+      send terminal (command <> "\r")
+      _ <- waitHeld sandbox "manual" 1
+      send terminal first
+      stillHeld sandbox "manual"
+      releaseCommand sandbox "manual"
+      endedByRelease sandbox "manual"
+      waitHeld sandbox "status" 1 >>= (@?= [sandboxRoot sandbox])
+      send terminal second
+      stillHeld sandbox "status"
+      releaseCommand sandbox "status"
+      endedByRelease sandbox "status"
 
     -- After the early keys the question is there, for tracked files only, and nothing answers it; a fresh y does.
     typedAhead early = withSandbox $ \sandbox -> do
@@ -1888,8 +2015,7 @@ dashboardIntegrationTests = testGroup "settled dashboard"
         two <- newRepo sandbox "target-two"
         forM_ [one, two] $ \repo -> do
           let path = repoPath repo
-          write path "sync.sh" "#!/bin/sh\nprintf 'sync ran\\n'; git switch -c moved; echo dirty > a; exit 11\n"
-          setFileMode (path </> "sync.sh") 0o700
+          writeProgram (path </> "sync.sh") ["#!/bin/sh", "printf 'sync ran\\n'; git switch -c moved; echo dirty > a; exit 11"]
           commitAll sandbox path "script"
         withProduct sandbox ["--no-startup-refresh"] $ \terminal -> do
           menu terminal
@@ -1922,20 +2048,19 @@ dashboardIntegrationTests = testGroup "settled dashboard"
           menu terminal
           act terminal "l"
           settled terminal ["alpha-one | lazygit | err", "beta-two | lazygit | err", "Could not start"]
-          writeFile standIn $ unlines
+          writeProgram standIn
             [ "#!/bin/sh", "test -t 0 && test -t 1 && test -t 2 || exit 49"
             , "printf 'lazygit fixture %s\\n' \"${PWD##*/}\""
             , "IFS= read -r answer; test \"$answer\" = quit || exit 48"
             , "stty -icanon -echo"
             , "case $PWD in *alpha-one) exit 0;; *) exit 47;; esac" ]
-          setFileMode standIn 0o700
           send terminal "a" >> waitFor terminal "(L)azygit" >> waitKeyRead terminal
           send terminal "l" >> waitFor terminal "lazygit fixture alpha-one" >> waitLineRead terminal
           send terminal "quit\r" >> waitFor terminal "lazygit fixture beta-two" >> waitLineRead terminal
           send terminal "quit\r"
           menu terminal
           settled terminal ["alpha-one | lazygit", "beta-two | lazygit | err", "Exited with status 47"]
-          writeFile standIn "#!/path/that/does/not/exist\n"
+          writeProgram standIn ["#!/path/that/does/not/exist"]
           act terminal "l"
           settled terminal ["alpha-one | lazygit | err", "Could not start"]
           send terminal "q"
@@ -2569,8 +2694,7 @@ manualCollisions = testGroup "Manual shell collisions" (map comparison cases)
         return ()
       forM_ ["tag", "update", "lazygit"] $ \helper -> do
         let bin = sandboxRoot sandbox </> "bin" </> helper
-        writeFile bin ("#!/bin/sh\nprintf '%s\\n' \"$0\" \"$@\" > helper-ran\nprintf 'shell helper " ++ helper ++ "\\n'\n")
-        setFileMode bin 0o700
+        writeProgram bin ["#!/bin/sh", "printf '%s\\n' \"$0\" \"$@\" > helper-ran", "printf 'shell helper " ++ helper ++ "\\n'"]
       requireSafeRepositories sandbox environment control
       remoteBefore <- fixtureGit sandbox (repoRemote repo) ["show-ref"]
       (code, out, err) <- readCreateProcessWithExitCode

@@ -12,7 +12,8 @@ module Sandbox
   , Repo(..), newRepo, newClone, bareRemote, cloneOf, write, writeHook, commitAll, advanceRemote
   , Snapshot, snapshot, snapshotWithGitDirectory, assertUnchanged, differences
   , Call(..), recordedCalls, forgetCalls, writingCalls
-  , holdCommand, releaseCommand, releaseOne, waitHeld, eventually, installGitWrapper
+  , holdCommand, releaseCommand, releaseOne, waitHeld, limitHolds, stillHeld, endedByRelease, eventually
+  , writeProgram, installGitWrapper
   ) where
 
 import Control.Concurrent (threadDelay)
@@ -24,6 +25,8 @@ import qualified Data.ByteString.Char8 as C
 import Data.List (isPrefixOf, sort)
 import qualified Data.Map.Strict as Map
 import Data.Map.Strict (Map)
+import qualified GHC.Foreign as Foreign
+import GHC.IO.Encoding (getFileSystemEncoding)
 import System.Directory hiding (createFileLink, isSymbolicLink)
 import System.Environment (lookupEnv, setEnv)
 import System.Exit (ExitCode(..))
@@ -67,6 +70,7 @@ furnish root = do
       , "[init]", "\tdefaultBranch = main", "\ttemplateDir =", "[advice]", "\tdetachedHead = false" ]
     shared <- sharedTools
     createSymbolicLink (shared </> "git") (tools sandbox </> "git")
+    createSymbolicLink (shared </> "hold-manual") (tools sandbox </> "hold-manual")
     createSymbolicLink git (tools sandbox </> "real-git")
     return sandbox
 
@@ -77,9 +81,8 @@ withSharedTools :: IO a -> IO a
 withSharedTools action = do
   temporary <- canonicalizePath =<< getTemporaryDirectory
   bracket (mkdtemp (temporary </> "repoconductor-tools-")) removePathForcibly $ \directory -> do
-    forM_ [("git", standIn), ("hook", hookRunner)] $ \(name, script) -> do
-      writeFile (directory </> name) (unlines script)
-      setFileMode (directory </> name) 0o755
+    forM_ [("git", standIn), ("hook", hookRunner), ("hold-manual", manualHold)] $ \(name, script) ->
+      writeProgram (directory </> name) script
     setEnv toolsVariable directory
     createDirectory (directory </> "model")
     model <- furnish (directory </> "model")
@@ -93,8 +96,7 @@ sharedTools :: IO FilePath
 sharedTools = lookupEnv toolsVariable >>= maybe (assertFailure "the shared tools are missing") return
 
 -- | First on the product's PATH under the name of Git: it records the call, waits if the test holds that command, and
--- then becomes the real Git. The name it was started by leads to the sandbox. A wait ends by itself after a minute,
--- so that no process outlives a failed test for long.
+-- then becomes the real Git. The name it was started by leads to the sandbox.
 standIn :: [String]
 standIn =
   [ "#!/bin/sh"
@@ -104,32 +106,59 @@ standIn =
   , "for word in \"$@\"; do"
   , "  case $word in"
   , "    status|symbolic-ref|update-index|commit|push|fetch)"
-  , "      if [ -e \"$root/holds/$word\" ]; then"
-  , "        printf '%s' \"$PWD\" > \"$root/holds/held-$word.$$\""
-  , "        turns=0"
-  , "        while [ -e \"$root/holds/$word\" ] && ! rm \"$root/holds/pass-$word\" 2>/dev/null; do"
-  , "          turns=$((turns + 1)); [ $turns -lt 3000 ] || exit 97"
-  , "          sleep 0.02"
-  , "        done"
-  , "      fi"
-  , "      break;;"
+  ] ++ holdLoop ++
+  [ "      break;;"
   , "  esac"
   , "done"
   , "exec \"$root/bin/real-git\" \"$@\""
+  ]
+
+-- | A program for a Manual command that waits the same way, under the command name @manual@.
+manualHold :: [String]
+manualHold = ["#!/bin/sh", "root=${0%/bin/*}", "word=manual"] ++ holdLoop
+
+-- | Waits while the test holds @$word@. A wait ends by itself after a minute, so that no process outlives a failed test
+-- for long. How it ended is recorded under the number of the hold: giving up is not a release, and neither is the end
+-- of an earlier hold.
+--
+-- One call takes a pass by renaming it. Removing it would not do: on macOS (APFS) two calls that remove one file at the
+-- same time are both told that they did.
+holdLoop :: [String]
+holdLoop =
+  [ "      if [ -e \"$root/holds/$word\" ]; then"
+  , "        number=none; { read -r number < \"$root/holds/$word\"; } 2>/dev/null"
+  , "        printf '%s' \"$PWD\" > \"$root/holds/held-$word.$number.$$\""
+  , "        turns=0; limit=3000"
+  , "        if [ -e \"$root/holds/limit\" ]; then read -r limit < \"$root/holds/limit\"; fi"
+  , "        while [ -e \"$root/holds/$word\" ] && ! mv \"$root/holds/pass-$word\" \"$root/holds/passed-$word.$$\" 2>/dev/null; do"
+  , "          turns=$((turns + 1))"
+  , "          [ $turns -lt $limit ] || { : > \"$root/holds/expired-$word.$number.$$\"; exit 97; }"
+  , "          sleep 0.02"
+  , "        done"
+  , "        : > \"$root/holds/released-$word.$number.$$\""
+  , "      fi"
   ]
 
 -- | Every hook is a link to this script; what it does lies next to the link.
 hookRunner :: [String]
 hookRunner = ["#!/bin/sh", ". \"$0.sh\""]
 
+-- | Writes a program that a test is about to start. A child writes it: while this process has a file open for writing,
+-- every child that another test starts gets the open file, too, and keeps it as long as it runs. Linux does not start
+-- a program that is open for writing.
+writeProgram :: FilePath -> [String] -> IO ()
+writeProgram path content = do
+  (code, _, said) <- readCreateProcessWithExitCode
+    (proc "/bin/sh" ["-c", "cat > \"$1\" && chmod 755 \"$1\"", "sh", path]) { env = Just [("PATH", "/usr/bin:/bin")] }
+    (unlines content)
+  unless (code == ExitSuccess) $ assertFailure ("cannot write the program " ++ path ++ ": " ++ said)
+
 -- | Give one fixture additional Git behavior without editing the shared recorder.
 installGitWrapper :: Sandbox -> [String] -> IO ()
 installGitWrapper sandbox body = do
   let program = tools sandbox </> "git"
   renameFile program (tools sandbox </> "git-recorder")
-  writeFile program (unlines (["#!/bin/sh", "root=${0%/bin/*}"] ++ body
-    ++ ["exec \"$root/bin/git-recorder\" \"$@\""]))
-  setFileMode program 0o755
+  writeProgram program (["#!/bin/sh", "root=${0%/bin/*}"] ++ body ++ ["exec \"$root/bin/git-recorder\" \"$@\""])
 
 -- | The environment of the product. Nothing of the caller's environment is in it.
 productEnvironment :: Sandbox -> [(String, String)]
@@ -168,21 +197,49 @@ requireInside sandbox what path = do
     throwIO (OutsideSandbox (what ++ " is outside the sandbox: " ++ resolved))
 
 -- | Stops unless every repository below the directory is rooted inside the sandbox and pushes and fetches only there.
+-- A question that Git did not answer completely stops, too. No answer is safe in two cases only: a repository without
+-- a remote, where Git says nothing and reports 1, and a fixture whose @.git@ is an empty directory. That it is empty
+-- is looked up here, because Git's word alone would also excuse a repository it could not read.
 requireSafeRepositories :: Sandbox -> [(String, String)] -> FilePath -> IO ()
 requireSafeRepositories sandbox environment directory = do
   maybe (throwIO (OutsideSandbox "HOME is not set")) (requireInside sandbox "HOME") (lookup "HOME" environment)
   requireInside sandbox "the scan root" directory
   repositories <- repositoriesBelow directory
   forM_ repositories $ \repository -> do
-    (code, top, _) <- rawGit sandbox repository ["rev-parse", "--show-toplevel"] ""
-    when (code == ExitSuccess) $ requireInside sandbox "a repository" (C.unpack (C.takeWhile (/= '\n') top))
-    (_, addresses, _) <- rawGit sandbox repository
+    let unanswered what (code, out, said) = throwIO (OutsideSandbox
+          (what ++ " is unknown for " ++ repository ++ ": " ++ show code ++ " " ++ show (C.take 300 (out <> said))))
+    hollow <- isHollow (repository </> ".git")
+    place <- rawGit sandbox repository ["rev-parse", "--show-toplevel"] ""
+    case place of
+      (ExitSuccess, out, _) | Just top <- B.stripSuffix "\n" out, "/" `B.isPrefixOf` top ->
+        localPath top >>= requireInside sandbox "a repository"
+      (ExitFailure 128, "", said) | hollow, "fatal: not a git repository" `B.isPrefixOf` said -> return ()
+      _ -> unanswered "the place of the repository" place
+    listing <- rawGit sandbox repository
       ["config", "-z", "--get-regexp", "^(remote\\..*\\.(url|pushurl)|url\\..*\\.(insteadof|pushinsteadof))$"] ""
-    forM_ (B.split 0 addresses) $ \entry -> unless (B.null entry) $ do
-      let (key, value) = C.break (== '\n') entry
-          address | "url." `B.isPrefixOf` key = B.intercalate "." (init (drop 1 (C.split '.' key)))
-                  | otherwise                 = B.drop 1 value
-      requireLocal sandbox (C.unpack address)
+    addresses <- case listing of
+      (ExitSuccess, out, _) | Just found <- mapM addressIn =<< completeRecords out -> return found
+      (ExitFailure 1, "", "") -> return []
+      _ -> unanswered "where it pushes and fetches" listing
+    forM_ addresses $ \address -> localPath address >>= requireLocal sandbox
+  where
+    isHollow path = do
+      linked <- (either (const True) id :: Either IOException Bool -> Bool) <$> try (pathIsSymbolicLink path)
+      there <- doesDirectoryExist path
+      if there && not linked then null <$> listDirectory path else return False
+    completeRecords out = case B.split 0 out of
+      entries@(_ : _ : _) | B.null (last entries) -> Just (init entries)
+      _                                           -> Nothing
+    addressIn entry = case C.break (== '\n') entry of
+      (key, value) | B.length value < 2         -> Nothing
+                   | "url." `B.isPrefixOf` key -> Just (B.intercalate "." (init (drop 1 (C.split '.' key))))
+                   | otherwise                 -> Just (B.drop 1 value)
+
+-- | A path that Git printed, as the file system calls take it.
+localPath :: ByteString -> IO FilePath
+localPath bytes = do
+  encoding <- getFileSystemEncoding
+  B.useAsCStringLen bytes (Foreign.peekCStringLen encoding)
 
 requireLocal :: Sandbox -> String -> IO ()
 requireLocal sandbox address = case address of
@@ -338,36 +395,47 @@ newtype Snapshot = Snapshot (Map String ByteString) deriving Eq
 
 -- | Index entries, HEAD, every reference, the repository's configuration, the markers of unfinished operations, every
 -- file of the working tree with its mode and content, and HEAD and the references of the remotes in the sandbox.
+--
+-- Two snapshots are equal only if both were made: a question that Git does not answer and a configured remote that is
+-- not there fail the test.
 snapshot :: Sandbox -> FilePath -> IO Snapshot
 snapshot sandbox directory = do
   gitDirectory <- gitDirectoryOf directory
   -- With the reftable format HEAD and the operation markers are not files, so Git is asked for them.
   inTables <- doesDirectoryExist (gitDirectory </> "reftable")
-  let ask (name, arguments) = do
+  let ask absence (name, arguments) = do
         (code, out, err) <- rawGit sandbox directory arguments ""
-        return (name, C.pack (show code) <> "\n" <> out <> (if code == ExitSuccess then "" else err))
-  index <- ask ("index", ["ls-files", "--stage", "-z"])
-  references <- ask ("references", ["for-each-ref", "--format=%(refname) %(objectname)"])
-  configuration <- ask ("configuration", ["config", "--local", "--list", "-z"])
-  pseudo <- if not inTables then return [] else mapM ask $
+        case code of
+          ExitSuccess -> return (name, "found\n" <> out)
+          ExitFailure 1 | absence, B.null out, B.null err -> return (name, "none")
+          _ -> assertFailure ("no snapshot of " ++ directory ++ ": git " ++ unwords arguments ++ ": " ++ show code
+            ++ "\n" ++ C.unpack (out <> err))
+  index <- ask False ("index", ["ls-files", "--stage", "-z"])
+  references <- ask False ("references", ["for-each-ref", "--format=%(refname) %(objectname)"])
+  configuration <- ask False ("configuration", ["config", "--local", "--list", "-z"])
+  pseudo <- if not inTables then return [] else mapM (ask True) $
     ("HEAD's target", ["symbolic-ref", "--quiet", "HEAD"])
       : [(name ++ " resolved", ["rev-parse", "--verify", "--quiet", name]) | name <- ["HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD"]]
   markers <- concat <$> mapM (\name -> filesBelow ("marker " ++ name) (gitDirectory </> name))
     ["HEAD", "MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "rebase-merge", "rebase-apply", "sequencer", "BISECT_LOG"]
   files <- filesOfTree directory
-  published <- fmap concat $ forM (remotePaths (snd configuration)) $ \path -> do
-    exists <- doesDirectoryExist path
-    if exists
-      then concat <$> mapM (\name -> filesBelow ("remote " ++ path ++ " " ++ name) (path </> name)) ["HEAD", "refs", "packed-refs"]
-      else return [("remote " ++ path, "missing")]
+  published <- fmap concat $ forM (remoteAddresses (snd configuration)) $ \address -> do
+    path <- localPath address
+    requireInside sandbox "a remote" path
+    there <- doesFileExist (path </> "HEAD")
+    unless there $ assertFailure ("no snapshot of " ++ directory ++ ": there is no remote at " ++ path)
+    state <- concat <$> mapM (\name -> filesBelow ("remote " ++ path ++ " " ++ name) (path </> name)) ["HEAD", "refs", "packed-refs"]
+    forM_ state $ \(name, content) -> when ("unreadable" `B.isSuffixOf` content) $
+      assertFailure ("no snapshot of " ++ directory ++ ": cannot read " ++ name)
+    return state
   return (Snapshot (Map.fromList (index : references : configuration : pseudo ++ markers ++ files ++ published)))
   where
-    remotePaths listing =
-      [ if "file://" `isPrefixOf` address then dropWhile (/= '/') (drop 7 address) else address
-      | entry <- B.split 0 listing
-      , let (key, value) = C.break (== '\n') (maybe entry id (B.stripPrefix "ExitSuccess\n" entry))
+    remoteAddresses listing =
+      [ maybe address (C.dropWhile (/= '/')) (B.stripPrefix "file://" address)
+      | entry <- B.split 0 (B.drop (B.length "found\n") listing)
+      , let (key, value) = C.break (== '\n') entry
       , any (`B.isSuffixOf` key) [".url", ".pushurl"], "remote." `B.isPrefixOf` key
-      , let address = C.unpack (B.drop 1 value) ]
+      , let address = B.drop 1 value ]
 
 -- | Where the repository of a working tree keeps its own state; a linked worktree names the place in a file.
 gitDirectoryOf :: FilePath -> IO FilePath
@@ -468,10 +536,22 @@ writingCalls = filter (not . query . callArguments)
 -- ---------------------------------------------------------------------------
 -- Holding a step
 
--- | From now on the product's calls of this Git command wait until it is released.
+-- | From now on the product's calls of this Git command wait until it is released. Each hold of a command has a number
+-- of its own.
 holdCommand, releaseCommand :: Sandbox -> String -> IO ()
-holdCommand sandbox command = writeFile (holds sandbox </> command) ""
+holdCommand sandbox command = do
+  number <- maybe 1 (+ 1) <$> holdNumber sandbox command
+  writeFile (holds sandbox </> "number-" ++ command) (show number)
+  -- With its content from the first moment, for a call that comes right now.
+  writeFile (holds sandbox </> "next-" ++ command) (show number ++ "\n")
+  renameFile (holds sandbox </> "next-" ++ command) (holds sandbox </> command)
 releaseCommand sandbox command = removePathForcibly (holds sandbox </> command)
+
+holdNumber :: Sandbox -> String -> IO (Maybe Int)
+holdNumber sandbox command = do
+  let record = holds sandbox </> "number-" ++ command
+  there <- doesFileExist record
+  if there then Just . read . C.unpack <$> B.readFile record else return Nothing
 
 -- | Lets one waiting call go on; later ones wait again.
 releaseOne :: Sandbox -> String -> IO ()
@@ -483,6 +563,37 @@ waitHeld sandbox command count = eventually ("git " ++ command ++ " held " ++ sh
   names <- filter (("held-" ++ command ++ ".") `isPrefixOf`) <$> listDirectory (holds sandbox)
   directories <- mapM (fmap C.unpack . B.readFile . (holds sandbox </>)) names
   return (if length (filter (not . null) directories) >= count then Just (sort directories) else Nothing)
+
+-- | The number of turns, of about 20 ms and more, after which a held call gives up in this sandbox.
+limitHolds :: Sandbox -> Int -> IO ()
+limitHolds sandbox turns = writeFile (holds sandbox </> "limit") (show turns ++ "\n")
+
+-- | The calls that came to wait in the latest hold of this command, and those of them that went on by their release or
+-- gave up.
+holdMarks :: Sandbox -> String -> IO ([String], [String], [String])
+holdMarks sandbox command = do
+  number <- holdNumber sandbox command >>= maybe (assertFailure (command ++ " was never held")) return
+  names <- listDirectory (holds sandbox)
+  let marked kind = sort
+        [ drop (length prefix) name
+        | let prefix = kind ++ "-" ++ command ++ "." ++ show number ++ ".", name <- names, prefix `isPrefixOf` name ]
+  return (marked "held", marked "released", marked "expired")
+
+-- | Every call that came to wait in the latest hold still waits. Looked at after a key was sent, this says that the key
+-- was sent during the hold.
+stillHeld :: Sandbox -> String -> Assertion
+stillHeld sandbox command = do
+  marks@(held, released, expired) <- holdMarks sandbox command
+  unless (not (null held) && null released && null expired) $
+    assertFailure (command ++ " is not held any more (held, released, gave up): " ++ show marks)
+
+-- | Waits until every call of the latest hold has gone on, and fails if one of them gave up instead.
+endedByRelease :: Sandbox -> String -> Assertion
+endedByRelease sandbox command = eventually ("the end of the held " ++ command) $ do
+  marks@(held, released, expired) <- holdMarks sandbox command
+  unless (null expired) $
+    assertFailure ("a held " ++ command ++ " gave up (held, released, gave up): " ++ show marks)
+  return (if not (null held) && released == held then Just () else Nothing)
 
 -- | Polls for a state of the file system, up to twenty seconds. Not for waiting on a terminal: see "Terminal".
 eventually :: String -> IO (Maybe a) -> IO a

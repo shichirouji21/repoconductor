@@ -1,6 +1,6 @@
 {-# LANGUAGE OverloadedStrings #-}
 
-module SandboxTests (sandboxTests, commitHost, alterations, leftNamed) where
+module SandboxTests (sandboxTests, commitHost, alterations, leftNamed, faultyGit) where
 
 import Control.Concurrent.Async (wait, withAsync)
 import Control.Concurrent.MVar (MVar, newEmptyMVar, putMVar, takeMVar)
@@ -9,7 +9,7 @@ import Control.Monad (forM_, unless, when)
 import Data.ByteString (ByteString)
 import qualified Data.ByteString as B
 import qualified Data.ByteString.Char8 as C
-import Data.List (isPrefixOf, sort)
+import Data.List (isInfixOf, isPrefixOf, sort)
 import qualified Data.Map.Strict as Map
 import qualified Data.Text as T
 import qualified Data.Text.Encoding as T
@@ -110,6 +110,107 @@ harnessTests = testGroup "harness"
         stopsAt (check environment (scanRoot sandbox))
         _ <- git ["config", "--unset", head' setting]
         check environment (scanRoot sandbox)
+  , testCase "a safety probe without a complete answer stops, whatever it printed" $ withSandbox $ \sandbox -> do
+      repo <- newRepo sandbox "repo"
+      let check broken = requireSafeRepositories broken (productEnvironment sandbox) (scanRoot sandbox)
+          place = "--show-toplevel"
+          addresses = "--get-regexp"
+      forM_ (zip [1 :: Int ..]
+        [ (place, "echo 'fatal: stand-in' >&2; exit 70"), (place, "printf '%s\\n' \"$PWD\"; exit 1"), (place, "kill -9 $$")
+        , (place, "exit 0"), (place, "printf '%s' \"$PWD\"; exit 0"), (place, "echo work; exit 0")
+        , (place, "echo 'fatal: detected dubious ownership in repository' >&2; exit 128")
+        -- What Git says of the empty .git below, about a repository that is there.
+        , (place, "echo 'fatal: not a git repository (or any of the parent directories): .git' >&2; exit 128")
+        , (addresses, "echo 'fatal: stand-in' >&2; exit 70"), (addresses, "echo 'error: stand-in' >&2; exit 1")
+        , (addresses, "printf 'remote.origin.url\\n%s\\0' \"$PWD\"; exit 3"), (addresses, "kill -9 $$")
+        , (addresses, "exit 0"), (addresses, "printf 'remote.origin.url\\n%s' \"$PWD\"; exit 0")
+        , (addresses, "printf 'remote.origin.url\\0'; exit 0") ]) $ \(n, (query, fault)) -> do
+          broken <- faultyGit sandbox ("git-fault-" ++ show n) query fault
+          result <- try (check broken)
+          case result of
+            Left (OutsideSandbox why) | (if query == place then "the place" else "where it pushes") `isPrefixOf` why -> return ()
+            _ -> assertFailure (show (query, fault, result))
+      -- The same stand-in without a fault, and the fixtures that legitimately have no answer.
+      faultyGit sandbox "git-no-fault" "never-asked" "exit 70" >>= check
+      _ <- fixtureGit sandbox (repoPath repo) ["remote", "remove", "origin"]
+      check sandbox
+      let invalid = scanRoot sandbox </> "no-repository" </> ".git"
+      createDirectoryIfMissing True invalid
+      check sandbox
+      -- As soon as there is something in it, it is no longer the fixture that was meant to have no answer.
+      writeFile (invalid </> "HEAD") "unreadable\n"
+      stopsAt (check sandbox)
+  , testCase "an address that is not ASCII is followed to where it really leads" $ withSandbox $ \sandbox -> do
+      repo <- newRepo sandbox "repo"
+      let check = requireSafeRepositories sandbox (productEnvironment sandbox) (scanRoot sandbox)
+          link = sandboxRoot sandbox </> "w\233g"
+      _ <- fixtureGit sandbox (repoPath repo) ["config", "remote.origin.pushurl", link]
+      createSymbolicLink (repoRemote repo) link
+      check
+      removeFile link
+      createSymbolicLink "/usr" link
+      stopsAt check
+      stopsAt (snapshot sandbox (repoPath repo))
+  , testCase "a snapshot sees the references of a remote whose path is not ASCII" $ withSandbox $ \sandbox -> do
+      repo <- newRepo sandbox "r\233 po"
+      before <- snapshot sandbox (repoPath repo)
+      _ <- fixtureGit sandbox (repoRemote repo) ["update-ref", "refs/heads/more", "refs/heads/main"]
+      after <- snapshot sandbox (repoPath repo)
+      case differences before after of
+        [one] | "refs/heads/more: " `isInfixOf` one -> return ()
+        other -> assertFailure ("not exactly the new branch of the remote: " ++ unlines other)
+  , testCase "a snapshot is not made of failed probes or of a remote that is not there" $ withSandbox $ \sandbox -> do
+      repo <- newRepo sandbox "repo"
+      forM_ (zip [1 :: Int ..] ["ls-files", "for-each-ref", "config"]) $ \(n, query) -> do
+        broken <- faultyGit sandbox ("git-blind-" ++ show n) query "exit 70"
+        failsWith ("git " ++ query) (snapshot broken (repoPath repo))
+      _ <- snapshot sandbox (repoPath repo)
+      let reference = repoRemote repo </> "refs" </> "heads" </> "main"
+      setFileMode reference 0
+      failsWith "cannot read remote " (snapshot sandbox (repoPath repo))
+      setFileMode reference 0o644
+      _ <- snapshot sandbox (repoPath repo)
+      removePathForcibly (repoRemote repo)
+      failsWith "there is no remote at " (snapshot sandbox (repoPath repo))
+  , testCase "a held call that gives up is told from one that is released, and from an earlier hold" $ withSandbox $ \sandbox -> do
+      repo <- newRepo sandbox "repo"
+      let start program arguments = do
+            (_, _, _, process) <- createProcess (proc (sandboxRoot sandbox </> "bin" </> program) arguments)
+              { cwd = Just (repoPath repo), env = Just (productEnvironment sandbox), std_out = NoStream, std_err = NoStream }
+            return process
+      forM_ [("status", start "git" ["status"]), ("manual", start "hold-manual" [])] $ \(command, call) -> do
+        failsWith "was never held" (stillHeld sandbox command)
+        -- Released.
+        holdCommand sandbox command
+        first <- call
+        _ <- waitHeld sandbox command 1
+        stillHeld sandbox command
+        releaseCommand sandbox command
+        endedByRelease sandbox command
+        waitForProcess first >>= (@?= ExitSuccess)
+        -- Held again: the released call of before does not count for this hold. One of two is let go.
+        holdCommand sandbox command
+        failsWith "not held any more" (stillHeld sandbox command)
+        [second, third] <- mapM (const call) [1, 2 :: Int]
+        _ <- waitHeld sandbox command 3
+        stillHeld sandbox command
+        releaseOne sandbox command
+        eventually "one of two to go on" $
+          (\codes -> if length (filter (== Just ExitSuccess) codes) == 1 then Just () else Nothing) <$> mapM getProcessExitCode [second, third]
+        failsWith "not held any more" (stillHeld sandbox command)
+        releaseCommand sandbox command
+        endedByRelease sandbox command
+        mapM waitForProcess [second, third] >>= (@?= [ExitSuccess, ExitSuccess])
+        -- Never released: it gives up, and a release that comes afterwards does not make that good.
+        limitHolds sandbox 3
+        holdCommand sandbox command
+        fourth <- call
+        waitForProcess fourth >>= (@?= ExitFailure 97)
+        failsWith "not held any more" (stillHeld sandbox command)
+        failsWith "gave up" (endedByRelease sandbox command)
+        releaseCommand sandbox command
+        failsWith "gave up" (endedByRelease sandbox command)
+        limitHolds sandbox 3000
   , testCase "a snapshot sees every kind of change" $ withSandbox $ \sandbox -> do
       repo <- newRepo sandbox "repo"
       let path = repoPath repo
@@ -156,6 +257,23 @@ harnessTests = testGroup "harness"
       case result of
         Left (OutsideSandbox _) -> return ()
         Right _                 -> assertFailure "the harness went on"
+
+    failsWith :: String -> IO a -> Assertion
+    failsWith why action = do
+      result <- try action
+      case result of
+        Left (HUnitFailure _ text) | why `isInfixOf` text -> return ()
+                                   | otherwise            -> assertFailure ("another failure than " ++ show why ++ ": " ++ text)
+        Right _ -> assertFailure ("accepted without " ++ show why)
+
+-- | The sandbox with a stand-in for the harness's own Git that does the given lines where the query is among the
+-- arguments and is the real Git otherwise.
+faultyGit :: Sandbox -> String -> String -> String -> IO Sandbox
+faultyGit sandbox name query fault = do
+  let program = sandboxRoot sandbox </> name
+  writeProgram program ["#!/bin/sh", "case \" $* \" in *\" " ++ query ++ " \"*) " ++ fault ++ ";; esac"
+    , "exec '" ++ realGit sandbox ++ "' \"$@\""]
+  return sandbox { realGit = program }
 
 -- | Nothing may be written while the user has not answered, not even a refreshed index file.
 writeFreeTests :: TestTree
@@ -416,10 +534,9 @@ upstreamTests = testGroup "branch and upstream"
           decision = do
             how <- openGitIn failing (productEnvironment sandbox) >>= either (assertFailure . C.unpack) return
             decide TrackedOnly <$> observe how (repoPath repo)
-      writeFile failing (unlines
+      writeProgram failing
         [ "#!/bin/sh", "case \"$*\" in *get-url*) echo 'no address today' >&2; exit 3;; esac"
-        , "exec '" ++ sandboxRoot sandbox </> "bin" </> "git" ++ "' \"$@\"" ])
-      setFileMode failing 0o755
+        , "exec '" ++ sandboxRoot sandbox </> "bin" </> "git" ++ "' \"$@\"" ]
       decision >>= (@?= Refused [Unreadable "git remote get-url exited with status 3: no address today"])
       _ <- fixtureGit sandbox (repoPath repo) ["checkout", "-q", "-b", "without-upstream"]
       decision >>= (@?= Skipped HasNoUpstream)
@@ -535,7 +652,7 @@ nameTests = testGroup "names are exact from Git to the plan and back" $
   [ testCase ("only the named files are added, with " ++ label) $ withSandbox $ \sandbox -> do
       repo <- newRepo sandbox "repo"
       let path = repoPath repo
-      forM_ oddNames $ \name -> writeRaw path name "x"
+      forM_ oddNames $ \name -> writeRaw sandbox path name "x"
       plan <- planOf =<< decideWith sandbox more WithUntracked path
       planChanges plan @?= [Change name Added FromUntracked | name <- oddNames]
       -- After the re-check a file appears that *.txt would match as a pattern.
@@ -543,7 +660,7 @@ nameTests = testGroup "names are exact from Git to the plan and back" $
         holdCommand sandbox "update-index"
         started running
         _ <- waitHeld sandbox "update-index" 1
-        writeRaw path "x.txt" "appeared later"
+        writeRaw sandbox path "x.txt" "appeared later"
         releaseCommand sandbox "update-index"
       isPublished outcome
       committed sandbox path >>= (@?= [(name, Added) | name <- oddNames])
@@ -569,7 +686,7 @@ nameTests = testGroup "names are exact from Git to the plan and back" $
           branch = "br\228nch"
       _ <- fixtureGit sandbox path ["checkout", "-q", "-b", branch]
       _ <- fixtureGit sandbox path ["push", "-q", "-u", "origin", branch]
-      writeRaw path "caf\xc3\xa9" "x"
+      writeRaw sandbox path "caf\xc3\xa9" "x"
       self <- getExecutablePath
       -- A process of its own, because the encoding is one for the whole program.
       (code, out, err) <- readCreateProcessWithExitCode (proc self ["--commit-host", path])
@@ -589,19 +706,25 @@ nameTests = testGroup "names are exact from Git to the plan and back" $
       let path = repoPath repo
           host = do
             self <- getExecutablePath
-            (_, out, _) <- readCreateProcessWithExitCode (proc self ["--commit-host", path])
+            (code, out, err) <- readCreateProcessWithExitCode (proc self ["--commit-host", path])
               { cwd = Just (sandboxRoot sandbox)
               , env = Just (("REPOCONDUCTOR_SUITE_ENCODING", "ASCII") : productEnvironment sandbox) } ""
+            (code, err) @?= (ExitSuccess, "")
             return (drop 1 (lines out))
-      writeRaw path "caf\xc3\xa9" "x"
+      writeRaw sandbox path "caf\xc3\xa9" "x"
       _ <- fixtureGit sandbox path ["checkout", "-q", "-b", "br\228nch"]
       _ <- fixtureGit sandbox path ["push", "-q", "-u", "origin", "br\228nch"]
       before <- snapshot sandbox path
+      published <- remoteReferences sandbox (repoRemote repo)
+      Map.keys published @?= ["refs/heads/br\xc3\xa4nch", "refs/heads/main"]
       host >>= (@?= ["Refused [Unreadable \"a name cannot be passed to Git exactly in this locale\"]"])
       snapshot sandbox path >>= assertUnchanged "the repository" before
+      remoteReferences sandbox (repoRemote repo) >>= (@?= published)
       _ <- fixtureGit sandbox path ["checkout", "-q", "main"]
       map (take 9) <$> host >>= (@?= ["Published"])
       committed sandbox path >>= (@?= [("caf\xc3\xa9", Added)])
+      new <- fixtureGit sandbox path ["rev-parse", "HEAD"]
+      remoteReferences sandbox (repoRemote repo) >>= (@?= Map.insert "refs/heads/main" new published)
   , testCase "an upstream name that is not UTF-8 never becomes another branch" $ withSandbox $ \sandbox -> do
       -- The names differ in one byte only, and without it the push would go to main.
       repo <- newRepo sandbox "repo"
@@ -650,9 +773,11 @@ nameTests = testGroup "names are exact from Git to the plan and back" $
   ]
   where
     -- The tests' own file names are bytes; the file system calls take strings in the locale's encoding.
-    writeRaw directory name content = do
+    writeRaw sandbox directory name content = do
+      requireInside sandbox "a fixture's directory" directory
       let script = "mkdir -p \"$(dirname -- \"$1\")\" && printf %s \"$2\" > \"$1\""
-      (_, _, _, process) <- createProcess (proc "/bin/sh" ["-c", script, "sh", "./" ++ decodeLocal name, content]) { cwd = Just directory }
+      (_, _, _, process) <- createProcess (proc "/bin/sh" ["-c", script, "sh", "./" ++ decodeLocal name, content])
+        { cwd = Just directory, env = Just (fixtureEnvironment sandbox) }
       code <- waitForProcess process
       unless (code == ExitSuccess) $ assertFailure ("fixture: cannot write " ++ show name)
     decodeLocal = T.unpack . T.decodeUtf8
