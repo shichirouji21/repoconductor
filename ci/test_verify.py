@@ -631,8 +631,9 @@ class Workflow(unittest.TestCase):
             (place / name).write_text("#!/bin/sh\n" + body)
             (place / name).chmod(0o755)
         (place / "step.sh").write_text(script)
-        return verify.start(["/bin/bash", "--noprofile", "--norc", "-eo", "pipefail", place / "step.sh"], place,
-                            {"PATH": str(place), "AT": str(place), **environment}, open(place / "said", "wb"), subprocess.STDOUT)
+        with open(place / "said", "wb") as said:  # the child has it open for itself
+            return verify.start(["/bin/bash", "--noprofile", "--norc", "-eo", "pipefail", place / "step.sh"], place,
+                                {"PATH": str(place), "AT": str(place), **environment}, said, subprocess.STDOUT)
 
     def test_what_the_linux_image_lacks_is_there_afterwards_or_the_step_fails(self):
         update, install, language = "apt-get update", "apt-get install --yes --no-install-recommends libgmp-dev", "locale-gen en_US.UTF-8"
