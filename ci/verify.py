@@ -21,6 +21,7 @@ import pty
 import re
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
@@ -45,6 +46,15 @@ AGAIN = [
      "Ctrl-C during an incomplete add feed leaves the prefix staged and stops publication"),
     ("capture",),
 ]
+
+# The most files that the suite and what it starts may have open. A child that is to inherit nothing closes every number
+# below this limit, one by one, and the suite stands still meanwhile: with a limit of a million, as some systems have
+# it, for a tenth of a second each time. The files that the caller had open are closed before the limit is lowered, so
+# none of them can hide above it. Only the soft limit changes, only for the suite, and a lower one stays.
+OPEN_FILES = 1024
+BOUNDED = ["/bin/sh", "-c", f'''inherited=$(ulimit -Sn)
+if [ "$inherited" = unlimited ] || [ "$inherited" -gt {OPEN_FILES} ]; then ulimit -Sn {OPEN_FILES} || exit 125; fi
+exec "$0" "$@"''']
 
 # How long the processes that a run of the suite leaves may take to end by themselves, in seconds.
 PATIENCE = 180
@@ -179,6 +189,13 @@ def pattern():
         return '"' + text.replace("\\", "\\\\").replace('"', '\\"') + '"'
     return " || ".join("(" + " && ".join(f"${field} == {quoted(text)}" for field, text in enumerate(part, 2)) + ")"
                        for part in AGAIN)
+
+
+def parents(commit):
+    """The parents of a commit, in order, from the header of the object. A shallow checkout has it complete, although Git
+    itself then shows no parents. What follows the first empty line is the message and can say anything."""
+    header = commit.partition("\n\n")[0]
+    return re.findall(r"^parent ([0-9a-f]+)$", header, re.MULTILINE)
 
 
 def binary_target(head):
@@ -340,6 +357,18 @@ def settle(place, patience):
         time.sleep(0.5)
 
 
+def remove(place):
+    """Removes a directory of ours. A test that was ended can leave one inside that not even its owner may enter; only
+    such a one gets another mode."""
+    for parent, names, _ in os.walk(place):  # a directory is entered after its mode was looked at here
+        for name in names:
+            path = os.path.join(parent, name)
+            mode = os.lstat(path).st_mode
+            if stat.S_ISDIR(mode) and mode & 0o700 != 0o700:
+                os.chmod(path, stat.S_IMODE(mode) | 0o700)
+    shutil.rmtree(place)
+
+
 # ---------------------------------------------------------------------------------------------------------------------
 # The steps
 
@@ -374,6 +403,12 @@ class Verification:
         self.building = {name: value for name, value in os.environ.items() if not unwanted.fullmatch(name)}
         self.building.update(LC_ALL=self.locale, TERM="dumb")
 
+    def failed(self, *problems):
+        """Notes problems and says them at once, so that nothing that goes wrong later can hide them."""
+        for problem in problems:
+            self.problems.append(problem)
+            print(f"PROBLEM: {printable(problem)[:2000]}", flush=True)
+
     def run(self, command, log, limit, cwd=None, env=None, messages=None):
         """The exit status of a command, or None at its time limit. Its output goes to the file log, its messages to a
         file of their own or in their order between the output."""
@@ -407,20 +442,20 @@ class Verification:
     def source(self):
         """Which revision this is. A CI job names the one it was started for."""
         def git(*arguments):
-            return self.ask("git", "--no-optional-locks", "-c", "core.fsmonitor=false", "-C", ROOT, *arguments)
+            return self.ask("git", "--no-optional-locks", "--no-replace-objects", "-c", "core.fsmonitor=false", "-C", ROOT, *arguments)
         commit = git("rev-parse", "--verify", "HEAD^{commit}")
         source = {"commit": commit, "clean": not git("status", "--porcelain", "--untracked-files=all", "--ignored")}
-        expected = self.options.commit
+        event, expected, head = os.environ.get("GITHUB_EVENT_NAME"), self.options.commit, self.options.pull_request_head
         if expected:
             if commit != expected or not source["clean"]:
                 raise Unusable(f"the checkout is not a clean {expected}: {source}")
-            source.update(event=os.environ.get("GITHUB_EVENT_NAME"), ref=os.environ.get("GITHUB_REF"))
-        if self.options.pull_request_head:
-            # What is tested for a pull request is the merge that GitHub made of its head and its base.
-            parents = re.findall(r"^parent ([0-9a-f]+)$", git("cat-file", "commit", "HEAD"), re.MULTILINE)
-            source.update({"pull request head": self.options.pull_request_head, "merge of": parents})
-            if self.options.pull_request_head not in parents:
-                raise Unusable(f"the tested commit is no merge of the pull request's head: {source}")
+            source.update(event=event, ref=os.environ.get("GITHUB_REF"))
+        if head or (event or "").startswith("pull_request"):
+            # What is tested for a pull request is the merge that GitHub made: of the base, first, and the head.
+            merged = parents(git("cat-file", "commit", commit))
+            source.update({"pull request head": head, "merge of": merged})
+            if not head or len(merged) != 2 or merged[1] != head:
+                raise Unusable(f"the tested commit is not the merge of the base and the pull request's head: {source}")
         return source
 
     def surroundings(self):
@@ -433,6 +468,8 @@ class Verification:
                 system[name] = os.environ[name]
         if sys.platform == "darwin":
             system["macOS"] = platform.mac_ver()[0]
+        limits = "echo $(ulimit -Sn) of $(ulimit -Hn)"
+        system["open files"] = {"inherited": self.ask("sh", "-c", limits), "for the suite": self.ask(*BOUNDED, "sh", "-c", limits)}
         self.record["machine"] = system
         missing = []
         if self.options.platform and system["platform"] != self.options.platform:
@@ -489,7 +526,7 @@ class Verification:
             if status != 0:
                 raise Unusable(f"{log}: cabal {'did not end in time' if status is None else f'ended with status {status}'}")
         found, others = diagnostics(text)
-        self.problems += judge_diagnostics(found)
+        self.failed(*judge_diagnostics(found))
         self.record["compiler messages"] = {"in the project": len(found), "known": sum(KNOWN_WARNINGS.values()),
                                             "from other tools, not judged": others}
         plan = json.loads((self.place / "build/cache/plan.json").read_text())
@@ -497,7 +534,7 @@ class Verification:
         unsigned = [unit["pkg-name"] for unit in packages if unit.get("pkg-src", {}).get("type") == "repo-tar"
                     and unit["pkg-src"]["repo"]["type"] != "secure-repo"]
         if unsigned:
-            self.problems.append(f"packages from a source without signatures: {unsigned}")
+            self.failed(f"packages from a source without signatures: {unsigned}")
         compiler = next((option[len(prefix):] for option in self.options.cabal_option for prefix in ("--with-compiler=",)
                          if option.startswith(prefix)), "ghc")
         # A Haskell list of pairs of strings, which reads the same in Python.
@@ -531,18 +568,18 @@ class Verification:
         version = f"repoconductor {declared}"
         self.record["program"] = {"version": version, "path": str(program), **digests(program)}
         if self.ask(program, "--version") != version:
-            self.problems.append(f"--version is not {version!r}")
+            self.failed(f"--version is not {version!r}")
         shown = self.ask(program, "--help")
-        self.problems += [f"--help does not show {option}" for option in OPTIONS_SHOWN if option not in shown]
+        self.failed(*(f"--help does not show {option}" for option in OPTIONS_SHOWN if option not in shown))
         status, out, err = self.answer(program, "--no-such-option")
         if status != 1 or "Invalid option `--no-such-option'" not in err or out:
-            self.problems.append(f"an unknown option is not refused: {status} {out!r} {err!r}")
+            self.failed(f"an unknown option is not refused: {status} {out!r} {err!r}")
         return version
 
     def suite(self, title, log, suite, program, version, selection, expected, limit):
         """One run of the suite against the program, compared with the cases that were expected."""
         environment = {**self.clean, "REPOCONDUCTOR_EXE": str(program)}
-        status = self.step(title, [suite, "--num-threads", self.options.threads, "--timeout", "240s", *selection],
+        status = self.step(title, [*BOUNDED, suite, "--num-threads", self.options.threads, "--timeout", "240s", *selection],
                            log, limit, messages=log + ".err", env=environment)
         output = self.read(log)
         self.show(f"{title}: report", output)
@@ -552,7 +589,8 @@ class Verification:
         counts, problems = judge_results(expected, status, output)
         problems += judge_identity(output, program, self.record["program"]["git blob"], version)
         self.record[log] = counts
-        self.problems += [f"{log}: {problem}" for problem in problems]
+        print(f"  {log}: {counts['passed']} of {counts['expected']} passed", flush=True)
+        self.failed(*(f"{log}: {problem}" for problem in problems))
         return status is not None and settled
 
     def settled(self, patience):
@@ -564,7 +602,7 @@ class Verification:
             problem = str(unknown)
         self.unsettled = problem is not None
         if problem and problem not in self.problems:
-            self.problems.append(problem)
+            self.failed(problem)
         return not self.unsettled
 
     def verify(self):
@@ -572,57 +610,56 @@ class Verification:
         self.surroundings()
         program, suite = self.build()
         version = self.program_itself(program)
-        names = self.ask(suite, "--list-tests").splitlines()
+        names = self.ask(*BOUNDED, suite, "--list-tests").splitlines()
         self.show("The cases of the suite", "\n".join(names))
         self.record["cases"] = dict(collections.Counter(map(group_of, names)))
-        self.problems += judge_inventory(names)
+        self.failed(*judge_inventory(names))
         safe = self.suite("Running the whole suite", "whole suite", suite, program, version, [], names, self.options.suite_limit)
-        again, empty = chosen(names)
-        self.problems += empty
-        selection = ["--pattern", pattern()]
-        listed = self.ask(suite, "--list-tests", *selection).splitlines()
-        if listed != again:
-            self.problems.append(f"the suite would run other cases again than those chosen: {sorted(set(listed) ^ set(again))}")
         if safe:
             # Also after an ordinary failure: both results are wanted, and neither makes up for the other.
+            again, empty = chosen(names)
+            selection = ["--pattern", pattern()]
+            listed = self.ask(*BOUNDED, suite, "--list-tests", *selection).splitlines()
+            self.failed(*empty)
+            if listed != again:
+                self.failed(f"the suite would run other cases again than those chosen: {sorted(set(listed) ^ set(again))}")
             self.suite("Running the timing-sensitive cases again", "second run", suite, program, version, selection, again,
                        self.options.again_limit)
         else:
-            self.problems.append("second run: not started, because the first one was ended or left processes")
+            self.failed("second run: not started, because the first one was ended or left processes")
         built = self.record["program"]
         if digests(program) != {key: built[key] for key in ("sha256", "size", "git blob", "target")}:
-            self.problems.append("the program changed during the tests")
+            self.failed("the program changed during the tests")
         if self.options.commit and self.source() != self.record["source"]:
-            self.problems.append("the checkout changed during the verification")
+            self.failed("the checkout changed during the verification")
 
     def stopped(self):
-        """Notes once that this was told to stop. That is never a success, whatever had been verified by then."""
+        """Notes that this was told to stop. That is never a success, whatever had been verified by then."""
         if told_to_stop:
-            self.problems.append(f"told to stop by {told_to_stop[0]}")
+            self.failed(f"told to stop by {told_to_stop[0]}")
             told_to_stop.clear()  # so that the last steps are taken; being told once more ends those, too
 
     def close(self):
-        """Takes a last look, prints the record and says whether everything was verified."""
-        self.stopped()
-        self.settled(0 if self.unsettled else 5)
+        """Takes a last look, removes the private directory, prints the record and says whether everything was verified.
+        A directory that cannot be removed is a failure like any other."""
+        try:
+            self.stopped()
+            self.settled(0 if self.unsettled else 5)
+            if self.options.keep or self.unsettled:
+                print("Kept:", self.place)
+            else:
+                remove(self.place)
+        except Exception as problem:  # whatever it is, the record comes
+            self.failed(f"cannot clean up {self.place}: {type(problem).__name__}: {problem}")
         self.stopped()
         self.record["outcome"] = "failed" if self.problems else "verified"
         print(f"Verification record\n{json.dumps(self.record, indent=2, ensure_ascii=True)}")
         for problem in self.problems:
             print(f"FAILED: {printable(problem)[:2000]}")
         print("Outcome:", self.record["outcome"], flush=True)
-        verified = not self.problems
-        try:
-            if self.options.keep or self.unsettled:
-                raise Unusable("")
-            # A test that was ended can leave a directory that nobody may enter.
-            finish(start(["chmod", "-R", "u+rwx", self.place], "/"), 60)
-            shutil.rmtree(self.place)
-        except (Unusable, OSError) as why:
-            print("Kept:", self.place, why, flush=True)
         if told_to_stop:
             print(f"FAILED: told to stop by {told_to_stop[0]} after the record", flush=True)
-        return verified and not told_to_stop
+        return not self.problems and not told_to_stop
 
 
 def arguments(given=None):
@@ -656,9 +693,9 @@ def main():
     try:
         verification.verify()
     except Unusable as problem:
-        verification.problems.append(str(problem))
+        verification.failed(str(problem))
     except BaseException as problem:
-        verification.problems.append(f"stopped by {type(problem).__name__}: {problem}")
+        verification.failed(f"stopped by {type(problem).__name__}: {problem}")
         raise
     finally:
         verified = verification.close()

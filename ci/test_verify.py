@@ -462,8 +462,8 @@ class Runs(unittest.TestCase):
         for moment in ("before", "look", "record", "removal"):
             with self.subTest(moment), contextlib.redirect_stdout(io.StringIO()) as said, Signals(forward=True) as signals:
                 subject = verify.Verification(verify.arguments([]))
-                real = {"look": verify.working_below, "record": verify.json.dumps, "removal": shutil.rmtree}
-                where = {"look": (verify, "working_below"), "record": (verify.json, "dumps"), "removal": (shutil, "rmtree")}
+                real = {"look": verify.working_below, "record": verify.json.dumps, "removal": verify.remove}
+                where = {"look": (verify, "working_below"), "record": (verify.json, "dumps"), "removal": (verify, "remove")}
                 if moment == "before":
                     told()
                     verified = subject.close()
@@ -520,9 +520,63 @@ class Runs(unittest.TestCase):
             self.assertNotIn("\n::error", said.getvalue())
 
     def test_the_place_is_removed_even_if_a_directory_was_closed(self):
-        with verification("mkdir closed && chmod 0 closed; cat report\n") as (subject, go, _said):
-            go()
+        with verification("mkdir -p closed/inner && : > closed/inner/file && chmod 0 closed/inner closed; cat report\n") as (subject, go, _said):
+            self.assertEqual(go(), (True, []))
+            with mock.patch.object(os, "chmod", side_effect=os.chmod) as changed:
+                self.assertTrue(subject.close())
+            self.assertEqual([pathlib.Path(call.args[0]).name for call in changed.call_args_list], ["closed", "inner"])
         self.assertFalse(subject.place.exists())
+
+    def test_what_cannot_be_removed_is_a_failure_and_hides_nothing(self):
+        for fault in (PermissionError("controlled"), RuntimeError("controlled")):
+            with self.subTest(fault), verification("sed 's/content/other/' report\n") as (subject, go, said):
+                go()
+                self.assertIn("PROBLEM: stand-in: the suite does not say that it drove", said.getvalue())
+                with mock.patch.object(shutil, "rmtree", side_effect=fault):
+                    self.assertFalse(subject.close())
+                self.assertRegex(said.getvalue(), r"\"outcome\": \"failed\"(.*\n)*FAILED: stand-in: (.*\n)*FAILED: cannot clean up .*: controlled\nOutcome: failed\n$")
+        with contextlib.redirect_stdout(io.StringIO()):
+            subject = verify.Verification(verify.arguments([]))
+            with mock.patch.object(shutil, "rmtree", side_effect=PermissionError("controlled")):
+                self.assertFalse(subject.close())  # nothing else was wrong
+            self.assertTrue(subject.place.exists())
+            shutil.rmtree(subject.place)
+
+    def test_keeping_the_place_on_request_is_no_failure(self):
+        with contextlib.redirect_stdout(io.StringIO()) as said:
+            subject = verify.Verification(verify.arguments(["--keep"]))
+            self.assertTrue(subject.close())
+        self.assertIn(f"Kept: {subject.place}\n", said.getvalue())
+        shutil.rmtree(subject.place)
+
+    def whole(self, first):
+        """The whole verification after the build, with a stand-in that writes down how it was called."""
+        script = """echo "$*" >> calls
+case "$*" in *--list-tests*) cat names; exit 0;; esac
+""" + first + "cat report\n"
+        with verification(script) as (subject, _, said):
+            work = subject.place / "work"
+            (work / "names").write_text("".join(name + "\n" for name in CASES))
+            with mock.patch.multiple(subject, source=lambda: {}, surroundings=lambda: None, build=lambda: (work / "program", work / "suite"),
+                                     program_itself=lambda _: "repoconductor 1.4.0"), \
+                    mock.patch.multiple(verify, judge_inventory=lambda _: [], chosen=lambda names: (names, []), PATIENCE=0):
+                subject.options.suite_limit = 3
+                subject.verify()
+            calls = (work / "calls").read_text().splitlines()
+            return ["list" if "--list-tests" in call else "run" for call in calls], subject.problems, verify.settle(subject.place, 30)
+
+    def test_nothing_of_the_suite_starts_after_an_unresolved_first_run(self):
+        self.assertEqual(self.whole(""), (["list", "run", "list", "run"], [], set()))
+        calls, problems, _ = self.whole("(sleep 6) & ")
+        self.assertEqual(calls, ["list", "run"])
+        self.assertRegex(problems[0], "still listed")
+        self.assertEqual(problems[1:], ["second run: not started, because the first one was ended or left processes"])
+        calls, problems, _ = self.whole("exec sleep 30\n")
+        self.assertEqual((calls, problems[0]), (["list", "run"], "whole suite: the suite did not end in time"))
+
+    def test_both_runs_are_kept_after_an_ordinary_failure(self):
+        calls, problems, _ = self.whole("cat report; exit 4\n")
+        self.assertEqual((calls, problems), (["list", "run", "list", "run"], ["whole suite: the suite ended with status 4", "second run: the suite ended with status 4"]))
 
 
 class Steps(unittest.TestCase):
@@ -546,6 +600,52 @@ def commit(git, message):
     git("-c", "user.name=x", "-c", "user.email=x@example.invalid", "commit", "-q", "--allow-empty", "-m", message)
 
 
+class OpenFiles(unittest.TestCase):
+    """Each case is a Python of its own, because it changes its limit."""
+    code = """
+import os, resource, sys
+soft, high = int(sys.argv[1]), int(sys.argv[2])
+hard = resource.getrlimit(resource.RLIMIT_NOFILE)[1]
+resource.setrlimit(resource.RLIMIT_NOFILE, (soft, hard))
+import verify
+verify.take_signals()
+if high:
+    os.dup2(1, high, inheritable=True)
+look = ["sh", "-c", 'echo "$(ulimit -Sn) $(ulimit -Hn)"; if [ -e /dev/fd/$0 ]; then echo open; else echo closed; fi', high or 999]
+import subprocess, tempfile
+def said(command, **options):
+    with tempfile.TemporaryFile() as out:
+        if options: child = subprocess.Popen([str(part) for part in command], stdout=out, **options); child.wait()
+        else: assert verify.finish(verify.start(command, "/", None, out), 20) == 0
+        out.seek(0)
+        return out.read().decode().split()
+print(said(look, close_fds=False)[2], *said([*verify.BOUNDED, *look]), resource.getrlimit(resource.RLIMIT_NOFILE) == (soft, hard), said(look)[0])
+"""
+
+    def seen(self, soft, high=0):
+        with verification("") as (subject, _, _said):
+            path = str(pathlib.Path(verify.__file__).parent)
+            return subject.ask(sys.executable, "-B", "-c", f"import sys; sys.path.insert(0, {path!r})\n{self.code}", soft, high,
+                               env=dict(os.environ)).split()
+
+    def test_the_limit_is_lowered_for_the_suite_only_and_never_raised(self):
+        for inherited, bounded in ((4096, "1024"), (1025, "1024"), (1024, "1024"), (256, "256")):
+            with self.subTest(inherited):
+                _, soft, hard, _, unchanged, others = self.seen(inherited)
+                self.assertEqual((soft, unchanged, others), (bounded, "True", str(inherited)))
+                self.assertGreater(float("inf") if hard == "unlimited" else int(hard), 1024)
+
+    def test_a_file_of_the_caller_above_the_limit_is_closed_and_not_hidden(self):
+        plain, soft, _, bounded, _, _ = self.seen(4096, 2000)
+        self.assertEqual((plain, soft, bounded), ("open", "1024", "closed"))
+
+    def test_a_limit_that_cannot_be_set_fails_the_command(self):
+        self.assertIn("|| exit 125", verify.BOUNDED[2])
+        with verification("") as (subject, _, _said):
+            status, _, _ = subject.answer("sh", "-c", verify.BOUNDED[2].replace("ulimit -Sn 1024", "false").replace("-gt 1024", "-gt 0"), "true")
+            self.assertEqual(status, 125)
+
+
 class Checkouts(unittest.TestCase):
     def test_the_expected_commit_without_changes(self):
         with verification("") as (subject, _, _said):
@@ -562,16 +662,37 @@ class Checkouts(unittest.TestCase):
             git("checkout", "-q", "main")
             git("-c", "user.name=x", "-c", "user.email=x@example.invalid", "merge", "-q", "--no-ff", "-m", "merge", "topic")
             merge = git("rev-parse", "HEAD")
+            git("checkout", "-q", "topic")
+            commit(git, f"ordinary\n\nparent {head}\nparent {merge}")  # its header has one parent, its message two more
+            ordinary, first = git("rev-parse", "HEAD"), git("rev-parse", "main~1")
+
+            def judged(checkout, *options):
+                git("checkout", "-q", "--detach", checkout)
+                subject.options = verify.arguments(options)
+                return subject.source()
             with mock.patch.object(verify, "ROOT", directory):
+                source = judged(merge, "--commit", merge, "--pull-request-head", head)
+                self.assertEqual((source["commit"], source["pull request head"], source["merge of"], source["clean"]), (merge, head, [first, head], True))
+                for name, options in {"another commit": (merge, "--commit", head), "no merge": (ordinary, "--commit", ordinary, "--pull-request-head", head),
+                                      "only in the message": (ordinary, "--commit", ordinary, "--pull-request-head", merge),
+                                      "the base for the head": (merge, "--commit", merge, "--pull-request-head", first),
+                                      "the merge for the head": (merge, "--commit", merge, "--pull-request-head", merge),
+                                      "no parent": (merge, "--commit", merge, "--pull-request-head", "0" * 40)}.items():
+                    with self.subTest(name):
+                        self.assertRaises(verify.Unusable, judged, *options)
+                with mock.patch.dict(os.environ, GITHUB_EVENT_NAME="pull_request"):
+                    self.assertRaises(verify.Unusable, judged, merge, "--commit", merge)  # the head is not named
+                    judged(merge, "--commit", merge, "--pull-request-head", head)
+                with mock.patch.dict(os.environ, GITHUB_EVENT_NAME="push"):
+                    self.assertEqual(judged(ordinary, "--commit", ordinary)["event"], "push")
+            # As a CI job checks it out: one commit deep, where Git itself names no parents.
+            shallow = subject.place / "shallow"
+            subject.ask("git", "clone", "-q", "--template=", "--depth=1", "--branch=main", directory.as_uri(), shallow)
+            self.assertEqual(subject.ask("git", "-C", shallow, "rev-list", "--parents", "HEAD"), merge)
+            with mock.patch.object(verify, "ROOT", shallow):
                 subject.options = verify.arguments(["--commit", merge, "--pull-request-head", head])
-                source = subject.source()
-                self.assertEqual((source["commit"], source["pull request head"], source["clean"]), (merge, head, True))
-                self.assertIn(head, source["merge of"])
-                for options in (["--commit", head], ["--commit", merge, "--pull-request-head", "0" * 40]):
-                    subject.options = verify.arguments(options)
-                    self.assertRaises(verify.Unusable, subject.source)
-                subject.options = verify.arguments(["--commit", merge])
-                (directory / "new").write_text("x")
+                self.assertEqual(subject.source()["merge of"], [first, head])
+                (shallow / "new").write_text("x")
                 self.assertRaises(verify.Unusable, subject.source)
 
 
