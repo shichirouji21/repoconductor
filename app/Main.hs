@@ -59,6 +59,7 @@ main = do
      <> header   ("RepoConductor " ++ showVersion version ++ " - multi-repo dashboard") )
     initialState userOptions = ConductorState {
       repoMap      = mempty,
+      tagScan      = mempty,
       filters      = RepoFilters {
         filterDirty = False,
         filterName = mempty,

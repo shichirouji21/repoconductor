@@ -10,7 +10,7 @@ import Control.Monad (filterM, when)
 import Control.Monad.State (StateT, get, liftIO, put)
 import Data.ByteString (ByteString)
 import Data.IORef (modifyIORef', newIORef, readIORef)
-import Data.List (find, isPrefixOf, mapAccumL, nubBy, partition, sortOn)
+import Data.List (intercalate, find, isPrefixOf, mapAccumL, nubBy, partition, sortOn)
 import qualified Data.List as List
 import qualified Data.Map.Strict as Map
 import Data.Ord (Down(..))
@@ -24,7 +24,8 @@ import Capture
 import Concurrency (jobLimit, runBounded)
 import Dashboard
 import Measure (Looking, Scope(..), lookingWith, measure, ownRepository, troubleReport)
-import Taggy (readTags, addTagFiltered, removeTagFiltered, clearTagsFiltered)
+import qualified Taggy
+import Tags.Store (Result(..), Stage(..))
 import OS (getFreshKey, getSingleChar, terminalSize, withTerminalModes)
 import Publish.Confirm (Confirmed(..), confirm, terminalCharset)
 import Publish.Decide (usableMessage)
@@ -34,7 +35,7 @@ import Publish.Run (publishReporting)
 import Publish.Screen (compactOutcome, identities, outcomeLines, reportLines)
 import Publish.Text (Charset, pathBytes, showRepository, showText)
 import Purity
-  ( TableWidths(..), tableHeader, displayStatusText, cellWidth, lineWidth, takeCells
+  ( tagCaption, TableWidths(..), tableHeader, displayStatusText, cellWidth, lineWidth, takeCells
   , filterMap, getRepoName, getPrint, safeInit, selectionLine, shareCells, showCount )
 import Reading
 import Static
@@ -42,6 +43,7 @@ import Types (RepoFilters(..), RepoMap, RepoStatus(..), JobState(..), ConductorO
 
 data ConductorState = ConductorState {
   repoMap      :: RepoMap,
+  tagScan      :: Taggy.Scan,
   filters      :: RepoFilters,
   mode         :: String,
   scanRoot     :: FilePath,
@@ -68,42 +70,44 @@ fire root = do
   absoluteRoot <- liftIO $ makeAbsolute root
   put conductorState { scanRoot = absoluteRoot }
   gitFolders <- liftIO $ discoverGitRepos (optionRecurse opts) root
-  case gitFolders of
-    [] -> liftIO $ putStrLn $ "No Git repositories found under " ++ root
-    _  -> do
+  case Map.null gitFolders of
+    True -> liftIO $ putStrLn $ "No Git repositories found under " ++ root
+    False -> do
       initialize gitFolders
       process (startupChoice (optionStartupRefresh opts))
 
-initialize :: [FilePath] -> ConductorStateT ()
-initialize gitFolders = do
-  conductorState <- get
-  tags <- liftIO $ readTags gitFolders
-  let updatedRepoMap = Map.fromList
-            [ (folder, RepoStatus {
-                statusObservation = NotRead,
-                statusTags = tagString,
-                statusJob = JobIdle
-              })
-            | folder <- gitFolders
-            , let tagList = Map.findWithDefault [] folder tags
-                  tagString = if null tagList then "" else concatMap (++ "|") (init tagList) ++ last tagList
-            ]
-  put conductorState { repoMap = updatedRepoMap }
+initialize :: Taggy.Scan -> ConductorStateT ()
+initialize roots = do
+  state <- get
+  config <- liftIO (try Taggy.tagPath)
+  tags <- liftIO $ case config of
+    Left e -> return (Map.map (const (Left (show (e :: IOException)))) roots)
+    Right path -> Taggy.load path roots
+  let fresh _ = RepoStatus NotRead "" Nothing JobIdle
+  put state { repoMap = applyView tags (Map.map fresh roots), tagScan = roots }
 
-discoverGitRepos :: Bool -> FilePath -> IO [FilePath]
+applyView :: Taggy.View -> RepoMap -> RepoMap
+applyView tags = Map.mapWithKey update
+  where
+    update path status = case Map.lookup path tags of
+      Just (Right labels) -> status { statusTags = intercalate "|" labels, tagProblem = Nothing }
+      Just (Left why) -> status { tagProblem = Just why }
+      Nothing -> status { tagProblem = Just "missing scan identity" }
+
+discoverGitRepos :: Bool -> FilePath -> IO Taggy.Scan
 discoverGitRepos recurse root = makeAbsolute root >>= go
   where
     go dir = do
-      isRepo <- doesPathExist (dir </> ".git")
-      if isRepo
-        then return [dir]
+      found <- immediate dir
+      if not (Map.null found)
+        then return found
         else do
           childDirs <- listChildDirectories dir
-          if recurse
-            then concat <$> mapM go childDirs
-            else filterM isImmediateGitRepo childDirs
+          Map.unions <$> mapM (if recurse then go else immediate) childDirs
 
-    isImmediateGitRepo path = doesPathExist (path </> ".git")
+    immediate path = do
+      found <- doesPathExist (path </> ".git")
+      if found then Taggy.scan [path] else return Map.empty
 
     listChildDirectories dir = do
       result <- try (listDirectory dir) :: IO (Either SomeException [FilePath])
@@ -217,7 +221,7 @@ tableLayout charset width allRepos visible = (widths, captions, map fst (filter 
                                                          , cell <- [behindCell, aheadCell, changedCell]])
     referenceWidth = maximum (4 : [lineWidth (references Map.! path) | path <- Map.keys visible])
     branchName = displayStatusText charset . branchText . statusObservation
-    tagNames = displayStatusText charset . statusTags
+    tagNames = displayStatusText charset . tagCaption
     widest title texts = maximum (map lineWidth (title : texts))
     wantedName = widest "Name" [if duplicated path then references Map.! path ++ " " ++ plain path else plain path | path <- Map.keys visible]
     wantedBranch = widest "Branch" (map branchName statuses)
@@ -364,11 +368,19 @@ process choice = do
     NoWork -> return Nothing
     Update -> return Nothing
     EditTags edit -> do
-      updated <- liftIO $ case edit of
-        AddTag name -> addTagFiltered name shown (repoMap state)
-        RemoveTag name -> removeTagFiltered name shown (repoMap state)
-        ClearTags -> clearTagsFiltered shown (repoMap state)
-      put state { repoMap = updated }
+      config <- liftIO (try Taggy.tagPath)
+      (result, view) <- liftIO $ case config of
+        Left e -> return (NotSaved (show (e :: IOException)), Nothing)
+        Right path -> Taggy.editView waiting path (tagScan state) targets edit
+      let updated = maybe (repoMap state) (\tags -> applyView tags (repoMap state)) view
+          stale row = row { tagProblem = Just "tags may be stale. Retry or rescan" }
+          problem why = unwords (showText charset (pathBytes why))
+      put $ case result of
+        NotSaved why -> state { repoMap = Map.map stale updated
+          , notice = Just (Notice ["Tags not saved. " ++ problem why] True) }
+        Saved (why:_) -> state { repoMap = updated
+          , notice = Just (Notice ["Tags saved. Check cleanup. " ++ problem why] True) }
+        _ -> state { repoMap = updated }
       return Nothing
     Run action -> do
       acquired <- liftIO (acquire action)
@@ -383,6 +395,8 @@ process choice = do
   refresh charset (refreshTargets choice (Map.keys (repoMap state)) targets confirmed)
   redraw charset (choice /= NoWork) 0
   where
+    waiting Waiting = putStrLn "Waiting for another tag editor..." >> hFlush stdout
+    waiting _ = return ()
     progressLabel action = case action of
       Fetch -> "Fetching"
       Pull -> "Pulling"
@@ -430,7 +444,9 @@ redraw charset fresh page = do
       duplicate = duplicateNames allRepos
       needsTableReference path = Map.findWithDefault 0 (getRepoName path) duplicate > 1
       rowLines = rows charset widths captions marked
-      detailNotice = maybe [] noticeLines (notice state)
+      tagCauses = [names Map.! path ++ " | Tags unavailable. " ++ unwords (showText charset (pathBytes why))
+                  | (path, status) <- Map.toList allRepos, Just why <- [tagProblem status]]
+      detailNotice = maybe [] noticeLines (notice state) ++ tagCauses
       phaseTitle entry = operation (latestReport entry)
         ++ (if earlier entry then " (earlier)" else "") ++ case resultState (latestReport entry) of
           Failed -> " | err"
@@ -460,7 +476,7 @@ redraw charset fresh page = do
       tableHead = [header, "", tableHeader widths, ""]
       -- Printing the last newline advances the cursor to a further row.
       frameRoom = max 0 (height - 1)
-      hasDetails = not (null tableDetails) || any (not . null . detail . latestReport . snd) entries
+      hasDetails = not (null tagCauses) || not (null tableDetails) || any (not . null . detail . latestReport . snd) entries
       detailsLink = "(D)etails"
       fullFrame = tableHead ++ rowLines ++ [""] ++ body ++ [detailsLink | hasDetails] ++ menu
       (dashboard, overflow)

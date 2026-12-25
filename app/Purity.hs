@@ -1,5 +1,5 @@
 module Purity
-  ( getRepoName, filterMap, selectionLine, TableWidths(..), tableHeader, getPrint, shareCells
+  ( getRepoName, usesTags, tagCaption, filterMap, selectionLine, TableWidths(..), tableHeader, getPrint, shareCells
   , displayStatusText, showCount, cellWidth, lineWidth, takeCells, getRepoColor
   , toLowerCase, parseTagLine, safeInit
   ) where
@@ -19,6 +19,14 @@ getRepoName path =
   let parts = splitPath (dropTrailingPathSeparator path)
   in  last parts
 
+usesTags :: RepoFilters -> Bool
+usesTags = any (/= "!") . words . filterTag
+
+tagCaption :: RepoStatus -> String
+tagCaption status = case tagProblem status of
+  Nothing -> statusTags status
+  Just _ -> "?"
+
 filterMap :: RepoMap -> RepoFilters -> RepoMap
 filterMap repos repoFilters =
   Map.filterWithKey (\key status -> applyFilters key status repoFilters) repos
@@ -28,7 +36,7 @@ filterMap repos repoFilters =
       let passesDirty = not (filterDirty filters) || not (measuredOk (statusObservation status))
           passesName = matchesFilterText (filterName filters) (getRepoName key)
           passesBranch = matchesFilterText (filterBranch filters) (branchText (statusObservation status))
-          passesTag = matchesFilterText (filterTag filters) (statusTags status)
+          passesTag = not (usesTags filters) || tagProblem status == Nothing && matchesFilterText (filterTag filters) (statusTags status)
       in  passesDirty && passesName && passesBranch && passesTag
 
 -- | What the next action would apply to, said before it is chosen. Dirty can select repositories for which nothing
@@ -76,7 +84,7 @@ getPrint charset widths repoName status =
        , (reset, showCount (aheadCell observation))
        , (if counted modified == 0 then reset else red, showCount modified)
        , (jobColor, jobText)
-       , (reset, displayStatusText charset (statusTags status))
+       , (reset, displayStatusText charset (tagCaption status))
        ] ++ reset
   where
     counted cell = case cell of

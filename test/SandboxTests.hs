@@ -29,12 +29,14 @@ import Publish.Model
 import Publish.Run
 import Fixtures
 import Sandbox
+import TagStoreTests (tagStoreTests)
+import TagProcessTests (tagProcessTests)
 import Test.Tasty hiding (after)
 import Test.Tasty.HUnit
 
 sandboxTests :: TestTree
 sandboxTests = testGroup "sandbox"
-  [ harnessTests, writeFreeTests, operationTests, placeTests, upstreamTests, contentTests, nameTests
+  [ tagStoreTests, tagProcessTests, harnessTests, writeFreeTests, operationTests, placeTests, upstreamTests, contentTests, nameTests
   , commitTests, recheckTests, heldBackTests, pushTests ]
 
 -- ---------------------------------------------------------------------------

@@ -14,12 +14,13 @@ import Publish.Screen
 import Publish.Text
 import Data.List (inits, isInfixOf)
 import OS (acknowledges, drawPlaces, nothingReceived, placesFor, receive)
+import TagFormatTests (tagFormatTests)
 import Test.Tasty
 import Test.Tasty.HUnit
 
 unitTests :: TestTree
 unitTests = testGroup "unit"
-  [ decisionTests, precedenceTests, contentTests, untrackedTests, parserTests, nameTests, terminalReportTests, maskingTests
+  [ tagFormatTests, decisionTests, precedenceTests, contentTests, untrackedTests, parserTests, nameTests, terminalReportTests, maskingTests
   , messageTests, answerTests, comparisonTests, commitResultTests, obstacleTests, previewTests, reportTests ]
 
 -- | A repository with one changed file, one untracked file and nothing in the way.

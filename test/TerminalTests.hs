@@ -29,7 +29,9 @@ import System.Info (os)
 import Numeric (showFFloat)
 import System.IO (hFlush, stdout)
 import System.Process (CreateProcess(..), createProcess, getPid, proc, readCreateProcessWithExitCode)
-import System.Posix.Files (createSymbolicLink)
+import System.Posix.Files (createSymbolicLink, fileMode, getFileStatus)
+import Data.Bits ((.&.))
+import qualified Tags.Format as Tags
 import System.Posix.Signals (Handler(Catch), installHandler, nullSignal, sigINT, sigKILL, signalProcess)
 import Fixtures
 import OS (getSingleChar)
@@ -672,8 +674,18 @@ isolationTests = testGroup "isolation through the product"
   [ testCase "its Git calls reach the record, its tag store and its commits the sandbox" $ withSandbox $ \sandbox -> do
       repo <- newRepo sandbox "single"
       write (repoPath repo) "a" "two\n"
+      let path = home sandbox </> ".config" </> "repoconductor" </> "tags.shi"
+      requireInside sandbox "tags" path
       withProduct sandbox [] $ \terminal -> do
         menu terminal
+        doesPathExist (takeDirectory path) >>= (@?= False)
+        addDashboardTag terminal "local"
+        actual <- B.readFile path >>= either assertFailure return . Tags.decodeStore
+        case Tags.records actual of
+          [Tags.Bound owner _ ["local"]] -> owner @?= repoPath repo
+          other -> assertFailure ("unexpected local tags " ++ show other)
+        status <- getFileStatus path
+        fileMode status .&. 0o777 @?= 0o600
         _ <- ask terminal "message"
         _ <- confirmed terminal
         send terminal "q"

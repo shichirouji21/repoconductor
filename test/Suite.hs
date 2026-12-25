@@ -10,6 +10,7 @@ import Sandbox (withSharedTools)
 import SandboxTests (commitHost, sandboxTests)
 import StatusTerminalTests (statusTerminalTests)
 import StatusTests (statusTests)
+import TagProcessTests (tagWorker)
 import TerminalTests (freshKeyHost, keepProgram, terminalTests)
 import Test.Tasty
 import UnitTests (unitTests)
@@ -27,6 +28,7 @@ main = do
   case arguments of
     -- launch.c does this before the runtime starts. With the threads of the runtime it would not be safe.
     "--exec-on-terminal" : _            -> ioError (userError "launch.c did not run")
+    "--tag-worker" : args               -> tagWorker args
     ["--fresh-key-host", directory]     -> freshKeyHost getKeyAtQuestion directory
     ["--linux-key-host", directory]     -> freshKeyHost getAcknowledgedKey directory
     "--keep-program" : directory : rest -> keepProgram directory rest

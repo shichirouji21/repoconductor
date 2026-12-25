@@ -1,122 +1,222 @@
--- this module is in experimental state
+-- | Observe once for the dashboard. For an edit, work only from the latest
+-- complete file under the writer lock, keeping the original scan identities.
+module Taggy
+  ( Scan, View, scan, discover, verify, load, edit, editView
+  , Review, review, describe, adopt, adoptView, tagPath ) where
 
-{-# LANGUAGE OverloadedStrings #-}
-
-module Taggy (readTags, addTagFiltered, removeTagFiltered, clearTagsFiltered) where
-
-import qualified Data.Map as Map
+import Control.Exception (IOException, try)
 import Control.Monad (unless)
-import Data.Map (Map)
+import Data.ByteString (ByteString)
+import Data.Char (isAscii, toLower)
+import Data.IORef
+import qualified Data.Map.Strict as M
+import Data.Map.Strict (Map)
 import Data.List (intercalate)
-import System.Directory (doesFileExist, createDirectoryIfMissing)
-import System.FilePath ((</>), takeDirectory)
-import qualified Data.Text as T
-import qualified Data.Text.IO as TIO
-import Text.Read (readMaybe)
+import qualified Data.Set as S
+import System.FilePath ((</>), isAbsolute, dropTrailingPathSeparator, takeDirectory)
+import Dashboard (TagEdit)
 import OS (getConfigPath)
-import Purity (getRepoName)
-import Types (RepoMap, RepoStatus(..))
+import Publish.Git (asBytes, fileName)
+import Publish.Text (pathBytes, pathString)
+import Tags.Format
+import Tags.Match
+import Tags.Native
+import Tags.Store
 
-type TagMap = Map FilePath [String]
+type Scan = Observations
+type View = Map FilePath (Either String [String])
 
-readTags :: [FilePath] -> IO TagMap
-readTags repoPaths = do
-    fullMap <- readFullTags repoPaths
-    return $ Map.fromList [(path, Map.findWithDefault [] path fullMap) | path <- repoPaths]
+tagPath :: IO FilePath
+tagPath = getConfigPath ("repoconductor" </> "tags.shi")
 
--- | Read the entire on-disk tag map, run legacy migration against the
--- currently-discovered repos, and ensure those repos have an entry.
--- Entries for repos NOT in repoPaths are preserved unchanged so that
--- running the tool from one subfolder does not erase tags belonging to
--- repos discovered from another.
-readFullTags :: [FilePath] -> IO TagMap
-readFullTags repoPaths = do
-    tags <- getTagsFilePath
-    tagsExists <- doesFileExist tags
-    unless tagsExists $ createTags tags
-    fileLines <- if tagsExists then fmap T.lines (TIO.readFile tags) else pure []
-    let fileMap = migrateTags repoPaths $ Map.fromList $ map (parseLine . T.unpack) $ filter (not . T.null) fileLines
-    let updatedMap = foldr ensureRepoPath fileMap repoPaths
-    writeTagsFile updatedMap
-    return updatedMap
+observe :: IO a -> IO (Either String a)
+observe action = do
+  result <- try action
+  return $ either (Left . showError) Right result
+  where showError e = show (e :: IOException)
 
-addTagFiltered :: String -> RepoMap -> RepoMap -> IO RepoMap
-addTagFiltered tagName filteredRepos repoMap = do
-    fullTags <- readFullTags (Map.keys repoMap)
-    let updatedTags = Map.unionWith (\oldVals newVals -> if tagName `elem` oldVals then oldVals else oldVals ++ newVals)
-                                      fullTags
-                                      (Map.map (const [tagName]) filteredRepos)
-    writeTagsFile updatedTags
-    return $ applyTagsToRepoMap updatedTags repoMap
+discover :: FilePath -> IO (Either String Directory)
+discover path = observe $ do
+  first <- fingerprint path
+  resolved <- realPath path
+  identity <- fingerprint resolved
+  latest <- fingerprint path
+  unless (first == identity && latest == identity) $
+    fail "directory changed during discovery"
+  Directory <$> (pathString <$> asBytes resolved) <*> pure identity
 
-removeTagFiltered :: String -> RepoMap -> RepoMap -> IO RepoMap
-removeTagFiltered tagName filteredRepos repoMap = do
-    fullTags <- readFullTags (Map.keys repoMap)
-    let updatedTags = foldr (Map.adjust (filter (/= tagName))) fullTags (Map.keys filteredRepos)
-    writeTagsFile updatedTags
-    return $ applyTagsToRepoMap updatedTags repoMap
+scan :: [FilePath] -> IO Scan
+scan paths = traverse discover (M.fromList [(p,p) | p <- paths])
 
-clearTagsFiltered :: RepoMap -> RepoMap -> IO RepoMap
-clearTagsFiltered filteredRepos repoMap = do
-    fullTags <- readFullTags (Map.keys repoMap)
-    let updatedTags = foldr (Map.adjust (const [])) fullTags (Map.keys filteredRepos)
-    writeTagsFile updatedTags
-    return $ applyTagsToRepoMap updatedTags repoMap
+-- Discovery failures never turn into new identities in this dashboard.
+checked :: Scan -> Observations -> FilePath -> Either String Directory
+checked roots now p = do
+  original <- at roots
+  latest <- at now
+  if latest == original then Right original else Left "directory changed. Rescan before using tags"
+  where at m = M.findWithDefault (Left "not in the original scan") p m
 
-getTagsFilePath :: IO FilePath
-getTagsFilePath = getConfigPath ("repoconductor" </> "tags.shi")
+verify :: Scan -> FilePath -> IO (Either String ())
+verify roots p = do
+  now <- discover p
+  return (() <$ checked roots (M.singleton p now) p)
 
-writeTagsFile :: TagMap -> IO ()
-writeTagsFile tagMap = do
-    tags <- getTagsFilePath
-    let updatedLines = map (T.pack . formatLine) $ Map.toList tagMap
-    TIO.writeFile tags (T.unlines updatedLines)
+-- A saved path is a sequence of bytes, not a string to be re-encoded in
+-- today's locale. Preserve original record keys even for byte aliases.
+observeStore :: Scan -> Store -> IO Evidence
+observeStore roots store = do
+  let rows = records store
+      paths = S.fromList (filter isAbsolute (map keyOf rows))
+      names = S.fromList [spelling name | Pending _ name _ <- rows, not (isAbsolute name)]
+      saved p = do
+        native <- fileName (pathBytes p)
+        maybe (return (Left "cannot decode saved path")) discover native
+  known <- traverse saved (M.fromSet id paths)
+  current <- scan (M.keys roots)
+  let allPaths = claims roots current known rows
+  names' <- basenameClaims allPaths names
+  return (Evidence current known allPaths names')
 
-parseLine :: String -> (FilePath, [String])
-parseLine line =
-    case readMaybe line of
-        Just parsed -> parsed
-        Nothing     -> parseLegacyLine line
+-- Check spelling variants in the actual parent of each candidate. Textual
+-- similarity only narrows the probes. It is never a positive match. An
+-- inaccessible probe cannot make an uncertain negative filter look safe.
+basenameClaims :: Claims -> S.Set FilePath -> IO Claims
+basenameClaims paths names = do
+  let exact = M.mapKeysWith S.union baseName paths
+      (ascii,other) = S.partition (all isAscii) names
+      byCase = M.fromListWith (++) [(map toLower name,[name]) | name <- S.toList ascii]
+      alternatives name
+        | all isAscii name = M.findWithDefault [] (map toLower name) byCase ++ S.toList other
+        | otherwise = S.toList names
+      variants = [(name, path, owners) | (path,owners) <- M.toList paths
+                 , name <- alternatives (baseName path), name /= baseName path, name `notElem` [".",".."]]
+      probe (name,path,owners) = do
+        let sibling = takeDirectory (dropTrailingPathSeparator path) </> name
+        native <- fileName (pathBytes sibling)
+        result <- case native of
+          Nothing -> return (Left "cannot decode sibling name")
+          Just p -> observe $ do
+            found <- entry p
+            case found of
+              Nothing -> return Nothing
+              Just _ -> Just <$> fingerprint p
+        return (name, case result of
+          Right (Just s) | S.member (Just s) owners -> owners
+          Left _ -> S.insert Nothing owners
+          _ -> S.empty)
+  case S.null names of
+    True -> return M.empty
+    False -> M.unionWith S.union exact . M.fromListWith S.union <$> mapM probe variants
 
-parseLegacyLine :: String -> (FilePath, [String])
-parseLegacyLine line =
-    let (key, rest) = span (/= '/') line
-        values = case rest of
-            '/' : vals -> filter (not . null) $ splitOn '/' vals
-            _          -> []
-    in (key, values)
 
-formatLine :: (FilePath, [String]) -> String
-formatLine = show
+parse :: Maybe ByteString -> IO Store
+parse Nothing = return (Store False [])
+parse (Just bytes) = either fail return (decodeStore bytes)
 
-migrateTags :: [FilePath] -> TagMap -> TagMap
-migrateTags repoPaths tagMap = Map.union tagsWithoutMigratedKeys migratedTags
-  where
-    repoNameCounts = Map.fromListWith (+) [(getRepoName path, 1 :: Int) | path <- repoPaths]
-    migratedLegacyKeys = [name | (name, count) <- Map.toList repoNameCounts, count == 1, Map.member name tagMap]
-    tagsWithoutMigratedKeys = foldr Map.delete tagMap migratedLegacyKeys
-    migratedTags = Map.fromList
-        [ (path, values)
-        | path <- repoPaths
-        , not (Map.member path tagMap)
-        , Map.findWithDefault 0 (getRepoName path) repoNameCounts == 1
-        , Just values <- [Map.lookup (getRepoName path) tagMap]
-        ]
+project :: Scan -> Store -> IO View
+project roots store = do
+  now <- observeStore roots store
+  let resolve = match (records store) now
+      row p _ = do
+        dir <- checked roots (currentScan now) p
+        case resolve dir of
+          Known _ tags -> Right tags
+          Reviewable _ -> Left "old tags need review in T"
+          Conflict _ why -> Left (why ++ ". Check the records in T")
+  return (M.mapWithKey row roots)
 
-ensureRepoPath :: FilePath -> TagMap -> TagMap
-ensureRepoPath path = Map.insertWith (\_ existing -> existing) path []
+load :: FilePath -> Scan -> IO View
+load path roots = do
+  result <- observe (readStore path >>= parse >>= project roots)
+  return $ either (\why -> M.map (const (Left why)) roots) id result
 
-applyTagsToRepoMap :: TagMap -> RepoMap -> RepoMap
-applyTagsToRepoMap tagMap = Map.mapWithKey (\filePath status ->
-    status { statusTags = joinTags (Map.findWithDefault [] filePath tagMap) })
+-- Consent names the exact file, destination and ordered sources. A user
+-- reading a preview owns no lock, even if they leave the question open.
+data Review = Review (Maybe ByteString) FilePath Directory [Record] deriving (Eq, Show)
 
-splitOn :: Eq a => a -> [a] -> [[a]]
-splitOn delimiter = foldr (\c acc -> if c == delimiter then [] : acc else (c : head acc) : tail acc) [[]]
+describe :: Review -> [String]
+describe (Review _ path dir sources) =
+  ["Bind these unconfirmed records to " ++ show path ++ "?", "Resolved directory " ++ show (anchor dir)]
+  ++ map show sources
+  ++ ["Keep one ordered list. Save an exact backup before replacing the file."]
 
-joinTags :: [String] -> String
-joinTags = intercalate "|"
+proposal :: Scan -> Store -> Evidence -> Maybe ByteString -> FilePath -> Either String Review
+proposal roots store now raw p = do
+  dir <- checked roots (currentScan now) p
+  case match (records store) now dir of
+    Reviewable sources -> Right (Review raw p dir sources)
+    Conflict sources why -> Left (why ++ ". Reconcile offline. " ++ intercalate ", " (map show sources))
+    Known _ _ -> Left "no old tags to review for this directory"
 
-createTags :: FilePath -> IO ()
-createTags tags = do
-    createDirectoryIfMissing True (takeDirectory tags)
-    TIO.writeFile tags ""
+review :: FilePath -> Scan -> FilePath -> IO (Either String Review)
+review path roots p = observe $ do
+  raw <- readStore path
+  store <- parse raw
+  now <- observeStore roots store
+  either fail return (proposal roots store now raw p)
+
+data Intent = Edit [FilePath] TagEdit | Adopt Review
+
+type Changes = [(Directory,[Record],[String])]
+
+decide :: Intent -> Scan -> Store -> Evidence -> Maybe ByteString -> Either String Changes
+decide (Adopt consent@(Review _ p dir sources)) roots store now raw = do
+  fresh <- proposal roots store now raw p
+  unless (fresh == consent) (Left "tag records changed. Review them again")
+  case sources of
+    first : _ -> Right [(dir,sources,labelsOf first)]
+    [] -> Left "no records to review"
+decide (Edit targets action) roots store now _ = do
+  targets' <- traverse (checked roots (currentScan now)) targets
+  let unique = M.elems (M.fromList [(stamp dir,dir) | dir <- targets'])
+      resolve = match (records store) now
+      change dir = case resolve dir of
+        Known sources old ->
+          let new = apply action old
+          in Right [(dir,sources,new) | old /= new]
+        Reviewable _ -> Left "review old tags in T before editing"
+        Conflict _ why -> Left (why ++ ". Reconcile the tag records offline")
+  concat <$> traverse change unique
+
+edit :: (Stage -> IO ()) -> FilePath -> Scan -> [FilePath] -> TagEdit -> IO Result
+edit tell path roots targets action = fst <$> editView tell path roots targets action
+
+editView :: (Stage -> IO ()) -> FilePath -> Scan -> [FilePath] -> TagEdit -> IO (Result, Maybe View)
+editView _ _ _ [] _ = return (Unchanged, Nothing)
+editView tell path roots targets action = save tell path roots (Edit targets action)
+
+adopt :: (Stage -> IO ()) -> FilePath -> Scan -> Review -> IO Result
+adopt tell path roots consent = fst <$> adoptView tell path roots consent
+
+adoptView :: (Stage -> IO ()) -> FilePath -> Scan -> Review -> IO (Result, Maybe View)
+adoptView tell path roots consent = save tell path roots (Adopt consent)
+
+save :: (Stage -> IO ()) -> FilePath -> Scan -> Intent -> IO (Result, Maybe View)
+save tell path roots intent = do
+  snapshot <- newIORef Nothing
+  result <- transact tell path $ \raw -> do
+    store <- parse raw
+    let resolve = do
+          now <- observeStore roots store
+          either fail return (decide intent roots store now raw)
+    changes <- resolve
+    if null changes then writeIORef snapshot (Just store) >> return Nothing else do
+      let updated = replace (records store) changes
+          migrating = legacy store || any pending [row | (_,sources,_) <- changes, row <- sources]
+          pending Pending{} = True
+          pending _ = False
+          check = do
+            current <- resolve
+            unless (current == changes) $ fail "tag ownership changed. Review the selection again"
+            let selected = case intent of
+                  Edit paths _ -> paths
+                  Adopt (Review _ p _ _) -> [p]
+            mapM_ (\p -> verify roots p >>= either fail return) selected
+      bytes <- either fail return (encodeStore updated)
+      writeIORef snapshot (Just (Store False updated))
+      return (Just (Change bytes migrating check))
+  case result of
+    NotSaved _ -> return (result, Nothing)
+    _ -> do
+      view <- readIORef snapshot >>= traverse (project roots)
+      return (result, view)
