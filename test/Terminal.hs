@@ -1,4 +1,3 @@
-{-# LANGUAGE ForeignFunctionInterface #-}
 {-# LANGUAGE OverloadedStrings #-}
 
 -- | Drives a program through a pseudo-terminal.
@@ -6,7 +5,7 @@
 -- There is no plain sleep in here. Every wait is a loop that reads the terminal until a deadline, because a program
 -- whose output nobody reads blocks, and a driver that does not read judges an old screen.
 module Terminal
-  ( Terminal, onTerminal, execOnTerminal
+  ( Terminal, onTerminal
   , send, waitFor, waitForAll, waitKeySign, waitKeyRead, waitLineRead, quietFor, waitExit, closeTerminal, interrupt
   , echoing, ownedProgram
   , screen, transcript, plain
@@ -20,13 +19,11 @@ import qualified Data.ByteString.Char8 as C
 import qualified Data.ByteString.Internal as B (createAndTrim)
 import Data.IORef
 import Data.Maybe (isJust)
-import Foreign.C.Types (CInt(..))
 import Foreign.Ptr (castPtr)
 import GHC.Clock (getMonotonicTime)
 import System.Environment (getExecutablePath)
 import System.Exit (ExitCode)
-import System.Posix.IO (FdOption(CloseOnExec), OpenMode(ReadWrite), closeFd, defaultFileFlags, fdReadBuf, fdWriteBuf, openFd, setFdOption)
-import System.Posix.Process (executeFile)
+import System.Posix.IO (FdOption(CloseOnExec), closeFd, fdReadBuf, fdWriteBuf, setFdOption)
 import System.Posix.Signals (sigKILL, signalProcess)
 import System.Posix.Terminal
 import System.Posix.Types (Fd(..), ProcessID)
@@ -47,7 +44,8 @@ data Terminal = Terminal
   , asked   :: IORef Int             -- ^ how much of it had been written when the last key was sent
   }
 
--- | Runs a program with a new pseudo-terminal as its controlling terminal, ends it afterwards.
+-- | Runs a program with a new pseudo-terminal as its controlling terminal, ends it afterwards. The new process starts as
+-- this suite and becomes the program in @launch.c@.
 onTerminal :: [(String, String)] -> FilePath -> FilePath -> [String] -> (Terminal -> IO a) -> IO a
 onTerminal environment directory executable arguments action =
   bracket start stop $ \terminal -> started terminal >> action terminal
@@ -86,18 +84,6 @@ closeOnce :: IORef Bool -> Fd -> IO ()
 closeOnce done end = do
   already <- readIORef done
   unless already $ writeIORef done True >> closeFd end
-
-foreign import ccall unsafe "login_tty" c_login_tty :: CInt -> IO CInt
-
--- | The other half of 'onTerminal', run in the new process: makes the terminal its own and becomes the program.
-execOnTerminal :: [String] -> IO ()
-execOnTerminal (name : executable : arguments) = do
-  Fd terminal <- openFd name ReadWrite defaultFileFlags
-  result <- c_login_tty terminal
-  when (result /= 0) $ ioError (userError "login_tty failed")
-  putStrLn "[terminal ready]"
-  executeFile executable False arguments Nothing
-execOnTerminal _ = ioError (userError "usage: --exec-on-terminal TERMINAL PROGRAM ARGUMENTS")
 
 -- | Reads what is there, waiting up to the given number of milliseconds for something to come.
 pump :: Terminal -> Double -> IO ()

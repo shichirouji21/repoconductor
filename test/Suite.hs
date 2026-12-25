@@ -7,7 +7,6 @@ import System.Environment (getArgs, lookupEnv)
 import System.Posix.Types (Fd(..))
 import Sandbox (withSharedTools)
 import SandboxTests (commitHost, sandboxTests)
-import Terminal (execOnTerminal)
 import TerminalTests (freshKeyHost, keepProgram, terminalTests)
 import Test.Tasty
 import UnitTests (unitTests)
@@ -23,7 +22,8 @@ main = do
     mkTextEncoding (name ++ "//IGNORE") >>= setForeignEncoding)
   arguments <- getArgs
   case arguments of
-    "--exec-on-terminal" : rest         -> execOnTerminal rest
+    -- launch.c does this before the runtime starts. With the threads of the runtime it would not be safe.
+    "--exec-on-terminal" : _            -> ioError (userError "launch.c did not run")
     ["--fresh-key-host", directory]     -> freshKeyHost directory
     "--keep-program" : directory : rest -> keepProgram directory rest
     ["--commit-host", directory]        -> commitHost directory
