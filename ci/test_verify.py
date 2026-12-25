@@ -823,6 +823,31 @@ class Checkouts(unittest.TestCase):
                 self.assertRaises(verify.Unusable, subject.source)
 
 
+class Limits(unittest.TestCase):
+    def test_what_is_there_is_named_and_what_is_not_is_no_failure(self):
+        with tempfile.TemporaryDirectory() as name:
+            root = pathlib.Path(name)
+
+            def write(path, text):
+                (root / path).parent.mkdir(parents=True, exist_ok=True)
+                (root / path).write_text(text)
+
+            def seen():
+                return list(verify.observed_limits("7 of 9", root).values())
+            missing = "not readable (FileNotFoundError)"
+            self.assertEqual(seen(), ["7 of 9", missing, "no group found", "no group found"])
+            write("proc/sys/kernel/threads-max", "127000\n")
+            write("proc/self/cgroup", "0::/a/job\n")
+            write("sys/fs/cgroup/a/job/pids.max", "max\n")
+            write("sys/fs/cgroup/pids.current", "another group\n")
+            self.assertEqual(seen(), ["7 of 9", "127000", "max", missing])
+            write("sys/fs/cgroup/a/job/pids.current", "12\n")
+            self.assertEqual(seen(), ["7 of 9", "127000", "max", "12"])
+            for own in ("0::/../elsewhere\n", "5:pids:/old\n", ""):
+                write("proc/self/cgroup", own)
+                self.assertEqual(seen()[2:], ["no group found", "no group found"])
+
+
 class Terminals(unittest.TestCase):
     def test_this_machine_has_one(self):
         verify.examine_terminal()

@@ -360,6 +360,21 @@ def settle(place, patience):
         time.sleep(0.5)
 
 
+def observed_limits(processes, root=pathlib.Path("/")):
+    """What Linux says at this moment about the number of processes and threads that this job may have. Only an
+    observation: it does not show that there was room at another time, nor why a thread could not be started."""
+    def read(path):
+        try:
+            return (root / path).read_text().strip()
+        except (OSError, UnicodeDecodeError) as problem:
+            return f"not readable ({type(problem).__name__})"
+    # With version 2 of control groups there is one line, 0::/PATH. This looks at the job's own group and at no other.
+    own = re.search(r"^0::/(.*)$", read("proc/self/cgroup"), re.MULTILINE)
+    group = f"sys/fs/cgroup/{own[1]}" if own and ".." not in own[1].split("/") else None
+    return {"processes of the user": processes, "threads of the system": read("proc/sys/kernel/threads-max"),
+            **{f"{name} of the control group": read(f"{group}/{name}") if group else "no group found" for name in ("pids.max", "pids.current")}}
+
+
 def examine_terminal():
     """Opens a pseudo-terminal and asks both ends for their settings while both are open. On Linux the other end of a
     closed master answers with EIO."""
@@ -491,6 +506,8 @@ class Verification:
             system["macOS"] = platform.mac_ver()[0]
         limits = "echo $(ulimit -Sn) of $(ulimit -Hn)"
         system["open files"] = {"inherited": self.ask("sh", "-c", limits), "for the suite": self.ask(*BOUNDED, "sh", "-c", limits)}
+        if sys.platform.startswith("linux"):
+            system["observed limits"] = observed_limits(self.ask("sh", "-c", "echo $(ulimit -Su) of $(ulimit -Hu)"))
         self.record["machine"] = system
         missing = []
         if self.options.platform and system["platform"] != self.options.platform:
