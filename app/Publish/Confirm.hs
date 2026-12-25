@@ -48,4 +48,4 @@ confirm how limit charset repositories message = ask TrackedOnly
 terminalCharset :: IO Charset
 terminalCharset = do
   encoding <- hGetEncoding stdout
-  return (if fmap show encoding == Just "UTF-8" then Utf8 else AsciiOnly)
+  return $! if fmap show encoding == Just "UTF-8" then Utf8 else AsciiOnly

@@ -75,6 +75,7 @@ parseStatusSummary output = do
   if late then Left "git status: a header after the entries"
     else if not (all validFullRef (("refs/heads/" <> branch) : maybe [] (\name -> ["refs/" <> name]) upstream))
       then Left "Git returned incomplete or invalid branch status"
+    else if C.all (== '0') oid then Left "git status: a commit that cannot exist"
     else case (distance, upstream) of
       (Just _, Nothing) -> Left "git status: ahead and behind counts without an upstream"
       (Just _, _) | oid == "(initial)" -> Left "git status: ahead and behind counts without a commit"

@@ -27,10 +27,10 @@ data HeadState
 
 -- | One complete successful measurement. It is replaced as a whole or kept as a whole.
 data Reading = Reading
-  { readingHead       :: HeadState
-  , readingChanged    :: Int          -- ^ status entries, the untracked and unmerged ones included
-  , readingUnmerged   :: Int
-  , readingOperations :: [InProgress]
+  { readingHead       :: !HeadState
+  , readingChanged    :: !Int         -- ^ status entries, the untracked and unmerged ones included
+  , readingUnmerged   :: !Int
+  , readingOperations :: ![InProgress]
   } deriving (Eq, Show)
 
 data Observation

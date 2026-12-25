@@ -119,10 +119,13 @@ discoverGitRepos recurse root = makeAbsolute root >>= go
           isLink <- pathIsSymbolicLink path
           return (not isLink)
 
+-- | Git for the check before an action, and for the action itself.
+data ActionGit = ActionGit Git Git
+
 -- | Fetch, Pull and Switch work on the selected directory's own repository or not at all: Git would otherwise go on to
 -- a repository above, or to one that a variable or a setting names. Fetch does not need the working tree. Manual and
 -- lazygit are started in the directory, and what they do there is theirs.
-runRepoAction :: Charset -> Either Trouble Git -> RepoAction -> FilePath -> IO Report
+runRepoAction :: Charset -> Either Trouble ActionGit -> RepoAction -> FilePath -> IO Report
 runRepoAction charset acquired action directory = case action of
   Fetch -> git OwnRepository ["fetch"]
   Pull -> git OwnWorktree ["pull"]
@@ -137,8 +140,8 @@ runRepoAction charset acquired action directory = case action of
     reported = commandReport charset (actionName action)
     git scope arguments = case acquired of
       Left trouble -> return (notStarted trouble)
-      Right how -> ownRepository (forObservation how) directory scope >>= either (return . notStarted)
-        (const (reported <$> capture TerminalInput Diagnostics (gitCommand how directory arguments)))
+      Right (ActionGit looking acting) -> ownRepository looking directory scope >>= either (return . notStarted)
+        (const (reported <$> capture TerminalInput Diagnostics (gitCommand acting directory arguments)))
     notStarted trouble = troubleReport charset (actionName action) ("Not started. " <> trouble)
     noOutput = let empty = Stream [] [] False Complete (0, True) False in Captured empty empty Nothing NoFeed
 
@@ -355,7 +358,7 @@ process choice = do
         _ | null targets -> return (Left "no repository is selected")
         Manual _ -> return (Left "not used")
         Lazygit  -> return (Left "not used")
-        _        -> openGit
+        _        -> openGit >>= traverse (\acting -> (`ActionGit` acting) <$> forObservation acting)
   charset <- liftIO terminalCharset
   confirmed <- case choice of
     NoWork -> return Nothing
@@ -395,7 +398,7 @@ process choice = do
 refresh :: Charset -> [FilePath] -> ConductorStateT ()
 refresh _ [] = return ()
 refresh charset targets = do
-  acquired <- liftIO openGit
+  acquired <- liftIO (openGit >>= traverse forObservation)
   result <- runWithProgress "Refreshing" targets (either (JobErr . operation) (const JobOk)) $ \path ->
     either (return . Left . troubleReport charset "Status") (\how -> measure charset how path) acquired
   state <- get

@@ -130,6 +130,14 @@ readingTests = testGroup "rules"
       parseStatusSummary (rows ["# branch.oid (initial)", "# branch.head (detached)"]) @?= Right (Summary "(detached)" "(initial)" Nothing Nothing 0 0)
       map (either (const True) (const False) . parseStatus . C.map (\char -> if char == '\n' then '\0' else char))
         [rows ["# branch.oid (initial)", "# branch.head " <> name] | name <- ["(detached)", "HEAD", "main"]] @?= [True, True, False]
+      -- Zeros stand for no object. A path that was added has them, and no commit does.
+      forM_ [40, 64] $ \width -> do
+        let zeros = B.replicate width 48
+            some = B.replicate width 97
+            replyFor commit = rows (["# branch.oid " <> commit, "# branch.head main"] ++ ["# branch.upstream origin/main", "# branch.ab +0 -0"]
+              ++ ["1 A. N... 000000 100644 100644 " <> zeros <> " " <> some <> " new"])
+        parseStatusSummary (replyFor some) @?= Right (Summary "main" some (Just "origin/main") (Just (Distance 0 0)) 1 0)
+        parseStatusSummary (replyFor zeros) @?= Left "git status: a commit that cannot exist"
       let bad = [ "", "\n", headed ["# branch.ab +0 -0"], headed (compared ++ ["# branch.ab +2 -3"]), headed ("# branch.upstream origin/main" : compared)
                 , headed ["? new", "# branch.upstream origin/main"], headed ["# branch.oid " <> oid], headed ["# branch.head main"]
                 , rows ["# branch.head main"], rows ["# branch.oid " <> oid], rows ["# branch.oid " <> B.take 39 oid, "# branch.head main"]
@@ -155,7 +163,7 @@ measured sandbox = measuredWith sandbox []
 measuredWith :: Sandbox -> [(String, String)] -> FilePath -> IO (Either Report Reading)
 measuredWith sandbox more path = do
   how <- openGitIn (sandboxRoot sandbox </> "bin" </> "git")
-    (more ++ filter ((`notElem` map fst more) . fst) (productEnvironment sandbox)) >>= either (assertFailure . C.unpack) return
+    (more ++ filter ((`notElem` map fst more) . fst) (productEnvironment sandbox)) >>= either (assertFailure . C.unpack) forObservation
   measure Utf8 how path
 
 isRead :: Sandbox -> FilePath -> Reading -> Assertion
@@ -413,6 +421,7 @@ faultTests = testGroup "replies that cannot be trusted"
       status [ ("exit 0", ["incomplete records"]), ("exit 7", ["status 7"]), (real ++ " | grep -v branch.oid; exit 0", ["invalid branch status"])
              , (real ++ " | grep -v branch.upstream; exit 0", ["without an upstream"]), (real ++ "; " ++ real ++ "; exit 0", ["invalid branch status"])
              , (real ++ "; printf '? cut'; exit 0", ["incomplete records"]), (real ++ "; echo noise; exit 0", ["unexpected record"])
+             , (real ++ " | sed 's/^# branch.oid .*/# branch.oid 0000000000000000000000000000000000000000/'; exit 0", ["cannot exist"])
              , (real ++ "; kill -9 $$", ["signal 9"]) ]
       -- The same words with a good answer: what stderr says is not weighed.
       status [ (real ++ "; echo \"warning: could not open directory 'closed/'\" >&2; exit 0", ["Git wrote to stderr", "could not open directory"])
@@ -537,8 +546,8 @@ ownTests = testGroup "the selected directory's own repository"
   ]
   where
     own sandbox more path scope = do
-      how <- openGitIn (sandboxRoot sandbox </> "bin" </> "git") (more ++ productEnvironment sandbox) >>= either (assertFailure . C.unpack) return
-      either (Just . C.unpack) (const Nothing) <$> ownRepository (forObservation how) path scope
+      how <- openGitIn (sandboxRoot sandbox </> "bin" </> "git") (more ++ productEnvironment sandbox) >>= either (assertFailure . C.unpack) forObservation
+      either (Just . C.unpack) (const Nothing) <$> ownRepository how path scope
 
 observationTests :: TestTree
 observationTests = testGroup "looking changes nothing"
@@ -610,7 +619,8 @@ observationTests = testGroup "looking changes nothing"
       isRead sandbox partial synced { readingChanged = 2 }
       how <- openGitIn (sandboxRoot sandbox </> "bin" </> "git") (productEnvironment sandbox) >>= either (assertFailure . C.unpack) return
       blob <- fixtureGit sandbox partial ["rev-parse", "HEAD:a"]
-      guarded <- asking (forObservation how) partial ["cat-file", "-p", blob]
+      looking <- forObservation how
+      guarded <- asking looking partial ["cat-file", "-p", blob]
       assertBool (show guarded) (either (const True) (const False) guarded)
       missing >>= (@?= 1)
       -- The same call without the restrictions does fetch it.

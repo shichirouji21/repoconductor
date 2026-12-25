@@ -40,7 +40,7 @@ troubleReport charset label trouble = Report label Failed text [] (map operation
 
 -- | Lets Git find the repository as it does for any command, its checks of the owner included, and then compares what it
 -- found with the directory. Git goes on to the directories above when a @.git@ directory is no repository, and a
--- setting can name another working tree.
+-- setting can name another working tree. The Git is one for observation.
 ownRepository :: Git -> FilePath -> Scope -> IO (Either Trouble Own)
 ownRepository how directory scope = do
   answer <- askingValidatedAs OpaqueFacts how directory ("rev-parse" : questions) found
@@ -89,18 +89,17 @@ beginningOf :: Int -> FilePath -> IO ByteString
 beginningOf size path = either (const "" :: IOException -> ByteString) id <$> try (withBinaryFile path ReadMode (`B.hGet` size))
 
 -- | Everything the dashboard shows about a repository, or the report of what could not be read. Nothing is taken from
--- a look that did not succeed as a whole.
+-- a look that did not succeed as a whole. The Git is one for observation.
 measure :: Charset -> Git -> FilePath -> IO (Either Report Reading)
-measure charset acquired directory = runExceptT $ do
+measure charset how directory = runExceptT $ do
   Own place files <- told "Status location" (ownRepository how directory OwnWorktree)
   reply <- ExceptT (query charset how directory SilentStderr PorcelainLines "Status"
     [ "status", "--porcelain=v2", "--branch", "--ahead-behind", "--untracked-files=normal", "--ignore-submodules=none" ]
     (const parseStatusSummary))
   headState <- readHeadState reply
   operations <- told "Status operations" (operationsAt place files)
-  return (Reading headState (summaryChanged reply) (summaryUnmerged reply) operations)
+  return $! Reading headState (summaryChanged reply) (summaryUnmerged reply) operations
   where
-    how = forObservation acquired
     told label = ExceptT . fmap (first (troubleReport charset label))
 
     -- Git writes a detached HEAD, one that it cannot follow and one outside of the branches in parentheses, and a

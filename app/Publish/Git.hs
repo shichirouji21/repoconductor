@@ -42,10 +42,21 @@ forPlan (Git program variables _) plan = Git program variables (planAddresses pl
 -- | For looking only: no lock that Git could do without, so no index is rewritten, and no transport, so nothing is
 -- fetched, not even an object that a partial clone lacks. The empty list of protocols holds that for a Git that does not
 -- know the switch for lazy fetches. The processes that Git starts for submodules inherit all of it.
-forObservation :: Git -> Git
-forObservation (Git program variables addresses) = Git program (restrictions ++ filter ((`notElem` map fst restrictions) . fst) variables) addresses
+--
+-- This is an action, to be run once before work is spread over several threads: like the acquisition it leaves nothing
+-- to be computed later. Jobs that were the first to need a shared environment, all at once, have waited for each other
+-- without end.
+forObservation :: Git -> IO Git
+forObservation (Git program variables addresses) = do
+  settled <- materialized (restrictions ++ filter ((`notElem` map fst restrictions) . fst) variables)
+  return $! Git program settled addresses
   where
     restrictions = [("GIT_OPTIONAL_LOCKS", "0"), ("GIT_ALLOW_PROTOCOL", ""), ("GIT_NO_LAZY_FETCH", "1"), ("GIT_TERMINAL_PROMPT", "0")]
+
+-- | The variables with every character of them computed.
+materialized :: [(String, String)] -> IO [(String, String)]
+materialized variables = variables <$ evaluate (foldr forceVariable () variables)
+  where forceVariable (name, value) rest = foldr seq (foldr seq rest value) name
 
 -- | Git in a directory, with the environment of this acquisition.
 gitCommand :: Git -> FilePath -> [String] -> CreateProcess
@@ -141,11 +152,9 @@ openGitIn program inherited = do
       -- Materialize the machine reply and its selected environment at this
       -- acquisition. Parallel candidates and later previews share the result.
       inventory <- evaluate names
-      let variables = [variable | variable@(name, _) <- inherited, name `notElem` selecting inventory]
-      _ <- evaluate (foldr forceVariable () variables)
+      variables <- materialized [variable | variable@(name, _) <- inherited, name `notElem` selecting inventory]
       return (Right (Git program variables []))
   where
-    forceVariable (name, value) rest = foldr seq (foldr seq rest value) name
     selecting names = filter (`notElem` carryConfiguration) (map C.unpack names) ++ knownToSelect
     knownToSelect =
       [ "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_OBJECT_DIRECTORY", "GIT_DIR", "GIT_WORK_TREE", "GIT_IMPLICIT_WORK_TREE", "GIT_GRAFT_FILE"
