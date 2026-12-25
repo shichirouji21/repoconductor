@@ -46,6 +46,10 @@ One of them applies to macOS only and is skipped on Linux.
 
 The suite and the program under test get an environment made from nothing: a temporary home, their own Git configuration, and remotes that are local directories. Git may use the file protocol only. A test fails before it starts the program if it cannot establish that every repository and remote lies inside the temporary directory.
 
+### The question before a publication
+
+Keys typed before the question of Commit & Push must not answer it. On macOS the system tells when the terminal has received the question. On Linux it does not, so the program asks the terminal itself. The group `reader for Linux` tests that part on macOS as well. Two cases that need it in the whole program run on Linux only, so the suite has two more cases there.
+
 ### Open files and leftover processes
 
 The suite runs with at most 1024 open files. The build and your shell keep their own limit. Many tests start a program that must not inherit any open file, and for that every possible file number is closed first. With a limit of about a million, such starts took about a tenth of a second when they were measured on one Mac.

@@ -342,6 +342,7 @@ RepoConductor never sets an upstream or picks a remote for you.
 - If something else moves `HEAD` while a commit fails, nothing is taken back. The report names untracked files that RepoConductor had added and that may still be staged.
 - If you interrupt RepoConductor during the run, there is no report, and whatever Git had finished stays. Untracked files you had included may remain staged. The next preview lists them as added. RepoConductor gives Git time to release its locks before escalating. Git may leave a lock if it has to be stopped forcibly.
 - On Linux in a locale without UTF-8, a repository whose branch or remote name is not plain ASCII is refused.
+- On Linux, `y` and `u` count only after the terminal has reported that it received the question. If no report comes within 10 seconds, or the size of the terminal is unknown or tiny, Commit & Push refuses and changes nothing. So it cannot be used in a terminal that does not answer cursor position requests, or from a script that only sends keys. The report says nothing about whether you have read the question. After a refusal or Ctrl-C, a late report can appear as text such as `^[[12;40R` at the next prompt.
 
 ## Tags
 
