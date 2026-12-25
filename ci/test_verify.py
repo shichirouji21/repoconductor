@@ -6,6 +6,7 @@ import io
 import os
 import pathlib
 import re
+import resource
 import shutil
 import signal
 import subprocess
@@ -766,11 +767,46 @@ print(said(look, close_fds=False)[2], *said([*verify.BOUNDED, *look]), resource.
         plain, soft, _, bounded, _, _ = self.seen(4096, 2000)
         self.assertEqual((plain, soft, bounded), ("open", "1024", "closed"))
 
-    def test_a_limit_that_cannot_be_set_fails_the_command(self):
-        self.assertIn("|| exit 125", verify.BOUNDED[2])
+    def test_nothing_starts_unless_the_limit_is_known_to_be_in_force(self):
+        # A function takes the place of the shell's own command: with one argument it is asked, with two it sets.
+        real = 'command ulimit "$@"'
+        faults = {
+            "the question fails": "[ $# = 2 ] && " + real,
+            "it fails after a plausible number": f"if [ $# = 2 ]; then {real}; else echo 512; return 1; fi",
+            "it says nothing": f"if [ $# = 2 ]; then {real}; fi",
+            "it says something else": f"if [ $# = 2 ]; then {real}; else echo of; fi",
+            "it says a number that no shell can compare": f"if [ $# = 2 ]; then {real}; else echo 99999999999999999999999; fi",
+            "setting fails": f"[ $# = 1 ] && {real}",
+            "setting does nothing": f"if [ $# = 1 ]; then {real}; fi",
+            # Each question runs in a shell of its own, so only setting is remembered.
+            "the second question fails": f"if [ $# = 2 ]; then set=yes; else [ -z \"$set\" ] || return 1; fi; {real}"}
+        look = "import resource; print(resource.getrlimit(resource.RLIMIT_NOFILE)[0])"
+        hard = resource.getrlimit(resource.RLIMIT_NOFILE)[1]
+        for shell in filter(os.path.exists, ("/bin/sh", "/bin/dash")):  # Ubuntu's sh is dash
+            def started(before, soft):
+                answer = subprocess.run([shell, "-c", before + verify.BOUNDED[2], sys.executable, "-I", "-B", "-c", look],
+                                        preexec_fn=lambda: resource.setrlimit(resource.RLIMIT_NOFILE, (soft, hard)), capture_output=True, text=True)
+                return answer.returncode, answer.stdout
+            for soft, expected in ((4096, 1024), (1025, 1024), (1024, 1024), (256, 256)):
+                with self.subTest(shell=shell, inherited=soft):
+                    self.assertEqual(started("", soft), (0, f"{expected}\n"))
+                    self.assertEqual(started(f"ulimit() {{ {real}; }}\n", soft), (0, f"{expected}\n"))  # the function alone changes nothing
+            for name, body in faults.items():
+                with self.subTest(name, shell=shell):
+                    self.assertEqual(started(f"set=; ulimit() {{ {body}; }}\n", 4096), (125, ""))
+
+    def test_a_wrapper_that_does_not_do_it_is_refused(self):
+        for name, script in {"another limit": 'ulimit -Sn 100; exec "$0" "$@"', "no start": "exit 125", "no numbers": "echo of"}.items():
+            with self.subTest(name), verification("") as (subject, _, _said), mock.patch.object(verify, "BOUNDED", ["/bin/sh", "-c", script]):
+                with self.assertRaises(verify.Unusable) as refused:
+                    subject.surroundings()
+                self.assertIn("open files for the suite", str(refused.exception))
         with verification("") as (subject, _, _said):
-            status, _, _ = subject.answer("sh", "-c", verify.BOUNDED[2].replace("ulimit -Sn 1024", "false").replace("-gt 1024", "-gt 0"), "true")
-            self.assertEqual(status, 125)
+            with mock.patch.object(verify, "examine_terminal", side_effect=OSError("stop here")), self.assertRaises(verify.Unusable) as refused:
+                subject.surroundings()
+            self.assertNotIn("open files", str(refused.exception))
+            own = resource.getrlimit(resource.RLIMIT_NOFILE)
+            self.assertEqual(subject.record["machine"]["open files"]["inherited"], verify.shown_limit(own))
 
 
 class Checkouts(unittest.TestCase):
@@ -833,7 +869,8 @@ class Limits(unittest.TestCase):
                 (root / path).write_text(text)
 
             def seen():
-                return list(verify.observed_limits("7 of 9", root).values())
+                with mock.patch.object(verify.resource, "getrlimit", return_value=(7, 9)):
+                    return list(verify.observed_limits(root).values())
             missing = "not readable (FileNotFoundError)"
             self.assertEqual(seen(), ["7 of 9", missing, "no group found", "no group found"])
             write("proc/sys/kernel/threads-max", "127000\n")
@@ -846,6 +883,11 @@ class Limits(unittest.TestCase):
             for own in ("0::/../elsewhere\n", "5:pids:/old\n", ""):
                 write("proc/self/cgroup", own)
                 self.assertEqual(seen()[2:], ["no group found", "no group found"])
+            unlimited = verify.resource.RLIM_INFINITY
+            for answer, expected in (((5, unlimited), "5 of unlimited"), ((unlimited, unlimited), "unlimited of unlimited"),
+                                     (OSError("no"), "not available (OSError)"), (ValueError("no"), "not available (ValueError)")):
+                with mock.patch.object(verify.resource, "getrlimit", side_effect=[answer]):
+                    self.assertEqual(verify.observed_limits(root)["processes of the user"], expected)
 
 
 class Terminals(unittest.TestCase):

@@ -19,6 +19,7 @@ import pathlib
 import platform
 import pty
 import re
+import resource
 import shutil
 import signal
 import stat
@@ -58,8 +59,18 @@ AGAIN = [
 # it, for a tenth of a second each time. The files that the caller had open are closed before the limit is lowered, so
 # none of them can hide above it. Only the soft limit changes, only for the suite, and a lower one stays.
 OPEN_FILES = 1024
-BOUNDED = ["/bin/sh", "-c", f'''inherited=$(ulimit -Sn)
-if [ "$inherited" = unlimited ] || [ "$inherited" -gt {OPEN_FILES} ]; then ulimit -Sn {OPEN_FILES} || exit 125; fi
+# Every start asks, sets if needed and asks again. If one of that fails or says something else than expected, the command
+# is not started; a comparison that fails counts neither as more nor as less.
+BOUNDED = ["/bin/sh", "-c", f'''before=$(ulimit -Sn) || exit 125
+case $before in
+    unlimited) wanted={OPEN_FILES} ;;
+    '' | *[!0-9]*) exit 125 ;;
+    *) if [ "$before" -gt {OPEN_FILES} ]; then wanted={OPEN_FILES}
+       elif [ "$before" -le {OPEN_FILES} ]; then wanted=$before
+       else exit 125; fi ;;
+esac
+[ "$before" = "$wanted" ] || ulimit -Sn "$wanted" || exit 125
+now=$(ulimit -Sn) && [ "$now" = "$wanted" ] || exit 125
 exec "$0" "$@"''']
 
 # How long the processes that a run of the suite leaves may take to end by themselves, in seconds.
@@ -363,7 +374,11 @@ def settle(place, patience):
         time.sleep(0.5)
 
 
-def observed_limits(processes, root=pathlib.Path("/")):
+def shown_limit(pair):
+    return " of ".join("unlimited" if number == resource.RLIM_INFINITY else str(number) for number in pair)
+
+
+def observed_limits(root=pathlib.Path("/")):
     """What Linux says at this moment about the number of processes and threads that this job may have. Only an
     observation: it does not show that there was room at another time, nor why a thread could not be started."""
     def read(path):
@@ -371,6 +386,10 @@ def observed_limits(processes, root=pathlib.Path("/")):
             return (root / path).read_text().strip()
         except (OSError, UnicodeDecodeError) as problem:
             return f"not readable ({type(problem).__name__})"
+    try:
+        processes = shown_limit(resource.getrlimit(resource.RLIMIT_NPROC))
+    except (AttributeError, OSError, ValueError) as problem:
+        processes = f"not available ({type(problem).__name__})"
     # With version 2 of control groups there is one line, 0::/PATH. This looks at the job's own group and at no other.
     own = re.search(r"^0::/(.*)$", read("proc/self/cgroup"), re.MULTILINE)
     group = f"sys/fs/cgroup/{own[1]}" if own and ".." not in own[1].split("/") else None
@@ -507,12 +526,20 @@ class Verification:
                 system[name] = os.environ[name]
         if sys.platform == "darwin":
             system["macOS"] = platform.mac_ver()[0]
-        limits = "echo $(ulimit -Sn) of $(ulimit -Hn)"
-        system["open files"] = {"inherited": self.ask("sh", "-c", limits), "for the suite": self.ask(*BOUNDED, "sh", "-c", limits)}
+        # What a command behind the wrapper finds in force there, asked from the system and not from a shell.
+        own = resource.getrlimit(resource.RLIMIT_NOFILE)
+        status, there, said = self.answer(*BOUNDED, sys.executable, "-I", "-B", "-c",
+                                          "import resource; print(*resource.getrlimit(resource.RLIMIT_NOFILE))")
+        numbers = re.fullmatch(r"(-?\d+) (-?\d+)\n", there) if status == 0 else None
+        bounded = tuple(map(int, numbers.groups())) if numbers else None
+        system["open files"] = {"inherited": shown_limit(own), "for the suite": shown_limit(bounded) if bounded else f"not known, status {status}"}
         if sys.platform.startswith("linux"):
-            system["observed limits"] = observed_limits(self.ask("sh", "-c", "echo $(ulimit -Su) of $(ulimit -Hu)"))
+            system["observed limits"] = observed_limits()
         self.record["machine"] = system
         missing = []
+        expected = (OPEN_FILES if own[0] == resource.RLIM_INFINITY else min(own[0], OPEN_FILES), own[1])
+        if bounded != expected:
+            missing.append(f"a limit of {shown_limit(expected)} open files for the suite (status {status}, {there.strip() or said.strip()!r})")
         if self.options.platform and system["platform"] != self.options.platform:
             missing.append(f"this is {system['platform']} and not {self.options.platform}")
         if sys.platform == "darwin" and self.answer("/usr/sbin/sysctl", "-n", "sysctl.proc_translated")[1].strip() == "1":
