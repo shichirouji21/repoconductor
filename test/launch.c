@@ -16,7 +16,7 @@
 #include <utmp.h>
 #endif
 
-static void refuse(const char *what, const char *why)
+static _Noreturn void refuse(const char *what, const char *why)
 {
     fprintf(stderr, "launcher: %s: %s\n", what, why);
     _exit(126);
