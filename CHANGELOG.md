@@ -10,11 +10,11 @@
 * A status, Fetch, Pull and Switch are refused where Git would work on a different repository than the selected one. Pull and Switch no longer run where `core.worktree` names another directory
 * Keep action and status failures visible by repository after refresh, with bounded output from both streams and a Details view
 * Run Manual input as a noninteractive shell command and show its output. Use the explicit lazygit action for interactive work
-* Run built-in Git without a terminal, so it can no longer ask for a password behind the dashboard. Use a credential helper or an SSH agent. An action does not start if a setting tells Git to prompt or to write a trace, and the report says which. See [Running Git in many repositories](docs/git-actions.md)
-* Let jobs that could write to the same local repository take turns: linked worktrees, submodules, and a push into another selected repository. Others run at the same time, up to `--jobs`
-* Refuse a repository if its directory, branch, upstream, index, Git settings or push address changed after Git was asked and before it writes
+* Run built-in Git without a terminal, so it can no longer ask for a password behind the dashboard. Use a credential helper or an SSH agent. An action does not start if a setting tells Git to prompt or to write a trace. See [Running Git in many repositories](docs/git-actions.md)
+* Do not run jobs together that could write to the same local repository: linked worktrees, submodules, and a push into another selected repository. Others run at the same time, up to `--jobs`
+* Stop a job if its directory, checked-out branch, packed branches or Git settings changed after Git was asked and before it writes. Commit & Push also checks the commits of the branch and its upstream, the push addresses and, until the commit, the index
 * Say that the remote state is unknown after a failed push, and report what is really staged after a failed index command
-* End with a report and exit status 1 if a failed Git leaves a process running, or if the terminal can no longer be used
+* End with a report and exit status 1 if a failed Git may have left a process running, or if the terminal can no longer be used
 * Hide passwords, queries and fragments of addresses in the output of every built-in action
 * Discard keys typed while working before reading the next main menu command
 * Handle incomplete Git input and output explicitly during Commit & Push so lost diagnostics do not obscure a known outcome

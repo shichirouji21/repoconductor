@@ -281,9 +281,9 @@ api !old   show entries containing "api" but not "old"
 
 Actions run in each repository selected when the action begins. RepoConductor refreshes those same repositories after Fetch, Pull, Switch, Manual and lazygit, including when an action fails. A confirmed Commit & Push refreshes its preview candidates. Startup and Update refresh every repository found by the scan. Filter changes, tag edits and cancellations do not run a status refresh.
 
-**Git cannot ask you for a password here.** Built-in actions run Git without a terminal. Use a credential helper or an SSH agent, or run Git in a shell. If a setting tells Git to prompt, the action does not start and the report names the setting. See [Signing in](docs/git-actions.md#signing-in).
+**Git cannot ask you for a password here.** Built-in actions run Git without a terminal. Use a credential helper or an SSH agent, or run Git in a shell. If a setting tells Git to prompt, the action does not start and the report says which kind of setting it is. See [Signing in](docs/git-actions.md#signing-in).
 
-Linked worktrees, submodules and repositories that push into one another take turns and show `wait`. Others run at the same time, up to `--jobs`. RepoConductor does not wait for a second RepoConductor or another Git program. See [Running Git in many repositories](docs/git-actions.md).
+Linked worktrees, submodules and repositories that push into one another do not run together. A row that has to wait shows `wait`. Others run at the same time, up to `--jobs`. RepoConductor does not wait for a second RepoConductor or another Git program. See [Running Git in many repositories](docs/git-actions.md).
 
 Fetch, Pull and Switch work only on the selected directory's own repository. Pull and Switch also need the directory to be its working tree, so they are refused where `core.worktree` names another place. See [Which repository Git works on](docs/status.md#which-repository-git-works-on).
 
@@ -341,15 +341,15 @@ RepoConductor never sets an upstream or picks a remote for you.
 
 **Good to know.**
 
-- Each repository is checked again when its turn comes. If it no longer matches the preview, it is refused. The check compares paths and kinds of change, not content: if you edit a listed file after the preview, the newer content is committed. An edit made while Git is already committing can add a file that you did not confirm. Such a commit stays local.
+- Each repository is checked again when its turn comes. If it no longer matches the preview, it is refused. The check compares paths and kinds of change, not content: if you edit a listed file after the preview, the newer content is committed. An edit to another tracked file after this check can still get into the commit. In that case this run does not push the commit.
 - Existing local commits are counted, not listed.
 - Before the push, the new commit is compared with the preview. If a hook added a file, or another program committed in between, the commit stays local and the report says why. The next Commit & Push offers it as an existing commit.
 - Git does not mark a `git merge --squash`, `git cherry-pick --no-commit` or `git stash pop` as an operation in progress. Once their conflicts are resolved, they are changes like any other.
 - "Upstream" means its state at the last fetch. If the branch was deleted on the remote since then, the push creates it again.
 - If a push fails, the commit is kept. The remote, or some of several push addresses, may have been updated anyway, even if the report says 0 commits ahead. [Check before you repeat it](docs/git-actions.md#when-an-action-fails).
-- If a commit fails, for example because a hook rejects it, your staged and unstaged changes are as before. Whatever your own hooks changed is not undone. If added files are still in the index afterwards, the report names them.
+- If a commit fails, for example because a hook rejects it, RepoConductor tries to take the untracked files that it had added out of the index again. The report names those that are still staged or may be. Whatever your own hooks changed is not undone.
 - Hooks and signing programs started by Commit & Push have no terminal. A signing key with a passphrase needs an agent.
-- If Git fails and something it started is still running two seconds later, RepoConductor reports what it knows about each repository and ends. A hook that leaves a job in the background can cause that. See [RepoConductor stops here](docs/git-actions.md#repoconductor-stops-here).
+- If Git fails and something it started may still be running two seconds later, RepoConductor reports what it knows about each repository and ends. A hook that leaves a job in the background can cause that. See [RepoConductor stops here](docs/git-actions.md#repoconductor-stops-here).
 - If something else moves `HEAD` while a commit fails, nothing is taken back. The report names untracked files that RepoConductor had added and that may still be staged.
 - If you interrupt RepoConductor during the run, there is no report, and whatever Git had finished stays. Untracked files you had included may remain staged. The next preview lists them as added. RepoConductor gives Git time to release its locks before escalating. Git may leave a lock if it has to be stopped forcibly.
 - On Linux in a locale without UTF-8, a repository whose branch or remote name is not plain ASCII is refused.
