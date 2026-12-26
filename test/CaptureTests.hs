@@ -3,8 +3,9 @@
 module CaptureTests (captureTests, captureHost, isolationWorker) where
 
 import Capture
-import Control.Concurrent.Async (cancel, wait, withAsync)
-import Control.Exception (IOException, bracket, finally, try)
+import Control.Concurrent (threadDelay)
+import Control.Concurrent.Async (AsyncCancelled(..), cancel, mapConcurrently_, wait, waitCatch, withAsync)
+import Control.Exception (ErrorCall, IOException, bracket, finally, fromException, try)
 import Control.Monad (forM_, unless, void, when)
 import qualified Data.ByteString as B
 import qualified Data.ByteString.Char8 as C
@@ -20,8 +21,10 @@ import System.Environment (getExecutablePath)
 import System.Exit (ExitCode(..))
 import System.FilePath ((</>))
 import System.IO (hFlush, stdin, stderr, stdout)
-import System.Posix.IO (FdOption(CloseOnExec), OpenMode(ReadWrite), closeFd, defaultFileFlags, openFd, queryFdOption, setFdOption, stdInput)
-import System.Posix.Signals (nullSignal, signalProcess)
+import System.Posix.IO (FdOption(CloseOnExec), OpenMode(ReadWrite), closeFd, defaultFileFlags, dupTo, openFd, queryFdOption, setFdOption, stdInput)
+import System.Posix.Resource
+import System.Posix.Process (getParentProcessID)
+import System.Posix.Signals (Handler(Ignore), installHandler, nullSignal, sigCHLD, sigHUP, sigKILL, sigTERM, signalProcess)
 import System.Posix.Terminal (getTerminalAttributes, getTerminalName)
 import System.Posix.Types (Fd(..), ProcessID)
 import System.Process (CreateProcess(..), proc)
@@ -261,6 +264,61 @@ captureTests = testGroup "capture"
           doesFileExist (root </> "needs-cleanup") >>= (@?= not responsive)
           alive <- try (signalProcess nullSignal pid) :: IO (Either IOException ())
           assertBool "the direct child was reaped" (isLeft alive)
+  , testCase "ordinary exit leaves a passive Git pipe holder to finish" $
+      withSandbox (writerAfterExit OrdinaryExit)
+  , testCase "cancelling Git retires a writer after its responsive leader exits" $
+      withSandbox (writerAfterExit CancelCapture)
+  , testCase "a TERM handler can still write to both pipes while cleaning up" $
+      withSandbox (writerAfterExit ReportCleanup)
+  , testCase "a TERM handler can drain a blocked feed and flood both diagnostic pipes" $
+      withSandbox (writerAfterExit FloodCleanup)
+  , testCase "a failed output consumer retires the writer and preserves the cause" $
+      withSandbox $ \sandbox -> do
+        let root = sandboxRoot sandbox
+            script = unlines
+              [ "trap 'echo stopping >&2 && : > cleaned; exit 67' TERM"
+              , ": > entered; printf data"
+              , awaitRelease
+              , "exit 98" ]
+            command = fixtureCommand sandbox "/bin/sh" ["-c", script]
+            consume = capture (Feed "") (error "output consumer failed") command
+        flip finally (writeFile (root </> "release") "") $ do
+          result <- within "failed output consumer" (try consume :: IO (Either ErrorCall CommandResult))
+          doesFileExist (root </> "entered") >>= (@?= True)
+          doesFileExist (root </> "cleaned") >>= (@?= True)
+          case result of
+            Left why -> assertBool (show why) ("output consumer failed" `isInfixOf` show why)
+            Right _ -> assertFailure "did not propagate the failed consumer"
+  , testCase "a leader waiting silently can retire before its writer" $
+      withSandbox (writerAfterExit SilentCleanup)
+  , testCase "interruption during the drain leaves a passive Git pipe holder alone" $
+      withSandbox (writerAfterExit CancelDrain)
+  , testCase "a signal to Git alone retires its writer and remains a child failure" $
+      withSandbox (writerAfterExit ChildSignal)
+  , testCase "a private feed works even with the caller's stdin closed" $
+      withSandbox $ \sandbox -> onCaptureTerminal sandbox "closed-input" $ \terminal -> do
+        waitFor terminal "private feed delivered"
+        waitExit terminal >>= (@?= ExitSuccess)
+  , testCase "tty descriptors at and above a lowered limit prevent isolated launches" $
+      withSandbox $ \sandbox -> onCaptureTerminal sandbox "high" $ \terminal -> do
+        waitFor terminal "high descriptors checked"
+        waitExit terminal >>= (@?= ExitSuccess)
+  , testCase "an automatic child reaper prevents launch" $
+      withSandbox $ \sandbox -> onCaptureTerminal sandbox "auto-reap" $ \terminal -> do
+        waitFor terminal "launch refused"
+        waitExit terminal >>= (@?= ExitSuccess)
+        doesFileExist (sandboxRoot sandbox </> "unowned") >>= (@?= False)
+  , testCase "a failed Git launch discloses no argument and leaves the next feed usable" $
+      withSandbox $ \sandbox -> do
+        let run path args = within "private feed" $
+              capture (Feed "payload") MachineStdout (fixtureCommand sandbox path args)
+        refused <- run (sandboxRoot sandbox </> "synthetic-address") ["synthetic-option"]
+        case refused of
+          LaunchFailed reason -> assertBool reason (not (null reason) && not ("synthetic" `isInfixOf` reason))
+          _ -> assertFailure "did not report the missing executable as a launch failure"
+        output <- expectExit ExitSuccess =<< run "/bin/sh" ["-c", "cat"]
+        inputStatus output @?= Fed
+        completeStdout output @?= Just "payload"
   , testCase "launch errors are distinct from silent nonzero exits" $
       withSandbox $ \sandbox -> do
         let missing = sandboxRoot sandbox </> "missing-program"
@@ -294,6 +352,88 @@ captureTests = testGroup "capture"
             status `elem` [ExitFailure (-2), ExitFailure 130]
           waitGone ids
   ]
+
+data Ending = OrdinaryExit | CancelCapture | ReportCleanup | FloodCleanup | SilentCleanup | CancelDrain | ChildSignal
+  deriving Eq
+
+-- A real writer ignores TERM and records the change of parent while still
+-- alive. In the control it holds both pipes through normal exit and *does*
+-- write after capture returns. The same release after cancellation must be
+-- harmless. Waiting for the writer to go makes this a check on late effects.
+writerAfterExit :: Ending -> Sandbox -> Assertion
+writerAfterExit ending sandbox = do
+  self <- getExecutablePath
+  let root = sandboxRoot sandbox
+      release = writeFile (root </> "release") ""
+      settle = do
+        release
+        recorded <- doesFileExist (root </> "child-pids")
+        when recorded (readPids sandbox >>= waitGone)
+      report = case ending of
+        ReportCleanup -> "echo closing >&2 || exit 81; echo done || exit 82; : > both-delivered; "
+        FloodCleanup -> "head -c 1000000 /dev/zero >&2 & err=$!; head -c 1000000 /dev/zero || exit 81; "
+          ++ "wait \"$err\" || exit 82; cat > suffix || exit 83; : > both-delivered; "
+        _ -> ""
+      payload = if ending == FloodCleanup then B.replicate 2000000 65 else B.empty
+      script = unlines
+        [ "trap - PIPE"
+        , "trap ': > term-received; " ++ report ++ "sleep .2; : > cleaned; exit 67' TERM"
+        , "if test \"$3\" = flood; then dd bs=1 count=6 of=prefix 2>/dev/null || exit 83; fi"
+        , "\"$1\" --capture-host writer +RTS -N1 -RTS &"
+        , "printf '%s %s\\n' \"$$\" \"$!\" > child-pids.tmp && mv child-pids.tmp child-pids"
+        , "if test \"$2\" = wait; then wait; exit 99; fi"
+        , "count=0"
+        , "while [ ! -f finish ] && [ ! -f release ] && [ \"$count\" -lt 400 ]; do count=$((count+1)); sleep .02; done"
+        , "test -f finish || exit 98"
+        , "if test \"$2\" = signal; then kill -KILL \"$$\"; fi"
+        , "exit 67" ]
+      mode = case ending of
+        ChildSignal -> "signal"
+        SilentCleanup -> "wait"
+        ReportCleanup -> "wait"
+        FloodCleanup -> "wait"
+        _ -> "exit"
+      command = fixtureCommand sandbox "/bin/sh" ["-c", script, "sh", self, mode, if ending == FloodCleanup then "flood" else ""]
+  flip finally settle $ withAsync (capture (Feed payload) Diagnostics command) $ \job -> do
+    mapM_ (waitForFile sandbox) ["child-pids", "writer-ready"]
+    ids@[leader, _] <- readPids sandbox
+    mapM_ (\pid -> exists pid >>= assertBool "participant must be live") ids
+    let interruptJob = do
+          within "cancel capture" (cancel job)
+          interrupted <- waitCatch job
+          case interrupted of
+            Left why | Just AsyncCancelled <- fromException why -> return ()
+            _ -> assertFailure ("expected caller cancellation, got " ++ show interrupted)
+    case ending of
+      _ | ending `elem` [CancelCapture, ReportCleanup, FloodCleanup, SilentCleanup] -> do
+        when (ending == FloodCleanup) (B.readFile (root </> "prefix") >>= (@?= B.take 6 payload))
+        interruptJob
+        assertBool "the leader never entered its TERM trap" =<< doesFileExist (root </> "term-received")
+        when (ending `elem` [ReportCleanup, FloodCleanup]) $
+          assertBool "the TERM trap could not report cleanup to both pipes" =<< doesFileExist (root </> "both-delivered")
+        when (ending == FloodCleanup) $ do
+          suffix <- B.readFile (root </> "suffix")
+          B.length suffix @?= B.length payload - 6
+          assertBool "the remainder of the feed was changed" (suffix == B.drop 6 payload)
+        doesFileExist (root </> "cleaned") >>= (@?= True)
+      CancelDrain -> do
+        writeFile (root </> "finish") ""
+        waitGone [leader]
+        interruptJob
+      _ -> do
+        writeFile (root </> "finish") ""
+        commandResult <- within "direct child settlement" (wait job)
+        case ending of
+          OrdinaryExit -> do
+            output <- expectExit (ExitFailure 67) commandResult
+            streamEnd (capturedOut output) @?= PipeStillOpen
+          _ -> void $ expectExit (ExitFailure (negate (fromIntegral sigKILL))) commandResult
+    exists leader >>= (@?= False)
+    waitForFile sandbox "writer-outlived-leader"
+    release
+    waitGone ids
+    let expected = ending `elem` [OrdinaryExit, CancelDrain]
+    doesFileExist (root </> "late-write") >>= (@?= expected)
 
 runShell :: Sandbox -> StdoutMode -> String -> IO CommandResult
 runShell sandbox mode script = capture IsolatedInput mode (fixtureCommand sandbox "/bin/sh" ["-c", script])
@@ -380,6 +520,8 @@ captureHost "isolation" = do
     let launch mode = proc self ["--capture-isolation-worker", mode, show number, terminal]
     positive <- capture TerminalInput Diagnostics (launch "inherited")
     checkOutput positive "extra terminal inherited\n" "positive stderr\n"
+    private <- capture (Feed "") Diagnostics (launch "isolated")
+    checkOutput private "EOF, no tty, no extra fd\n" "separate\n"
     output <- capture IsolatedInput Diagnostics (launch "isolated")
     checkOutput output "EOF, no tty, no extra fd\n" "separate\n"
     putStrLn "isolated: ExitSuccess; stdout=EOF, no tty, no extra fd; stderr=separate"
@@ -399,6 +541,58 @@ captureHost "interrupt" = do
         ]
   resultOfCommand <- capture IsolatedInput Diagnostics (proc "/bin/sh" ["-c", command])
   print resultOfCommand
+captureHost "high" = do
+  -- In this dedicated host only, create high descriptors before lowering
+  -- the limit. The terminal witness must work on an inheriting launch.
+  limits <- getResourceLimit ResourceOpenFiles
+  let descriptors = [Fd 128, Fd 180]
+      run mode = capture mode Diagnostics (proc "/bin/sh" ["-c","test ! -t 128 && test ! -t 180"])
+      safe mode = void (expectExit ExitSuccess =<< run mode)
+      denied mode = run mode >>= (@?= LaunchFailed "Cannot isolate inherited terminal descriptors")
+      cleanup = setResourceLimit ResourceOpenFiles limits >> mapM_ closeFd descriptors
+  forM_ descriptors $ \fd -> do
+    existing <- tryIO (queryFdOption fd CloseOnExec)
+    unless (isLeft existing) (fail "test descriptor already in use")
+    void $ dupTo stdInput fd
+    setFdOption fd CloseOnExec False
+  flip finally cleanup $ do
+    setResourceLimit ResourceOpenFiles limits { softLimit = ResourceLimit 128 }
+    void (expectExit (ExitFailure 1) =<< run TerminalInput)
+    forM_ descriptors $ \fd -> do
+      denied (Feed "")
+      denied IsolatedInput
+      setFdOption fd CloseOnExec True
+    forM_ [1..4::Int] $ \_ -> mapConcurrently_ safe [Feed "", IsolatedInput, Feed "", IsolatedInput]
+  safe (Feed "")
+  putStrLn "high descriptors checked"
+captureHost "closed-input" = do
+  closeFd stdInput
+  let payload = "private\0bytes\n"
+  resultOfCommand <- capture (Feed payload) MachineStdout (proc "/bin/sh" ["-c", "cat"])
+  output <- expectExit ExitSuccess resultOfCommand
+  completeStdout output @?= Just payload
+  inputStatus output @?= Fed
+  putStrLn "private feed delivered"
+captureHost "auto-reap" = do
+  _ <- installHandler sigCHLD Ignore Nothing
+  response <- capture (Feed "") Diagnostics (proc "/bin/sh" ["-c", ": > unowned"])
+  case response of
+    LaunchFailed _ -> putStrLn "launch refused"
+    _ -> fail "launched when the child could not be waited for"
+captureHost "writer" = do
+  forM_ [sigTERM, sigHUP] $ \s -> void (installHandler s Ignore Nothing)
+  leader <- getParentProcessID
+  let watch = do
+        parent <- getParentProcessID
+        released <- doesFileExist "release"
+        if released then writeFile "late-write" "" else do
+          when (parent /= leader) $ do
+            recorded <- doesFileExist "writer-outlived-leader"
+            unless recorded (writeFile "writer-outlived-leader" "")
+          threadDelay 10000
+          watch
+  writeFile "writer-ready" ""
+  timeout 12000000 watch >>= maybe (fail "writer release expired") return
 captureHost invalid = fail ("unknown capture fixture " ++ invalid)
 
 isolationWorker :: String -> Fd -> FilePath -> IO ()

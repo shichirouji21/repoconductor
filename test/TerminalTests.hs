@@ -3,7 +3,7 @@
 module TerminalTests
   ( terminalTests, freshKeyHost, keepProgram
   -- Driving the dashboard, for the other terminal tests.
-  , withProduct, withProductOn, withProductWindow, menu, promptBy, ask, confirmed, about, assertPublished, takesKeys
+  , productExecutable, withProduct, withProductOn, withProductWindow, menu, promptBy, ask, confirmed, about, assertPublished, takesKeys
   , act, filterBy, toggleDirty, clearFilters, manualByMenu, addDashboardTag
   , settled, rowOf, refreshes, readDetails, linesOfDetails, screenLineCount
   ) where
@@ -1443,7 +1443,7 @@ runTests = testGroup "run"
         assertPublished sandbox good [("a", Modified)]
         new <- fixtureGit sandbox (repoPath bad) ["rev-parse", "HEAD"]
         let said = about "bad" report
-        take 2 said @?= ["committed " <> B.take 10 new <> ", but NOT pushed; the commit is kept", "  the push was not completed"]
+        take 2 said @?= ["committed " <> B.take 10 new <> ", push failed, remote state unknown", "  check the destination before retrying"]
         assertBool (show said) (any ("not today" `B.isInfixOf`) said)
         last said @?= "  the branch is 1 commit ahead of origin/main"
         remoteReferences sandbox (repoRemote bad) >>= (@?= before)
@@ -1476,9 +1476,16 @@ runTests = testGroup "run"
         assertPublished sandbox repo [("a", Modified), ("new", Added)]
         B.readFile (sandboxRoot sandbox </> "read-by-hook") >>= (@?= "")
         doesFileExist given >>= (@?= False)
-        -- The stand-in does notice a terminal: the fetch action still hands it on.
+        forgetCalls sandbox
         act terminal "f"
-        B.readFile given >>= (@?= "fetch\n")
+        calls <- recordedCalls sandbox
+        [p | Call p ["fetch"] <- calls] @?= [repoPath repo]
+        doesFileExist given >>= (@?= False)
+      -- Check the same detector on a deliberately inheriting launch.
+      onTerminal (productEnvironment sandbox) (repoPath repo) (sandboxRoot sandbox </> "bin/git") ["--version"] $ \terminal -> do
+        waitFor terminal "git version"
+        waitExit terminal >>= (@?= ExitSuccess)
+      B.readFile given >>= (@?= "--version\n")
   , testCase "a message and a directory full of shell syntax" $ withSandbox $ \sandbox -> do
       repo <- newRepo sandbox "it's \"my\" $(touch dir) repo"
       let message = "$(touch one) `touch two` \"three\" 'four'; touch five & #6 \\n %s"
@@ -2843,9 +2850,9 @@ dashboardIntegrationTests = testGroup "settled dashboard"
           _ <- ask terminal "local commit must remain"
           writeFile (sandboxRoot sandbox </> "compact-status-fail") ""
           send terminal "y" >> menu terminal
-          settled terminal ["alpha | Commit & Push | err | Committed but NOT pushed"
+          settled terminal ["alpha | Commit & Push | err | Committed, push failed, remote state unknown"
             , "alpha | Status | err | fatal: compact status failure", "(D)etails"]
-          readDetails terminal ["Commit & Push:", "but NOT pushed", "remote-rejected-witness", "compact status failure"]
+          readDetails terminal ["Commit & Push:", "push failed, remote state unknown", "remote-rejected-witness", "compact status failure"]
           committed sandbox path >>= (@?= [("a", Modified)])
           fixtureGit sandbox (repoRemote repo) ["show-ref"] >>= (@?= before)
   , testCase "opaque output stays safe without displacing a readable escaped message" $
@@ -3326,7 +3333,7 @@ publishTransportTests = testGroup "publication transport"
           _ <- ask terminal "kept after refusal"
           forgetCalls sandbox
           _ <- confirmed terminal
-          settled terminal ["distanced | Commit & Push | err", "NOT pushed"]
+          settled terminal ["distanced | Commit & Push | err", "push failed"]
           when (source == "incomplete") (holderLive sandbox)
           fixtureGit sandbox path ["rev-parse", "HEAD~1"] >>= (@?= headBefore)
           committed sandbox path >>= (@?= [("a", Modified)])

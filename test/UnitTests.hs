@@ -2,12 +2,15 @@
 
 module UnitTests (unitTests) where
 
+import BindingTests (admissionTests)
 import Control.Monad (forM_)
 import Data.ByteString (ByteString)
 import qualified Data.ByteString as B
 import qualified Data.Map.Strict as Map
 import qualified Data.Set as Set
+import PolicyTests (policyTests)
 import Publish.Decide
+import Publish.Diagnostic (redact, redactor)
 import Publish.Model
 import Publish.Parse
 import Publish.Screen
@@ -20,7 +23,7 @@ import Test.Tasty.HUnit
 
 unitTests :: TestTree
 unitTests = testGroup "unit"
-  [ tagFormatTests, decisionTests, precedenceTests, contentTests, untrackedTests, parserTests, nameTests, terminalReportTests, maskingTests
+  [ admissionTests, policyTests, tagFormatTests, decisionTests, precedenceTests, contentTests, untrackedTests, parserTests, nameTests, terminalReportTests, maskingTests
   , messageTests, answerTests, comparisonTests, commitResultTests, obstacleTests, previewTests, reportTests ]
 
 -- | A repository with one changed file, one untracked file and nothing in the way.
@@ -339,7 +342,56 @@ maskingTests = testGroup "secrets in addresses"
         @?= "to https://***@host/p with ***"
       maskSecrets ["ssh://git:pw@host/p"] "git says pw" @?= "git says ***"
       maskSecrets ["ssh://git@host/p", "/local"] "git says no" @?= "git says no"
+  , testCase "a query or fragment is private even without a password" $ do
+      maskAddress "https://host/project?token=sample&sig=another#section" @?= "https://host/project?***#***"
+      maskAddress "ssh://git:example@host:2222/path#section" @?= "ssh://git:***@host:2222/path#***"
+      maskAddress "https://owner@host/git?p=https://redirect" @?= "https://***@host/git?***"
+      maskAddress "/real/path#part?name" @?= "/real/path#part?name"
+      let old = "https://host/path?token=BE%47IN&key=SE%43OND#TH%49RD"
+      maskSecrets [old] "BE%47IN BEGIN SE%43OND SECOND TH%49RD THIRD" @?= "*** *** *** *** *** ***"
+  , testCase "every read split protects credentials before sampling" $ do
+      let urls = "fatal: url=https://owner:p(a)'ss@host/path?token=FIRST#SECOND remote refused\n"
+              <> "To <file://git:THIRD@host/p> stderr\nssh://git@host/p\n"
+              <> "remote:\ESC[31mHTTP://opaque" <> B.singleton 160 <> "suffix@host/path\n"
+          safe = "fatal: url=https://***@host/path?***#*** remote refused\n"
+              <> "To <file://git:***@host/p> stderr\nssh://git@host/p\n"
+              <> "remote:\ESC[31mHTTP://***@host/path\n"
+      maskAddressesIn urls @?= safe
+      allSplits [] urls safe
+      allSplits ["https://host/path?token=BE%20GIN#AN%44"]
+        "BE%20GIN BE GIN AN%44 AND\nfatal: missing helper" "*** *** *** ***\nfatal: missing helper"
+  , testCase "known values cannot obscure a second URL before it is masked" $ do
+      let known = ["https://known:tt@host/p"]
+          message = "tt url=https://FRESH:OTHER@host/repo?secret=THIRD declined"
+      forM_ [0 .. B.length message] $ \at -> do
+        let output = splitAtByte known at message
+        assertBool "a sensitive portion survived" (not (any (`B.isInfixOf` output) ["FRESH","OTHER","THIRD"]))
+        assertBool "lost the cause" ("declined" `B.isInfixOf` output)
+  , testCase "no incomplete or overlong URL fragment is released" $ do
+      let first = "fatal: url=https://private"
+          (prefix, state, _) = redact False first (redactor [])
+          (more, next, clipped) = redact False (B.replicate 9000 120) state
+          (end, _, _) = redact True "@host/repo?token=sample denied" next
+      prefix @?= "fatal: "
+      more @?= ""
+      clipped @?= True
+      end @?= "[overlong diagnostic token omitted] denied"
+  , testCase "a malformed credential reply is withheld through the line ending" $ do
+      allSplits []
+        "warning: invalid credential line: FIRST has spaces\npassword=SECOND with spaces\r\nfatal: helper failed\n"
+        "warning: invalid credential line: ***\npassword=***\r\nfatal: helper failed\n"
+      let long = "password=" <> B.replicate 9000 120 <> " MORE\nfatal: helper failed"
+      forM_ [1, 4096, 4097, 8192] $ \at ->
+        splitAtByte [] at long @?= "[overlong diagnostic token omitted]\nfatal: helper failed"
   ]
+  where
+    splitAtByte known at bytes =
+      let (left, right) = B.splitAt at bytes
+          (prefix, state, _) = redact False left (redactor known)
+          (suffix, _, _) = redact True right state
+      in prefix <> suffix
+    allSplits known bytes expected =
+      forM_ [0 .. B.length bytes] $ \at -> assertEqual ("split at " ++ show at) expected (splitAtByte known at bytes)
 
 messageTests :: TestTree
 messageTests = testCase "a message needs something besides white space" $
@@ -497,9 +549,9 @@ reportTests = testGroup "report"
               , "  RepoConductor added these files to the index; they may still be staged: secret.env" ]
             , [ "unclear: the commit command reported success, HEAD was c1 and is c1; nothing was pushed", "  odd"
               , "  Git refused to take the added files out of the index again; still there: x" ]
-            , [ "committed c2, but NOT pushed; the commit is kept", "  the push was not completed", "  rejected"
+            , [ "committed c2, push failed, remote state unknown", "  check the destination before retrying", "  rejected"
               , "  the branch is 3 commits ahead of origin/main" ]
-            , [ "existing commits NOT pushed", "  the push was not completed", "  rejected"
+            , [ "push failed, remote state unknown", "  check the destination before retrying", "  rejected"
               , "  how far the branch is ahead could not be read" ]
             , [ "committed c2, but NOT pushed; the commit is kept", "  it is not what was confirmed, so it was not pushed:"
               , "  not confirmed:", "    added         extra", "  the branch is 1 commit ahead of origin/main"
@@ -507,13 +559,13 @@ reportTests = testGroup "report"
             , ["RepoConductor failed here; check this repository yourself: oops"] ] ]
   , testCase "with several addresses the ahead count is said to prove nothing" $ do
       let text = unlines (reportLines Utf8 [("r", Just plan { planPushAddresses = ["/a", "/b"] }, NotPushed (Just "c2") (PushFailed "no") (Right 0))])
-      assertBool text ("at least one address was not updated" `isInfixOf` text)
-      assertBool text ("that cannot tell which address was not updated" `isInfixOf` text)
+      assertBool text ("updates may be partial, check every destination" `isInfixOf` text)
+      assertBool text ("that cannot tell which addresses were updated" `isInfixOf` text)
   , testCase "what Git says loses secrets and power over the terminal" $
       reportLines Utf8 [("r", Just plan { planPushAddresses = ["https://me:pa%24s@host/r"] }
                         , NotPushed Nothing (PushFailed "to https://me:pa%24s@host/r\n\ESC[2Jpa$s ssh://u:other@h/x")
                             (Left "read failed pa$s\n\ESC[2Jreadback"))]
-        @?= [ "Commit & Push:", "  r", "      existing commits NOT pushed", "        the push was not completed"
+        @?= [ "Commit & Push:", "  r", "      push failed, remote state unknown", "        check the destination before retrying"
             , "        to https://***@host/r", "        \\x1b[2J*** ssh://u:***@h/x"
             , "        how far the branch is ahead could not be read", "        Distance readback (git rev-list): read failed ***"
             , "        \\x1b[2Jreadback" ]
@@ -532,7 +584,7 @@ reportTests = testGroup "report"
         @?= ("Committed but NOT pushed | held back", ["now checked out: side"])
       compactOutcome Utf8 (Just plan { planPushAddresses = ["https://me:secret@host/r"] })
         (NotPushed (Just "c2") (PushFailed "rejected https://me:secret@host/r\n\ESC[2J") (Left ""))
-        @?= ("Committed but NOT pushed", ["rejected https://***@host/r", "\\x1b[2J"])
+        @?= ("Committed, push failed, remote state unknown", ["rejected https://***@host/r", "\\x1b[2J"])
   ]
   where
     outcomes =

@@ -1,0 +1,131 @@
+/* The Git worker is its child's only waiter. Keep the leader waitable
+ * until all signals to that process group have been sent. */
+#include <errno.h>
+#include <signal.h>
+#include <stddef.h>
+#include <sys/types.h>
+#include <sys/wait.h>
+
+int repoconductor_can_wait(void)
+{
+    struct sigaction action;
+    return sigaction(SIGCHLD, NULL, &action) == 0 &&
+           action.sa_handler == SIG_DFL && !(action.sa_flags & SA_NOCLDWAIT);
+}
+
+/* Zero means no exit observed. A stopped child is still live. */
+int repoconductor_child_exit(int pid)
+{
+    if (pid <= 1 || !repoconductor_can_wait()) return -1;
+    for (;;) {
+        siginfo_t info = {0};
+        if (waitid(P_PID, (id_t)pid, &info, WNOHANG | WEXITED | WNOWAIT) < 0) {
+            if (errno == EINTR) continue;
+            return -errno;
+        }
+        if (info.si_pid == 0) return 0;
+        if (info.si_pid != pid) return -ECHILD;
+        switch (info.si_code) {
+        case CLD_EXITED: return 1;
+        case CLD_KILLED:
+        case CLD_DUMPED: return 2;
+        default: return 0;
+        }
+    }
+}
+
+#ifdef __APPLE__
+#include <sys/sysctl.h>
+#include <sys/proc.h>
+
+/* Darwin can return EPERM for a group consisting only of zombies. Never
+ * infer that from errno alone. This is a bounded observation of our
+ * dedicated same-user group while the leader is still waitable. */
+static int only_zombies(int result, const struct kinfo_proc *members,
+                        size_t bytes, size_t capacity, pid_t pid)
+{
+    if (result != 0 || !bytes || bytes >= capacity || bytes % sizeof(*members))
+        return 0;
+    int leaders = 0;
+    for (size_t i = 0; i < bytes / sizeof(*members); ++i) {
+        if (members[i].kp_eproc.e_pgid != pid ||
+            members[i].kp_proc.p_pid <= 1 || members[i].kp_proc.p_stat != SZOMB)
+            return 0;
+        leaders += members[i].kp_proc.p_pid == pid;
+    }
+    return leaders == 1;
+}
+#endif
+
+int repoconductor_group_stopped(int pid, int error)
+{
+#ifdef __APPLE__
+    if (error != EPERM || pid <= 1)
+        return 0;
+    int before = repoconductor_child_exit(pid);
+    if (before <= 0)
+        return 0;
+    int query[] = {CTL_KERN, KERN_PROC, KERN_PROC_PGRP, pid};
+    struct kinfo_proc members[16];
+    size_t bytes = sizeof members;
+    int rc = sysctl(query, 4, members, &bytes, NULL, 0);
+    return only_zombies(rc, members, bytes, sizeof members, pid) &&
+           repoconductor_child_exit(pid) == before;
+#else
+    (void)pid;
+    (void)error;
+    return 0;
+#endif
+}
+
+#include <dirent.h>
+#include <fcntl.h>
+#include <limits.h>
+#include <stdlib.h>
+#include <unistd.h>
+
+/* process closes descriptors up to the open-file limit. A launcher may
+ * have lowered that limit after inheriting a tty above it. With a stable
+ * limit ordinary concurrent opens can only occupy slots below the cutoff.
+ * Never close or change descriptors owned by another thread. */
+int repoconductor_can_isolate(void)
+{
+    long cutoff = sysconf(_SC_OPEN_MAX);
+    if (cutoff <= 0)
+        return 0;
+#ifdef __APPLE__
+    DIR *fds = opendir("/dev/fd");
+#else
+    DIR *fds = opendir("/proc/self/fd");
+#endif
+    if (!fds)
+        return 0;
+
+    int complete = 0;
+    for (;;) {
+        errno = 0;
+        struct dirent *entry = readdir(fds);
+        if (!entry) {
+            complete = errno == 0;
+            break;
+        }
+        const char *name = entry->d_name;
+        if (name[0] == '.' && (!name[1] || (name[1] == '.' && !name[2])))
+            continue;
+        char *end;
+        long fd = strtol(name, &end, 10);
+        if (errno || *end || end == name || fd < 0 || fd > INT_MAX)
+            break;
+        if (fd < cutoff)
+            continue;
+        int flags = fcntl((int)fd, F_GETFD);
+        if (flags == -1)
+            break;
+        if (!(flags & FD_CLOEXEC)) {
+            errno = 0;
+            if (isatty((int)fd) || errno != ENOTTY)
+                break;
+        }
+    }
+    return closedir(fds) == 0 && complete && sysconf(_SC_OPEN_MAX) == cutoff;
+}

@@ -3,6 +3,12 @@ module Main (main) where
 import CaptureTests (captureHost, captureTests, isolationWorker)
 import DashboardTests (dashboardTests)
 import GHC.IO.Encoding (mkTextEncoding, setFileSystemEncoding, setForeignEncoding, setLocaleEncoding)
+import BindingTests (bindingTests)
+import AuthTests (authTests)
+import InterruptTests (interruptTests)
+import PublicationJobs (publicationJobs)
+import ParallelTests (parallelTests)
+import JobsTests (jobTests)
 import OS (getAcknowledgedKey, getKeyAtQuestion)
 import System.Environment (getArgs, lookupEnv)
 import System.Posix.Types (Fd(..))
@@ -40,4 +46,4 @@ main = do
     ["--capture-isolation-worker", mode, descriptor, terminal] ->
       isolationWorker mode (Fd (read descriptor)) terminal
     _ -> withSharedTools $ defaultMain (testGroup "repoconductor"
-      [unitTests, dashboardTests, statusTests, sandboxTests, captureTests, terminalTests [statusTerminalTests, tagDashboardTests, tagReadTests, tagEditorTests]])
+      [unitTests, dashboardTests, statusTests, sandboxTests, captureTests, terminalTests [jobTests, bindingTests, authTests, parallelTests, publicationJobs, interruptTests, statusTerminalTests, tagDashboardTests, tagReadTests, tagEditorTests]])

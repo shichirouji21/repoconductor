@@ -2,7 +2,7 @@
 
 -- | The Git calls of Commit & Push.
 module Publish.Git
-  ( Git, openGit, openGitIn, forPlan, forObservation, inByteLocale, gitCommand
+  ( Git, openGit, openGitIn, forAction, guardedBy, beforeMutation, forPlan, forObservation, inByteLocale, gitCommand
   , succeeded, complaint, readbackComplaint, git, gitAction, machineResponse, silentReply
   , asking, askingAs, askingValidatedAs, askingIfAnyAs, askingConfig, askingConfigValidated, validationContext, line, asBytes
   , observe, readAddresses
@@ -26,6 +26,7 @@ import System.Exit (ExitCode(..))
 import System.FilePath ((</>))
 import System.Process (CreateProcess(..), proc)
 import Capture
+import qualified GitPolicy as Policy
 import OS (Presence(..), pathPresence, sameDirectory)
 import Publish.Decide
 import Publish.Model
@@ -34,10 +35,38 @@ import Publish.Text (pathBytes)
 
 -- | The same executable and environment throughout Commit & Push. The
 -- diagnostic context belongs only to the repository whose plan was confirmed.
-data Git = Git FilePath [(String, String)] [Address]
+data Git = Git
+  { program :: FilePath
+  , variables :: Policy.Environment
+  , original :: Policy.Environment
+  , protectedAddresses :: [Address]
+  , checkOwner :: IO (Either Trouble ())
+  , checkWrite :: IO (Either Trouble ())
+  }
+
+guardedBy :: IO (Either Trouble ()) -> Git -> Git
+guardedBy guard how = how { checkOwner = guard }
+
+-- Local evidence must still hold after the last potentially slow query.
+-- Compose these checks without changing the owner for machine replies.
+beforeMutation :: IO (Either Trouble ()) -> Git -> Git
+beforeMutation check how = how { checkWrite = check >>= either (return . Left) (const (checkWrite how)) }
+
+-- Query effective settings without displaying their raw values, even if a
+-- query is truncated or the command itself fails.
+forAction :: Git -> FilePath -> IO (Either Trouble Git)
+forAction how directory = do
+  local <- forObservation how >>= inByteLocale
+  answer <- askingConfigValidated OpaqueFacts local directory
+    ["--null","--get-regexp",Policy.settingPattern] Nothing (Right . Just)
+  case either (const (Left "Cannot verify Git transport settings")) (Policy.policy (original how)) answer of
+    Left trouble -> return (Left trouble)
+    Right (useSSH, addresses) -> do
+      ready <- materialized (Policy.acting useSSH (variables how))
+      return (Right how { variables = ready, protectedAddresses = protectedAddresses how ++ addresses })
 
 forPlan :: Git -> Plan -> Git
-forPlan (Git program variables _) plan = Git program variables (planAddresses plan)
+forPlan how plan = how { protectedAddresses = planAddresses plan ++ protectedAddresses how }
 
 -- | For looking only: no lock that Git could do without, so no index is rewritten, and no transport, so nothing is
 -- fetched, not even an object that a partial clone lacks. The empty list of protocols holds that for a Git that does not
@@ -47,9 +76,9 @@ forPlan (Git program variables _) plan = Git program variables (planAddresses pl
 -- to be computed later. Jobs that were the first to need a shared environment, all at once, have waited for each other
 -- without end.
 forObservation :: Git -> IO Git
-forObservation (Git program variables addresses) = do
-  settled <- materialized (restrictions ++ filter ((`notElem` map fst restrictions) . fst) variables)
-  return $! Git program settled addresses
+forObservation how = do
+  settled <- materialized (restrictions ++ filter ((`notElem` map fst restrictions) . fst) (variables how))
+  return $! how { variables = settled }
   where
     restrictions = [("GIT_OPTIONAL_LOCKS", "0"), ("GIT_ALLOW_PROTOCOL", ""), ("GIT_NO_LAZY_FETCH", "1"), ("GIT_TERMINAL_PROMPT", "0")]
 
@@ -57,19 +86,19 @@ forObservation (Git program variables addresses) = do
 -- in UTF-8 no pattern matches a name with a byte that is none. For questions with a pattern only: in another locale the
 -- programs that Git starts could answer differently. An action for the same reason as 'forObservation'.
 inByteLocale :: Git -> IO Git
-inByteLocale (Git program variables addresses) = do
-  settled <- materialized (("LC_ALL", "C") : filter ((/= "LC_ALL") . fst) variables)
-  return $! Git program settled addresses
+inByteLocale how = do
+  settled <- materialized (("LC_ALL", "C") : filter ((/= "LC_ALL") . fst) (variables how))
+  return $! how { variables = settled }
 
 -- | The variables with every character of them computed.
 materialized :: [(String, String)] -> IO [(String, String)]
-materialized variables = variables <$ evaluate (foldr forceVariable () variables)
+materialized pairs = pairs <$ evaluate (foldr forceVariable () pairs)
   where forceVariable (name, value) rest = foldr seq (foldr seq rest value) name
 
 -- | Git in a directory, with the environment of this acquisition.
 gitCommand :: Git -> FilePath -> [String] -> CreateProcess
-gitCommand (Git program variables _) directory arguments =
-  (proc program arguments) { cwd = Just directory, env = Just variables }
+gitCommand how directory arguments =
+  (proc (program how) arguments) { cwd = Just directory, env = Just (variables how) }
 
 succeeded :: CommandResult -> Bool
 succeeded (Exited ExitSuccess _) = True
@@ -152,16 +181,18 @@ openGit :: IO (Either Trouble Git)
 openGit = getEnvironment >>= openGitIn "git"
 
 openGitIn :: FilePath -> [(String, String)] -> IO (Either Trouble Git)
-openGitIn program inherited = do
-  result <- askingValidatedAs RefLines (Git program inherited []) "." ["rev-parse", "--local-env-vars"] parseVariableNames
+openGitIn executable inherited = do
+  safe <- materialized (Policy.protected inherited)
+  let initial = Git executable safe inherited [] (return (Right ())) (return (Right ()))
+  result <- askingValidatedAs RefLines initial "." ["rev-parse", "--local-env-vars"] parseVariableNames
   case result of
     Left trouble -> return (Left trouble)
     Right names -> do
       -- Materialize the machine reply and its selected environment at this
       -- acquisition. Parallel candidates and later previews share the result.
       inventory <- evaluate names
-      variables <- materialized [variable | variable@(name, _) <- inherited, name `notElem` selecting inventory]
-      return (Right (Git program variables []))
+      prepared <- materialized [variable | variable@(name, _) <- safe, name `notElem` selecting inventory]
+      return (Right initial { variables = prepared })
   where
     selecting names = filter (`notElem` carryConfiguration) (map C.unpack names) ++ knownToSelect
     knownToSelect =
@@ -178,11 +209,23 @@ gitAction :: Git -> FilePath -> [ByteString] -> ByteString -> IO CommandResult
 gitAction how directory arguments input = runGit how directory arguments input Diagnostics
 
 runGit :: Git -> FilePath -> [ByteString] -> ByteString -> StdoutMode -> IO CommandResult
-runGit how@(Git _ _ addresses) directory arguments input mode = do
+runGit how directory arguments input mode = do
   words' <- mapM argument arguments
   case sequence words' of
     Nothing -> return (LaunchFailed "a name cannot be passed to Git exactly in this locale")
-    Just strings -> captureMasked addresses (Feed input) mode (gitCommand how directory strings)
+    Just strings -> do
+      preflight <- case mode of
+        MachineStdout -> return (Right ())
+        Diagnostics -> checkWrite how
+      permission <- either (return . Left) (const (checkOwner how)) preflight
+      case permission of
+        Left why -> return (LaunchFailed (C.unpack why))
+        Right () -> do
+          result <- captureMasked (protectedAddresses how) (Feed input) mode (gitCommand how directory strings)
+          -- A mutation's own receipt must survive a later ownership failure.
+          case mode of
+            Diagnostics -> return result
+            MachineStdout -> either (LaunchFailed . C.unpack) (const result) <$> checkOwner how
 
 -- | The string that becomes exactly these bytes as an argument of a process; none when there is no such string.
 -- Arguments are encoded with the foreign encoding, which leaves out what it cannot represent without a word: a branch
@@ -216,7 +259,8 @@ asBytes string = getFileSystemEncoding >>= \encoding -> withCStringLen encoding 
 -- | Reads a repository's state from Git. None of these calls writes to the repository, its index file included:
 -- @status@ may not take optional locks, and the comparison with HEAD may not refresh the index.
 observe :: Git -> FilePath -> IO Facts
-observe how directory = do
+observe acquired directory = do
+  how <- forObservation acquired
   places <- askingAs AbsolutePathReply how directory ["rev-parse", "--show-toplevel"]
   place <- case places of
     Left trouble -> return (Left trouble)
@@ -380,11 +424,12 @@ readAddresses how directory remote = do
   push <- askingValidatedAs OpaqueFacts how directory ["remote", "get-url", "--push", "--all", "--", remote] addresses
   return (Addresses <$> fetch <*> push)
   where
+    complete text = "\n" `B.isSuffixOf` text && not (B.elem 0 text)
     firstAddress text = case C.lines text of
-      address : _ | not (B.null address) -> Right address
+      [address] | complete text && not (B.null address) -> Right address
       _ -> Left "git remote get-url: no address"
     addresses text = case C.lines text of
-      results@(_ : _) -> Right results
+      results@(_ : _) | complete text && all (not . B.null) results -> Right results
       _ -> Left "git remote get-url: no address"
 
 readChanges :: Git -> FilePath -> Status -> IO (Either Trouble ([Change], [LeftOut]))
@@ -482,8 +527,8 @@ askingConfig how directory arguments = askingConfigValidated OpaqueFacts how dir
 
 askingConfigValidated :: MachineFormat -> Git -> FilePath -> [ByteString]
                       -> a -> (ByteString -> Either Trouble a) -> IO (Either Trouble a)
-askingConfigValidated format (Git program variables addresses) directory arguments absent validate = do
-  let configured = Git program [variable | variable@(name, _) <- variables, name /= "GIT_CONFIG"] addresses
+askingConfigValidated format how directory arguments absent validate = do
+  let configured = how { variables = [variable | variable@(name, _) <- variables how, name /= "GIT_CONFIG"] }
       command = "config" : arguments
   result <- git configured directory command
   return $ case machineResponseAs format result of

@@ -1,40 +1,61 @@
 {-# LANGUAGE ScopedTypeVariables #-}
 
-module Concurrency (jobLimit, runBounded) where
+module Concurrency (jobLimit, runBounded, runExclusive, tryJob) where
 
 import Control.Concurrent (getNumCapabilities)
-import Control.Concurrent.Async (mapConcurrently)
-import Control.Concurrent.QSem (QSem, newQSem, signalQSem, waitQSem)
-import Control.Exception (SomeAsyncException, SomeException, bracket_, fromException, tryJust)
+import Control.Concurrent.Async (async, cancel, mapConcurrently_, waitAny)
+import Control.Exception (SomeAsyncException, SomeException, fromException, mask, onException, tryJust, uninterruptibleMask_)
+import Data.IORef (newIORef, readIORef, writeIORef)
+import Data.List (sortOn)
+import qualified Data.Set as Set
+import Data.Set (Set)
 
--- | CPU-relative job cap: max(4, capabilities * 2).
 jobLimit :: IO Int
-jobLimit = do
-  capabilities <- getNumCapabilities
-  return $ max 4 (capabilities * 2)
+jobLimit = max 4 . (* 2) <$> getNumCapabilities
 
--- | Run jobs concurrently with a semaphore-bounded worker count.
--- The status callback is invoked before and after each job.
-runBounded
-  :: forall k a. Int
-  -> [(k, IO a)]
-  -> (k -> IO ())                       -- onStart
-  -> (k -> Either String a -> IO ())    -- onFinish
-  -> IO [(k, Either String a)]
-runBounded limit jobs onStart onFinish = do
-  semaphore <- newQSem limit
-  mapConcurrently (runOne semaphore) jobs
+-- The exception text may include the command or its environment.
+tryJob :: IO a -> IO (Either String a)
+tryJob action = tryJust synchronous action
   where
-    runOne :: QSem -> (k, IO a) -> IO (k, Either String a)
-    runOne semaphore (key, action) =
-      bracket_ (waitQSem semaphore) (signalQSem semaphore) $ do
-        onStart key
-        outcome <- tryJust synchronous action
-        let result = either (Left . show) Right outcome
-        onFinish key result
-        return (key, result)
-
-    synchronous :: SomeException -> Maybe SomeException
-    synchronous problem = case fromException problem :: Maybe SomeAsyncException of
+    synchronous (problem :: SomeException) = case fromException problem :: Maybe SomeAsyncException of
       Just _  -> Nothing
-      Nothing -> Just problem
+      Nothing -> Just "Unexpected failure while running this job"
+
+runBounded :: Int -> [(k, IO a)] -> (k -> IO ()) -> (k -> Either String a -> IO ()) -> IO [(k, Either String a)]
+runBounded limit jobs = runExclusive limit [(k, Nothing :: Maybe (), Set.empty, job) | (k,job) <- jobs]
+
+-- | One coordinator owns the waiting list. No worker waits with a slot or
+-- a partial claim. Keep siblings in order while skipping blocked work.
+runExclusive
+  :: Ord owner => Int -> [(k, Maybe owner, Set owner, IO a)]
+  -> (k -> IO ()) -> (k -> Either String a -> IO ()) -> IO [(k, Either String a)]
+runExclusive limit jobs onStart onFinish = mask $ \restore -> do
+  running <- newIORef []
+  let run (key, _, _, action) = do
+        onStart key
+        answer <- tryJob action
+        onFinish key answer
+        return (key,answer)
+      pump pending active busy results = do
+        writeIORef running (map fst active)
+        case if length active < max 1 limit then ready busy pending else Nothing of
+          Just ((ordinal,job@(_,_,claims,_)),rest) -> do
+            worker <- async (restore ((,) ordinal <$> run job))
+            pump rest ((worker,claims):active) (Set.union claims busy) results
+          Nothing | null active -> return (map snd (sortOn fst results))
+          Nothing -> do
+            (worker,answer) <- restore (waitAny (map fst active))
+            let remaining = filter ((/= worker) . fst) active
+            pump pending remaining (Set.unions (map snd remaining)) (answer:results)
+      -- Stop admission before sending cancellation. A slow Git grace period
+      -- must not keep another worker from receiving its cancellation.
+      stop = uninterruptibleMask_ $ readIORef running >>= mapConcurrently_ cancel
+  pump (zip [0 :: Int ..] jobs) [] Set.empty [] `onException` stop
+  where
+    ready busy = findJob Set.empty []
+      where
+        findJob _ _ [] = Nothing
+        findJob blocked skipped (item@(_,(_,primary,claims,_)):rest)
+          | maybe False (`Set.member` blocked) primary || not (Set.disjoint claims busy) =
+              findJob (maybe blocked (`Set.insert` blocked) primary) (item:skipped) rest
+          | otherwise = Just (item, reverse skipped ++ rest)

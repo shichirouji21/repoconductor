@@ -2,14 +2,14 @@
 {-# LANGUAGE ForeignFunctionInterface #-}
 
 module OS
-  ( getSingleChar, getFreshKey, getKeyAtQuestion, getConfigPath, terminalSize, withTerminalModes
+  ( getSingleChar, getFreshKey, getKeyAtQuestion, getConfigPath, terminalSize, withTerminalModes, whileBusy
   , Presence(..), pathPresence, sameDirectory
 #ifndef mingw32_HOST_OS
   , getAcknowledgedKey, Received, nothingReceived, receive, acknowledges, placesFor, drawPlaces
 #endif
   ) where
 
-import Control.Exception (IOException, bracket, onException, try)
+import Control.Exception (IOException, bracket, finally, onException, try)
 import System.FilePath ((</>))
 import System.IO (BufferMode(NoBuffering), hFlush, hGetBuffering, hSetBuffering, stdin, stdout)
 
@@ -252,6 +252,17 @@ terminalSize = alloca $ \width -> alloca $ \height -> do
 
 foreign import ccall unsafe "repoconductor_terminal_size"
   c_terminalSize :: Ptr CInt -> Ptr CInt -> IO CInt
+#endif
+
+-- | A busy dashboard has no prompt. Keep signal keys active and discard
+-- queued input before restoring the original modes, also on interruption.
+whileBusy :: IO a -> IO a
+#ifdef mingw32_HOST_OS
+whileBusy = id
+#else
+whileBusy action = bracket (getTerminalAttributes stdInput)
+  (\attrs -> discardData stdInput InputQueue `finally` setTerminalAttributes stdInput attrs Immediately)
+  (\attrs -> setTerminalAttributes stdInput (withoutMode attrs EnableEcho) Immediately >> action)
 #endif
 
 -- | An interactive child owns its terminal while it runs, but cannot leave its

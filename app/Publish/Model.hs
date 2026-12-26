@@ -227,6 +227,8 @@ data Outcome
   | ChangedSince [Difference]       -- ^ refused when its turn came
   | Published (Maybe CommitId) Int  -- ^ the new commit, if any, and the number of existing ones
   | NotCommitted Trouble [Path]     -- ^ why, and which added files Git would not take out of the index again
+  | IndexUncertain (Maybe Outcome) Trouble [Path]
+  | UncertainCommit Trouble [Path] -- ^ No reliable exit evidence and no verified HEAD
   | CommitUnclear Bool (Maybe CommitId) Trouble StagedPaths
       -- ^ whether the command reported success, HEAD afterwards, what Git said, and the added files that are still
       -- staged, or may be

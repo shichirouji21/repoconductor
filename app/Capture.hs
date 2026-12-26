@@ -1,4 +1,5 @@
 {-# LANGUAGE BangPatterns #-}
+{-# LANGUAGE ForeignFunctionInterface #-}
 {-# LANGUAGE OverloadedStrings #-}
 
 -- | The direct child determines the exit status. Its pipes may belong to other processes by then.
@@ -9,9 +10,10 @@ module Capture
   ) where
 
 import Control.Concurrent (threadDelay)
-import Control.Concurrent.Async (cancel, link, wait, waitBoth, withAsync)
-import Control.Exception (IOException, finally, mask, try, uninterruptibleMask_)
-import Control.Monad (unless, void)
+import Control.Concurrent.Async (cancel, poll, wait, withAsync)
+import Control.Exception (Exception(..), asyncExceptionFromException, asyncExceptionToException,
+                          bracketOnError, finally, mask, onException, throwIO, try, uninterruptibleMask_)
+import Control.Monad (unless, void, when)
 import Data.ByteString (ByteString)
 import qualified Data.ByteString as B
 import qualified Data.ByteString.Char8 as C
@@ -20,14 +22,18 @@ import Data.IORef (IORef, modifyIORef', newIORef, readIORef, writeIORef)
 import qualified Data.Map.Strict as Map
 import DiagnosticEvidence (SamplePriority(DiagnosticSample), conventionalCue, diagnosticCue, evidenceText, explicitDiagnostic,
                            samplePriority, standaloneConventional, toolDiagnosticContext)
-import GHC.Clock (getMonotonicTimeNSec)
+import Foreign.C.Types (CInt(..))
+import GHC.IO.Exception (IOException(ioe_errno))
+import GHC.IO.Handle.FD (fdToHandle')
 import System.Exit (ExitCode(..))
 import Publish.Diagnostic (Redactor, redact, redactor)
-import System.IO (BufferMode(NoBuffering), Handle, IOMode(ReadMode), hClose, hSetBuffering, openBinaryFile)
-import System.Posix.Signals (sigKILL, sigTERM, signalProcess, signalProcessGroup)
+import System.IO (BufferMode(NoBuffering), Handle, IOMode(ReadMode, WriteMode), hClose, hSetBuffering, openBinaryFile)
+import System.IO.Error (ioeGetErrorType, isDoesNotExistError)
+import qualified System.Posix.IO as Posix
+import System.Posix.Signals (Signal, sigKILL, sigTERM, signalProcess, signalProcessGroup)
+import System.Posix.Types (ProcessID)
 import System.Process
-  ( CreateProcess(..), ProcessHandle, StdStream(..), createProcess, getPid
-  , getProcessExitCode, waitForProcess
+  ( CreateProcess(..), ProcessHandle, StdStream(..), createProcess_, getPid, waitForProcess
   )
 import System.Timeout (timeout)
 
@@ -197,8 +203,8 @@ importantLines = 6
 retainedBytes :: Int
 retainedBytes = prefixBytes + suffixBytes + lineBytes * importantLines
 
--- | Give isolated commands a separate session, EOF on fd 0 and no extra inherited
--- descriptors. Terminal input for ordinary Git remains available for its existing prompts.
+-- | Every Git command uses a private Feed, even for empty input. Manual
+-- gets /dev/null. Only an explicit test of terminal inheritance uses Inherit.
 capture :: Input -> StdoutMode -> CreateProcess -> IO CommandResult
 capture = captureWith Nothing
 
@@ -210,99 +216,196 @@ captureMasked addresses =
 
 captureWith :: Maybe Redactor -> Input -> StdoutMode -> CreateProcess -> IO CommandResult
 captureWith projection input mode spec = mask $ \restore -> do
-  let isolated = input == IsolatedInput
-      run stdinSpec = do
-        started <- tryIO $ createProcess spec
-          { std_in = stdinSpec, std_out = CreatePipe, std_err = CreatePipe
-          , new_session = isolated, close_fds = isolated
-          }
-        case started of
-          Left problem -> return (LaunchFailed (show problem))
-          Right (source, Just out, Just err, child) ->
-            restore (collect projection mode child out err (inputPipe source)) `finally`
-              (retire isolated child `finally` (mapM_ close source `finally` (close out `finally` close err)))
-          Right (stdinPipe, out, err, child) -> do
-            retire isolated child `finally` mapM_ (mapM_ close) [stdinPipe, out, err]
-            return (LaunchFailed "Could not open the command's output pipes")
-  case input of
-    TerminalInput -> run Inherit
-    Feed _ -> run CreatePipe
-    IsolatedInput -> do
-      opened <- tryIO (openBinaryFile "/dev/null" ReadMode)
-      case opened of
-        Left problem -> return (LaunchFailed (show problem))
-        Right file -> run (UseHandle file) `finally` close file
+  allowed <- canWait
+  safe <- if isolated then canIsolate else return 1
+  if allowed == 0 then return (LaunchFailed "Cannot keep ownership of child processes")
+  else if safe == 0 then return (LaunchFailed "Cannot isolate inherited terminal descriptors")
+  else do
+    finished <- newIORef False
+    started <- tryIO launch
+    case started of
+      Left problem -> return (LaunchFailed (explain problem))
+      Right (child, source, out, err, copies) -> do
+        let owned = Child input child finished
+            release = do
+              mapM_ close copies
+              mapM_ (close . fst) source
+              close out
+              close err
+        (mapM_ hClose copies >> restore (collect projection mode explain owned out err source))
+          `finally` uninterruptibleMask_ (retire owned `finally` release)
   where
-    inputPipe source = case input of
-      Feed bytes -> Just (source, bytes)
-      _ -> Nothing
+    explain = case input of Feed _ -> show . ioeGetErrorType; _ -> show
+    isolated = input /= TerminalInput
+    prepare = case input of
+      TerminalInput -> return (Inherit, Nothing, [])
+      IsolatedInput -> do
+        file <- openBinaryFile "/dev/null" ReadMode
+        return (UseHandle file, Nothing, [file])
+      Feed bytes -> do
+        (reader, writer) <- privatePipe
+        return (UseHandle reader, Just (writer, bytes), [reader])
+    closeInput (_, source, copies) = mapM_ (close . fst) source >> mapM_ close copies
+    closePair (reader, writer) = close reader >> close writer
+    -- CreatePipe would convert raw descriptors to Handles *after* launch.
+    -- Supply all handles up front. createProcess_ leaves their closure to
+    -- this owner, once the child is covered by the finalizer above.
+    launch = bracketOnError prepare closeInput $ \(stdinSpec, source, copies) ->
+      bracketOnError privatePipe closePair $ \(out, stdoutCopy) ->
+        bracketOnError privatePipe closePair $ \(err, stderrCopy) -> do
+          (_, _, _, child) <- createProcess_ "capture" spec
+            { std_in = stdinSpec, std_out = UseHandle stdoutCopy, std_err = UseHandle stderrCopy
+            , new_session = isolated, close_fds = isolated, delegate_ctlc = False
+            }
+          return (child, source, out, err, stdoutCopy : stderrCopy : copies)
 
--- | The reader is the only user of its handle while it runs, and records the
--- bytes already read so the deadline can keep them. The owner joins both readers
--- before closing handles. The only blocking reader operation is the pipe read.
+-- A caller can have closed fd 0. Keep remapping sources above all three
+-- standard descriptors, including when a second launch is in progress.
+-- UseHandle restores blocking mode for the child's ends. The collector
+-- needs nonblocking handles so even a full pipe can be cancelled.
+privatePipe :: IO (Handle, Handle)
+privatePipe = do
+  (reader, writer) <- Posix.createPipe
+  let release = void . tryIO . Posix.closeFd
+      convert fd mode = do
+        Posix.setFdOption fd Posix.CloseOnExec True
+        fdToHandle' (fromIntegral fd) Nothing True "capture pipe" mode True
+  if reader < 3 || writer < 3
+    then privatePipe `finally` (release reader >> release writer)
+    else do
+      first <- convert reader ReadMode `onException` (release reader >> release writer)
+      second <- convert writer WriteMode `onException` (close first >> release writer)
+      return (first, second)
+
+-- | Start both drains before feeding. Each scope installs retirement before
+-- it can be interrupted, including if starting the next worker fails. Keep
+-- the working readers and writer running until the process has been stopped:
+-- premature EOF can change a mutation and SIGPIPE can defeat lock cleanup.
 collect
-  :: Maybe Redactor -> StdoutMode -> ProcessHandle -> Handle -> Handle -> Maybe (Maybe Handle, ByteString)
+  :: Maybe Redactor -> StdoutMode -> (IOException -> String) -> Child -> Handle -> Handle -> Maybe (Handle, ByteString)
   -> IO CommandResult
-collect projection mode child out err input = case input of
-  Nothing -> gather (return NoFeed) (return ()) (return ())
-  Just (Nothing, _) -> gather (return FeedIncomplete) (return ()) (return ())
-  Just (Just pipe, bytes) -> do
-    settlement <- newIORef FeedIncomplete
-    withAsync (feed pipe bytes settlement) $ \writer -> do
-      link writer
-      gather (readIORef settlement) (wait writer) (cancel writer)
-  where
-    gather settled waitWriter cancelWriter = do
-      stdout <- newIORef emptyBuffer
-      stderr <- newIORef emptyBuffer
-      withAsync (drain projection (mode == MachineStdout) out stdout) $ \outReader ->
-        withAsync (drain projection False err stderr) $ \errReader -> do
-          link outReader
-          link errReader
-          code <- directExit
-          ended <- timeout drainGrace (waitBoth outReader errReader >> waitWriter)
-          case ended of
-            Nothing -> cancelWriter >> cancel outReader >> cancel errReader
-            Just _ -> return ()
-          outBuffer <- readIORef stdout
-          errBuffer <- readIORef stderr
-          applied <- settled
-          let whole
-                | mode == MachineStdout && end outBuffer == Complete = Just (B.concat (reverse (chunks outBuffer)))
-                | otherwise = Nothing
-          return (Exited code (Captured (stream outBuffer) (stream errBuffer) whole applied))
-    directExit = getProcessExitCode child >>= maybe (threadDelay 5000 >> directExit) return
+collect projection mode explain child out err input = mask $ \restore -> do
+  stdout <- newIORef emptyBuffer
+  stderr <- newIORef emptyBuffer
+  settlement <- newIORef (maybe NoFeed (const FeedIncomplete) input)
+  let worker action use = withAsync (restore action) $ \task -> use task `onException` retire child
+      gather tasks = restore $ do
+        -- No out-of-scope link can interrupt the next repository. A failed
+        -- worker must also break the wait for a child blocked on its pipe.
+        let check task = poll task >>= mapM_ (either throwIO return)
+        code <- directExit child (mapM_ check tasks)
+        ended <- timeout drainGrace (mapM_ wait tasks)
+        when (ended == Nothing) (mapM_ cancel tasks)
+        outBuffer <- readIORef stdout
+        errBuffer <- readIORef stderr
+        applied <- readIORef settlement
+        let whole
+              | mode == MachineStdout && end outBuffer == Complete = Just (B.concat (reverse (chunks outBuffer)))
+              | otherwise = Nothing
+        return (Exited code (Captured (stream outBuffer) (stream errBuffer) whole applied))
+  worker (drain explain projection (mode == MachineStdout) out stdout) $ \outReader ->
+    worker (drain explain projection False err stderr) $ \errReader -> case input of
+      Nothing -> gather [outReader, errReader]
+      Just (pipe, bytes) -> worker (feed explain pipe bytes settlement) $ \writer ->
+        gather [outReader, errReader, writer]
 
 -- | With no buffered bytes to flush, cancellation can close a pipe even when
 -- another process keeps the read end and never drains it.
-feed :: Handle -> ByteString -> IORef InputStatus -> IO ()
-feed handle bytes settlement = do
-  written <- tryIO ((hSetBuffering handle NoBuffering >> B.hPut handle bytes) `finally` hClose handle)
-  writeIORef settlement (either (FeedFailed . show) (const Fed) written)
+feed :: (IOException -> String) -> Handle -> ByteString -> IORef InputStatus -> IO ()
+feed explain handle bytes settlement = do
+  written <- tryIO (hSetBuffering handle NoBuffering >> B.hPut handle bytes >> hClose handle)
+  writeIORef settlement (either (FeedFailed . explain) (const Fed) written)
+  either (const (close handle)) (const (return ())) written
 
--- | There is no other waiter. Once getPid returns Nothing the direct child has
--- been reaped. A group number remembered past that point carries no authority.
-retire :: Bool -> ProcessHandle -> IO ()
-retire isolated child = do
-  if isolated
-    then getPid child >>= mapM_ (\pid -> void (tryIO (signalProcessGroup sigKILL pid)))
-    else uninterruptibleMask_ (getPid child >>= mapM_ letGitFinish)
-  void (waitForProcess child)
-  where
-    letGitFinish pid = do
-      void (tryIO (signalProcess sigTERM pid))
-      start <- getMonotonicTimeNSec
-      let deadline = start + fromIntegral cancellationGrace * 1000
-          await = do
-            ended <- getProcessExitCode child
-            case ended of
-              Just _ -> return ()
-              Nothing -> do
-                now <- getMonotonicTimeNSec
-                if now < deadline
-                  then threadDelay 5000 >> await
-                  else getPid child >>= mapM_ (\owned -> void (tryIO (signalProcess sigKILL owned)))
-      await
+foreign import ccall safe "repoconductor_can_isolate" canIsolate :: IO CInt
+foreign import ccall unsafe "repoconductor_can_wait" canWait :: IO CInt
+foreign import ccall safe "repoconductor_group_stopped" groupStopped :: CInt -> CInt -> IO CInt
+foreign import ccall unsafe "repoconductor_child_exit" childExit :: CInt -> IO CInt
+
+-- After launch a lost wait right is a batch failure: it would be unsafe to
+-- hand a sibling the same repository without knowing the writer has stopped.
+data LostChild = LostChild String deriving Show
+
+instance Exception LostChild where
+  toException = asyncExceptionToException
+  fromException = asyncExceptionFromException
+  displayException (LostChild why) = "Cannot establish that an owned process has stopped (" ++ why ++ ")"
+
+ownedExit :: ProcessID -> IO CInt
+ownedExit pid = do
+  status <- childExit (fromIntegral pid)
+  when (status < 0) (throwIO (LostChild ("waitid " ++ show status)))
+  return status
+
+-- One owner, one retirement. The flag also covers an exception during
+-- escalation itself: no outer fallback can try to signal a second time.
+data Child = Child Input ProcessHandle (IORef Bool)
+
+retire :: Child -> IO ()
+retire child@(Child _ _ finished) = uninterruptibleMask_ $ do
+  done <- readIORef finished
+  unless done (void (finish child True))
+
+finish :: Child -> Bool -> IO ExitCode
+finish (Child input handle finished) stop = do
+  writeIORef finished True
+  when stop $ do
+    pid <- getPid handle >>= maybe (throwIO (LostChild "no child during retirement")) return
+    case input of
+      Feed _ -> stopGroup handle pid
+      IsolatedInput -> signalGroup handle sigKILL pid
+      TerminalInput -> do
+        _ <- ownedExit pid
+        void (tryIO (signalProcess sigTERM pid))
+        threadDelay cancellationGrace
+        status <- ownedExit pid
+        when (status == 0) (signalProcess sigKILL pid)
+  reap handle
+
+reap :: ProcessHandle -> IO ExitCode
+reap handle = do
+  result <- tryIO (waitForProcess handle)
+  case result of
+    Left err -> throwIO (LostChild ("wait failed, errno " ++ show (ioe_errno err)))
+    Right code -> return code
+
+-- Only this thread can wait. Poll without reaping: on a signal to Git
+-- alone its descendants can still be writing. For an ordinary exit the
+-- definitive wait ends all authority before the independent pipe drain.
+directExit :: Child -> IO () -> IO ExitCode
+directExit child@(Child input handle finished) check = do
+  let disown = writeIORef finished True
+  pid <- getPid handle >>= maybe (disown >> throwIO (LostChild "no child during observation")) return
+  let observe = do
+        status <- ownedExit pid `onException` disown
+        if status == 0 then return Nothing else
+          Just <$> finish child (status == 2 && case input of Feed _ -> True; _ -> False)
+      loop = uninterruptibleMask_ observe >>= maybe (check >> threadDelay 5000 >> loop) return
+  loop
+
+-- The new session's group belongs to the unreaped child. Keep that
+-- reservation through escalation even if TERM makes the leader exit first.
+-- A vanished group is already stopped. Never signal after a consuming wait.
+signalGroup :: ProcessHandle -> Signal -> ProcessID -> IO ()
+signalGroup handle signal pid = do
+  _ <- ownedExit pid
+  sent <- tryIO (signalProcessGroup signal pid)
+  case sent of
+    Left err | not (isDoesNotExistError err) -> do
+      -- A failure to control the rest of the group does not remove
+      -- our obligation to reap a leader we still know has exited.
+      stopped <- maybe (return 0) (groupStopped (fromIntegral pid)) (ioe_errno err)
+      unless (stopped == 1) $ do
+        status <- ownedExit pid
+        when (status > 0) (void (reap handle))
+        throwIO (LostChild ("group signal " ++ show signal ++ ", errno " ++ show (ioe_errno err)))
+    _ -> return ()
+
+stopGroup :: ProcessHandle -> ProcessID -> IO ()
+stopGroup handle pid = do
+  signalGroup handle sigTERM pid
+  threadDelay cancellationGrace
+  signalGroup handle sigKILL pid
 
 close :: Handle -> IO ()
 close = void . tryIO . hClose
@@ -337,10 +440,13 @@ lineHeadBytes = lineBytes `div` 2
 lineGap :: ByteString
 lineGap = " [line middle omitted] "
 
-drain :: Maybe Redactor -> Bool -> Handle -> IORef Buffer -> IO ()
-drain projection keepAll handle buffer = do
-  result <- tryIO (loop projection `finally` close handle)
-  modifyIORef' buffer (\s -> s { end = either (ReadFailed . show) (const Complete) result })
+drain :: (IOException -> String) -> Maybe Redactor -> Bool -> Handle -> IORef Buffer -> IO ()
+drain explain projection keepAll handle buffer = do
+  result <- tryIO (loop projection)
+  modifyIORef' buffer (\s -> s { end = either (ReadFailed . explain) (const Complete) result })
+  -- A failed stream has no remaining consumer. Do not leave a writer
+  -- waiting for a full pipe while the collector waits for that writer.
+  either (const (close handle)) (const (return ())) result
   where
     loop projectionState = do
       bytes <- B.hGetSome handle 8192

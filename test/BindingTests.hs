@@ -1,0 +1,230 @@
+{-# LANGUAGE OverloadedStrings #-}
+
+module BindingTests (bindingTests, admissionTests) where
+
+import Control.Concurrent.Async (cancel, wait, waitCatch, withAsync)
+import Control.Concurrent.MVar
+import Control.Exception (finally)
+import Control.Monad (forM_, void, when)
+import qualified Data.ByteString as B
+import qualified Data.ByteString.Char8 as C
+import Data.Either (isLeft)
+import Data.IORef
+import qualified Data.Set as Set
+import System.Directory
+import System.FilePath ((</>))
+import System.Info (os)
+import System.Timeout (timeout)
+import Test.Tasty
+import Test.Tasty.HUnit
+import Concurrency (runExclusive)
+import GitBinding (pathReply)
+import Sandbox
+import Terminal
+import TerminalTests
+
+admissionTests :: TestTree
+admissionTests = testGroup "Git admission"
+  [ testCase "one LF terminator, literal paths and no partial replies" $ do
+      forM_ ["","\n",".git","\0\n","ab\0cd\n"] $ \bad ->
+        assertBool "invalid path" (isLeft (pathReply bad))
+      forM_ [".git","a\n\n/\xff","../trailing space ","end\n"] $ \path ->
+        pathReply (path <> "\n") @?= Right path
+  , testCase "a waiting two-store job does not block the other store" $ do
+      release <- newEmptyMVar
+      ready <- newEmptyMVar
+      first <- newEmptyMVar
+      live <- newIORef (Set.empty :: Set.Set Char)
+      let job key primary claims body = (key,Just primary,Set.fromList claims,body)
+          start k = atomicModifyIORef' live (\ks -> (Set.insert k ks,()))
+          done k _ = atomicModifyIORef' live (\ks -> (Set.delete k ks,()))
+          jobs = [job 'a' 1 [1::Int] (putMVar first () >> takeMVar release >> fail "one path failed"),
+                  job 'b' 1 [1,2] (return 'B'),
+                  job 'c' 2 [2] (putMVar ready () >> takeMVar release >> return 'C')]
+      withAsync (runExclusive 2 jobs start done) $ \batch -> do
+        timeout 2000000 (takeMVar first >> takeMVar ready) >>= (@?= Just ())
+        readIORef live >>= (@?= Set.fromList "ac")
+        putMVar release ()
+        putMVar release ()
+        outcomes <- wait batch
+        map fst outcomes @?= "abc"
+        map snd (drop 1 outcomes) @?= [Right 'B',Right 'C']
+        assertBool "the failure vanished" (any (isLeft . snd) (take 1 outcomes))
+      readIORef live >>= (@?= Set.empty)
+  , testCase "interrupting a batch stops admission before cleanup and permits fresh work" $ do
+      ready <- newEmptyMVar
+      gate <- newEmptyMVar :: IO (MVar ())
+      launched <- newIORef []
+      let jobs = [(n,Just n,Set.singleton n,putMVar ready () >> takeMVar gate) | n <- [1..4::Int]]
+          start k = atomicModifyIORef' launched (\keys -> (k:keys,()))
+      withAsync (runExclusive 2 jobs start (\_ _ -> return ())) $ \batch -> do
+        mapM_ (const (takeMVar ready)) [1,2::Int]
+        cancel batch
+        waitCatch batch >>= assertBool "lost cancellation" . isLeft
+        readIORef launched >>= assertEqual "queued job started" 2 . length
+      runExclusive 1 [('a', Just (), Set.singleton (), return 'x')] (const (return ())) (\_ _ -> return ())
+        >>= (@?= [('a',Right 'x')])
+  ]
+
+bindingTests :: TestTree
+bindingTests = testGroup "selected Git owner" $
+  [ testCase ("gitfile redirected during " ++ name ++ if same then " within group" else " across groups") $
+      withSandbox (redirect point same)
+  | (point,name) <- [(BeforeLookup,"discovery wait"),(AfterLookup,"group wait"),(DuringLookup,"slow query")]
+  , same <- [True,False] ] ++
+  [ testCase "a malformed or incomplete common directory never authorizes Fetch" $ withSandbox $ \box -> do
+      repo <- newRepo box "one"
+      advanceRemote box repo "new\n"
+      installGitWrapper box
+        [ "if [ \"$2\" = --git-common-dir ]; then"
+        , "  : > \"$root/queried\"; printf '.git'; exit 0; fi" ]
+      withProduct box ["--no-startup-refresh"] $ \t -> do
+        menu t
+        act t "f"
+        settled t ["Fetch | err","incomplete"]
+        doesFileExist (sandboxRoot box </> "queried") >>= (@?= True)
+        calls <- recordedCalls box
+        [() | Call _ ["fetch"] <- calls] @?= []
+  , testCase "changing the gitfile during an unfiltered preview stays refused through restoration" $
+      withSandbox previewSwap
+  ] ++
+  [testCase ("ownership changes " ++ show phase) (withSandbox (changeDuring phase))
+    | phase <- [AfterAdd,DuringReview,AfterCommit,BeforeCleanup]]
+
+data Wait = BeforeLookup | AfterLookup | DuringLookup deriving Eq
+
+-- A barrier around a real Git query distinguishes an initial snapshot
+-- taken before the discovery queue from a check only after admission.
+redirect :: Wait -> Bool -> Sandbox -> Assertion
+redirect point same box = do
+  first <- newRepo box "a"
+  other <- newRepo box "outside"
+  let second = scanRoot box </> "b"
+      donor = sandboxRoot box </> "donor"
+      root = sandboxRoot box
+      source = if same then first else other
+      git path = void . fixtureGit box path
+      release = writeFile (root </> "go") ""
+      held = case point of
+        BeforeLookup -> "a:rev-parse:--git-common-dir"
+        AfterLookup -> "a:fetch:"
+        DuringLookup -> "b:rev-parse:--git-common-dir"
+  git (repoPath first) ["worktree","add","-qb","side",second,"origin/main"]
+  git (repoPath source) ["worktree","add","-qb","donor",donor,"origin/main"]
+  original <- B.readFile (second </> ".git")
+  change <- B.readFile (donor </> ".git")
+  installGitWrapper box
+    [ "if [ \"${PWD##*/}:$1:$2\" = '" ++ held ++ "' ] && [ ! -f \"$root/go\" ]; then"
+    , "  \"$root/bin/git-recorder\" \"$@\" || exit $?"
+    , "  : > \"$root/held\""
+    , "  n=0; while [ ! -f \"$root/go\" ]; do n=$((n+1)); [ $n -lt 1000 ] || exit 98; sleep .02; done"
+    , "  : > \"$root/released\"; exit 0; fi" ]
+  withProduct box ["--jobs","1","--no-startup-refresh"] $ \t -> do
+    menu t
+    send t "a" >> waitFor t "(F)etch" >> waitKeyRead t >> send t "f"
+    flip finally release $ do
+      eventually "owner barrier" $ do
+        quietFor t 3
+        here <- doesFileExist (root </> "held")
+        return (if here then Just () else Nothing)
+      B.writeFile (second </> ".git") change
+    menu t
+    doesFileExist (root </> "released") >>= (@?= True)
+    calls <- recordedCalls box
+    [() | Call p ["fetch"] <- calls, p == second] @?= []
+    [() | Call p ["fetch"] <- calls, p == repoPath first] @?= [()]
+    settled t ["b | Fetch | err","changed"]
+    B.writeFile (second </> ".git") original
+    forgetCalls box
+    act t "f"
+    afterCalls <- recordedCalls box
+    [() | Call p ["fetch"] <- afterCalls, p == second] @?= [()]
+
+linked :: Sandbox -> IO (Repo,FilePath,FilePath)
+linked box = do
+  source <- newRepo box "primary"
+  let path = scanRoot box </> "linked"
+      donor = sandboxRoot box </> "donor"
+  forM_ [("topic",path),("other",donor)] $ \(branch,work) ->
+    void $ fixtureGit box (repoPath source) ["worktree","add","-qb",branch,"--track",work,"origin/main"]
+  void $ fixtureGit box path ["config","push.default","upstream"]
+  write path "a" "edit\n"
+  return (source,path,donor)
+
+previewSwap :: Sandbox -> Assertion
+previewSwap box = do
+  (_,path,donor) <- linked box
+  old <- B.readFile (path </> ".git")
+  withProductOn box [] path ["--no-startup-refresh"] $ \t -> do
+    menu t
+    preview <- ask t "one"
+    assertBool (show preview) (any ("y = yes" `B.isInfixOf`) preview)
+    copyFile (donor </> ".git") (path </> ".git")
+    let again = do
+          send t "u"
+          waitFor t "Nothing to publish."
+          when (os == "linux") (waitAnswered t)
+          waitKeyRead t
+          shown <- screen t
+          assertBool (C.unpack shown) ("changed" `B.isInfixOf` shown)
+    again
+    B.writeFile (path </> ".git") old
+    again
+    send t "n" >> menu t
+    fresh <- ask t "two"
+    assertBool "fresh plan not recovered" (any ("y = yes" `B.isInfixOf`) fresh)
+    send t "n" >> menu t
+
+data Phase = AfterAdd | DuringReview | AfterCommit | BeforeCleanup deriving (Eq,Show)
+
+changeDuring :: Phase -> Sandbox -> Assertion
+changeDuring phase box = do
+  (repo,path,donor) <- linked box
+  let root = sandboxRoot box
+      checkpoint = case phase of
+        AfterAdd -> "[ \"$1 $2\" = 'update-index --add' ]"
+        DuringReview -> "[ \"$1 $2\" = '--no-optional-locks status' ]"
+        AfterCommit -> "[ \"$1\" = commit ]"
+        BeforeCleanup -> "[ \"$4\" = 'HEAD^{commit}' ] && [ -f \"$root/rejected\" ]"
+  write path "new" "added\n"
+  old <- B.readFile (path </> ".git")
+  before <- fixtureGit box path ["rev-parse","HEAD"]
+  remote <- fixtureGit box (repoRemote repo) ["show-ref"]
+  let donorState = mapM (fixtureGit box donor) [["rev-parse","HEAD"],["ls-files","--stage"],["status","--porcelain"]]
+  donorBefore <- donorState
+  when (phase == BeforeCleanup) $ writeHook (repoPath repo </> ".git") "pre-commit"
+    ["touch \"$HOME/../rejected\"", "exit 1"]
+  installGitWrapper box
+    [ "if [ -f \"$root/changed\" ]; then"
+    , "  case $1 in update-index|commit|push)"
+    , "    printf '%s\\0' \"$PWD\" \"$@\" > \"$root/calls/$$\"; exit 99;; esac; fi"
+    , "if [ -f \"$root/armed\" ] && " ++ checkpoint ++ "; then"
+    , "  \"$root/bin/git-recorder\" \"$@\" || exit $?"
+    , "  cat \"$root/donor/.git\" > .git; : > \"$root/changed\"; exit 0; fi" ]
+  withProductOn box [] path ["--no-startup-refresh"] $ \t -> do
+    menu t
+    preview <- ask t "edit"
+    assertBool (show preview) (any ("y = yes" `B.isInfixOf`) preview)
+    send t "u"
+    waitFor t "untracked files included? y = yes"
+    when (os == "linux") (waitAnswered t)
+    waitKeyRead t
+    forgetCalls box
+    writeFile (root </> "armed") ""
+    send t "y" >> menu t
+    doesFileExist (root </> "changed") >>= (@?= True)
+    calls <- recordedCalls box
+    let writes = [op | Call _ (op:_) <- calls, op `elem` ["commit","push","update-index"]]
+    length (filter (== "update-index") writes) @?= if phase == DuringReview then 0 else 1
+    length (filter (== "commit") writes) @?= if phase `elem` [BeforeCleanup,AfterCommit] then 1 else 0
+    assertBool "push was attempted" ("push" `notElem` writes)
+    settled t ["Commit & Push | err"]
+    when (phase `elem` [AfterAdd,BeforeCleanup]) $
+      readDetails t ["may still be staged: new"]
+    B.writeFile (path </> ".git") old
+    now <- fixtureGit box path ["rev-parse","HEAD"]
+    (now /= before) @?= (phase == AfterCommit)
+    fixtureGit box (repoRemote repo) ["show-ref"] >>= (@?= remote)
+    donorState >>= (@?= donorBefore)
+    staged <- fixtureGit box path ["diff","--cached","--name-only"]
+    ("new" `elem` C.lines staged) @?= (phase `elem` [AfterAdd,BeforeCleanup])

@@ -160,6 +160,13 @@ outcomeLines charset plan outcome = case outcome of
     ["committed " ++ short commit ++ " and pushed to " ++ upstream ++ (if count > 0 then ", with " ++ existing count else "")]
   Published Nothing count        -> ["pushed " ++ existing count ++ " to " ++ upstream]
   NotCommitted trouble left      -> labelled "commit not created: " (said trouble) ++ stillInIndex left
+  IndexUncertain prior trouble paths ->
+    maybe ["commit not attempted, no push"] (outcomeLines charset plan) prior
+    ++ labelled "index state uncertain: " (said trouble)
+    ++ ["  these files may still be staged: " ++ names paths | not (null paths)]
+  UncertainCommit trouble paths ->
+    ["commit outcome unknown, no push"] ++ said trouble
+    ++ ["  these files may still be staged: " ++ names paths | not (null paths)]
   CommitUnclear success headNow trouble staging ->
     [ "unclear: the commit command " ++ (if success then "reported success" else "failed")
       ++ ", HEAD was " ++ maybe "unknown" (short . planHead) plan ++ " and is " ++ maybe "unreadable" short headNow
@@ -169,9 +176,11 @@ outcomeLines charset plan outcome = case outcome of
           else ["  RepoConductor added these files to the index; they may still be staged: " ++ names left | not (null left)])
     where left = stagingCandidates staging
   NotPushed new failure distance ->
-    [ case new of
-        Just commit -> "committed " ++ short commit ++ ", but NOT pushed; the commit is kept"
-        Nothing     -> "existing commits NOT pushed" ]
+    [ case (new,failure) of
+        (Just commit, PushFailed _) -> "committed " ++ short commit ++ ", push failed, remote state unknown"
+        (Nothing, PushFailed _) -> "push failed, remote state unknown"
+        (Just commit, _) -> "committed " ++ short commit ++ ", but NOT pushed; the commit is kept"
+        (Nothing, _) -> "existing commits NOT pushed" ]
     ++ map ("  " ++) (failureLines failure)
     ++ either (\reason -> "  how far the branch is ahead could not be read" : readbackLines "Distance readback (git rev-list): " reason)
               (\count -> ["  " ++ aheadText count]) distance
@@ -205,11 +214,11 @@ outcomeLines charset plan outcome = case outcome of
     names paths = foldr1 (\a b -> a ++ ", " ++ b) (map (showName charset) paths)
 
     aheadText count = "the branch is " ++ counted count "commit" ++ " ahead of " ++ upstream
-      ++ (if several then "; that cannot tell which address was not updated" else "")
+      ++ (if several then "; that cannot tell which addresses were updated" else "")
 
     failureLines failure = case failure of
       PushFailed trouble ->
-        (if several then "at least one address was not updated" else "the push was not completed") : said trouble
+        (if several then "updates may be partial, check every destination" else "check the destination before retrying") : said trouble
       HeldBack found     -> "it is not what was confirmed, so it was not pushed:" : concatMap (obstacleLines charset addresses) found
 
 -- | The compact display names the actual outcome and its own evidence.
@@ -223,6 +232,9 @@ compactOutcome charset plan outcome = case outcome of
   NotCommitted trouble left ->
     ("Commit not created" ++ if null left then "" else " | " ++ counted (length left) "path" ++ " still staged",
      gitLines charset addresses trouble)
+  IndexUncertain prior why _ ->
+    (maybe "Index uncertain, no commit" (const "Cleanup uncertain, no push") prior, gitLines charset addresses why)
+  UncertainCommit why _ -> ("Commit outcome unknown, no push", gitLines charset addresses why)
   CommitUnclear success headNow _ _ ->
     ("Commit unclear, no push", [case headNow of
       Nothing -> "HEAD could not be read"
@@ -233,7 +245,11 @@ compactOutcome charset plan outcome = case outcome of
     let heading = maybe "Existing commits NOT pushed" (const "Committed but NOT pushed") new
     in case failure of
          HeldBack obstacles -> (heading ++ " | held back", concatMap (obstacleLines charset addresses) obstacles)
-         PushFailed trouble -> (heading, gitLines charset addresses trouble)
+         PushFailed trouble ->
+           let effect = maybe "" (const "Committed, ") new
+               uncertainty = if maybe False ((> 1) . length . planPushAddresses) plan
+                 then "possible partial updates" else "remote state unknown"
+           in (effect ++ "push failed, " ++ uncertainty, gitLines charset addresses trouble)
   IncompleteIndexInput preceding trouble staging ->
     let phase = maybe "Incomplete add feed" (const "Incomplete cleanup feed") preceding
         effect = case staging of

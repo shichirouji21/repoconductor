@@ -5,7 +5,7 @@
 -- A look runs two Git commands. Where they leave something open there are more: one asks whether a branch without an
 -- upstream in the status has one configured, and up to three what a HEAD in parentheses is, whether it has an exact tag
 -- and which. With references outside of files there are two more for the operations.
-module Measure (Looking, lookingWith, measure, Scope(..), ownRepository, troubleReport) where
+module Measure (Looking, lookingWith, measure, Scope(..), Own(..), ownRepository, troubleReport) where
 
 import Control.Exception (IOException, try)
 import Control.Monad.Except (ExceptT(..), runExceptT)
@@ -208,7 +208,7 @@ data Stderr = SilentStderr | AnyStderr
 query :: Charset -> Git -> FilePath -> Stderr -> MachineFormat -> String -> [String] -> (Captured -> ByteString -> Either Trouble a)
       -> IO (Either Report a)
 query charset how directory allowed format label arguments validate = do
-  result <- capture (Feed "") MachineStdout (gitCommand how directory arguments)
+  result <- captureMasked [] (Feed "") MachineStdout (gitCommand how directory arguments)
   let report = commandReport charset label (machineFailureDiagnostics format result)
       withheld = commandReport charset label (machineFailureDiagnostics OpaqueFacts result)
       unavailable diagnostic reasons compactReasons =

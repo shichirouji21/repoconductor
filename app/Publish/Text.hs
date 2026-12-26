@@ -7,13 +7,12 @@ module Publish.Text
 import Data.ByteString (ByteString)
 import qualified Data.ByteString as B
 import qualified Data.ByteString.Char8 as C
-import Data.Char (GeneralCategory(..), chr, generalCategory, isAlphaNum, isDigit, isHexDigit, isPrint, isSpace, ord, toLower)
-import Data.List (sortOn)
-import Data.Ord (Down(..))
+import Data.Char (GeneralCategory(..), chr, generalCategory, isDigit, isPrint, ord)
 import qualified Data.Text as T
 import qualified Data.Text.Encoding as T
 import Data.Word (Word8)
-import Numeric (readHex, showHex)
+import Numeric (showHex)
+import Publish.Diagnostic (addressSecrets, maskAddress, maskAddressesIn, maskSecrets)
 
 -- | What the terminal's encoding can show.
 data Charset = Utf8 | AsciiOnly
@@ -95,74 +94,3 @@ pathBytes = B.concat . map bytes
 -- it is rendered. The surrogate convention matches 'pathBytes'.
 pathString :: ByteString -> String
 pathString = map (either (chr . (0xdc00 +) . fromIntegral) id) . decode
-
--- ---------------------------------------------------------------------------
--- Secrets in addresses
-
--- | An address without its secret: for HTTP and HTTPS the whole user part, elsewhere the password.
-maskAddress :: ByteString -> ByteString
-maskAddress address = case userPart address of
-  Nothing -> address
-  Just (before, user, after) -> before <> masked <> after
-    where
-      (name, password) = C.break (== ':') user
-      masked | overHttp before    = "***"
-             | B.null password    = name
-             | otherwise          = name <> ":***"
-
--- | Text in which every secret of the given addresses is masked, in the form it has there and decoded.
-maskSecrets :: [ByteString] -> ByteString -> ByteString
-maskSecrets addresses text = foldl hide text (sortOn (Down . B.length) secrets)
-  where
-    secrets = addressSecrets addresses
-    hide current secret = B.intercalate "***" (splitOn secret current)
-
-addressSecrets :: [ByteString] -> [ByteString]
-addressSecrets addresses =
-  filter (not . B.null) (concat [[secret, percentDecoded secret] | secret <- concatMap secretsOf addresses])
-
--- | Text in which everything that looks like an address is masked; for when the repository's own are not known.
-maskAddressesIn :: ByteString -> ByteString
-maskAddressesIn text = case C.span separates text of
-  (space, rest)
-    | B.null rest -> space
-    | otherwise   -> let (word, more) = C.break separates rest in space <> maskAddress word <> maskAddressesIn more
-  where separates char = isSpace char || char `elem` ("'\"<>()" :: String)
-
-secretsOf :: ByteString -> [ByteString]
-secretsOf address = case userPart address of
-  Nothing -> []
-  Just (before, user, _)
-    | overHttp before -> [user, name, password]
-    | otherwise       -> [password]
-    where (name, rest) = C.break (== ':') user
-          password = B.drop 1 rest
-
--- | The parts of @scheme://user\@host...@ around the user part, when there is one.
-userPart :: ByteString -> Maybe (ByteString, ByteString, ByteString)
-userPart address
-  | B.null rest || not (C.all schemeCharacter scheme) = Nothing
-  | otherwise = case C.elemIndexEnd '@' authority of
-      Nothing -> Nothing
-      Just at -> Just (scheme <> "://", B.take at authority, B.drop at (B.drop 3 rest))
-  where
-    (scheme, rest) = B.breakSubstring "://" address
-    authority = C.takeWhile (`notElem` ("/?#" :: String)) (B.drop 3 rest)
-    schemeCharacter char = isAlphaNum char || char `elem` ("+-.:" :: String)
-
-overHttp :: ByteString -> Bool
-overHttp before = any (`B.isSuffixOf` C.map toLower before) ["http://", "https://"]
-
-percentDecoded :: ByteString -> ByteString
-percentDecoded text = case C.uncons text of
-  Just ('%', rest)
-    | B.length digits == 2 && C.all isHexDigit digits, [(value, "")] <- readHex (C.unpack digits) ->
-        C.cons (chr value) (percentDecoded (B.drop 2 rest))
-    where digits = B.take 2 rest
-  Just (char, rest) -> C.cons char (percentDecoded rest)
-  Nothing -> ""
-
-splitOn :: ByteString -> ByteString -> [ByteString]
-splitOn separator text = case B.breakSubstring separator text of
-  (before, rest) | B.null rest -> [before]
-                 | otherwise   -> before : splitOn separator (B.drop (B.length separator) rest)

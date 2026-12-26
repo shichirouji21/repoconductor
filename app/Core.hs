@@ -3,12 +3,14 @@
 module Core (runConductor, ConductorState(..), ConductorStateT) where
 
 import Control.Concurrent (threadDelay)
-import Control.Concurrent.Async (withAsync)
+import Control.Concurrent.Async (link, withAsync)
+import Control.Monad.Except (ExceptT(..), runExceptT, throwError)
 import Control.Concurrent.STM (TVar, atomically, newTVarIO, readTVarIO, modifyTVar')
 import Control.Exception (IOException, SomeException, try)
-import Control.Monad (filterM, when)
+import Control.Monad (filterM, unless, when)
 import Control.Monad.State (StateT, get, liftIO, put)
 import Data.ByteString (ByteString)
+import Data.Char (toLower)
 import Data.IORef (modifyIORef', newIORef, readIORef)
 import Data.List (find, isPrefixOf, mapAccumL, nubBy, partition, sortOn)
 import qualified Data.List as List
@@ -21,19 +23,22 @@ import System.IO (hFlush, stdout)
 import System.IO.Error (eofErrorType, mkIOError)
 import System.Process (CreateProcess(..), proc, shell, waitForProcess, withCreateProcess)
 import Capture
-import Concurrency (jobLimit, runBounded)
+import Concurrency (jobLimit, runBounded, runExclusive)
+import qualified GitJobs as Jobs
+import GitOverlap (receivers)
+import qualified GitPolicy
 import Dashboard
-import Measure (Looking, Scope(..), lookingWith, measure, ownRepository, troubleReport)
+import Measure (Scope(..), lookingWith, measure, troubleReport)
 import qualified Taggy
 import Tags.Store (Result(..), Stage(..))
-import OS (getKeyAtQuestion, getFreshKey, getSingleChar, terminalSize, withTerminalModes)
+import OS (getKeyAtQuestion, getFreshKey, getSingleChar, terminalSize, withTerminalModes, whileBusy)
 import Publish.Confirm (Confirmed(..), confirm, terminalCharset)
 import Publish.Decide (usableMessage)
-import Publish.Git (Git, asBytes, gitCommand, openGit)
-import Publish.Model (Decision(..), Outcome(..), Plan, PushFailure(..), Trouble)
+import Publish.Git (Git, asBytes, beforeMutation, openGit)
+import Publish.Model (Decision(..), Outcome(..), Plan, planPushAddresses, PushFailure(..))
 import Publish.Run (publishReporting)
 import Publish.Screen (compactOutcome, identities, outcomeLines, reportLines)
-import Publish.Text (Charset, pathBytes, showRepository, showText)
+import Publish.Text (Charset(..), pathBytes, showRepository, showText)
 import Purity
   ( usesTags, tagCaption, TableWidths(..), tableHeader, displayStatusText, cellWidth, lineWidth, takeCells
   , filterMap, getRepoName, getPrint, safeInit, selectionLine, shareCells, showCount )
@@ -125,31 +130,63 @@ discoverGitRepos recurse root = makeAbsolute root >>= go
           isLink <- pathIsSymbolicLink path
           return (not isLink)
 
--- | Git for the check before an action, and for the action itself.
-data ActionGit = ActionGit Looking Git
-
--- | Fetch, Pull and Switch work on the selected directory's own repository or not at all: Git would otherwise go on to
--- a repository above, or to one that a variable or a setting names. Fetch does not need the working tree. Manual and
--- lazygit are started in the directory, and what they do there is theirs.
-runRepoAction :: Charset -> Either Trouble ActionGit -> RepoAction -> FilePath -> IO Report
-runRepoAction charset acquired action directory = case action of
-  Fetch -> git OwnRepository ["fetch"]
-  Pull -> git OwnWorktree ["pull"]
-  Switch branch -> git OwnWorktree (switchArguments branch)
+-- Manual and lazygit retain their own terminal and scheduling rules.
+runExternal :: Charset -> RepoAction -> FilePath -> IO Report
+runExternal charset action directory = case action of
   Manual text -> reported <$> capture IsolatedInput Diagnostics (inDirectory (shell text))
   Lazygit -> reported <$> do
     invoked <- tryIO $ withTerminalModes $ withCreateProcess (inDirectory (proc "lazygit" [])) $ \_ _ _ child ->
       waitForProcess child
     return $ either (LaunchFailed . show) (\code -> Exited code noOutput) invoked
+  _ -> return (internalFailure charset (actionName action) "Expected a shell command or lazygit")
   where
     inDirectory processSpec = processSpec { cwd = Just directory }
     reported = commandReport charset (actionName action)
-    git scope arguments = case acquired of
-      Left trouble -> return (notStarted trouble)
-      Right (ActionGit looking acting) -> ownRepository looking directory scope >>= either (return . notStarted)
-        (const (reported <$> capture TerminalInput Diagnostics (gitCommand acting directory arguments)))
-    notStarted trouble = troubleReport charset (actionName action) ("Not started. " <> trouble)
     noOutput = let empty = Stream [] [] False Complete (0, True) False in Captured empty empty Nothing NoFeed
+
+runBuiltIn :: Charset -> Jobs.Targets -> RepoAction -> [FilePath] -> ConductorStateT [(FilePath, Either String Report)]
+runBuiltIn charset selected action paths =
+  withProgress label paths reportState $ \limit start finish -> whileBusy $ do
+    acquired <- openGit
+    let prepare path = runExceptT $ do
+          how <- ExceptT (return acquired)
+          overlap <- Jobs.discover selected how action path
+          return (how,overlap)
+        refused reason = troubleReport charset (actionName action) ("Not started. " <> reason)
+        outcome = either (Left . pathBytes) id
+        preflight path result = case outcome result of
+          Left why -> finish path (Right (refused why))
+          Right _ -> return ()
+        ready path how overlap = Jobs.scheduled selected False path overlap $ do
+          resultOfGit <- runExceptT (Jobs.execute selected how action path overlap)
+          return (either refused (credentialAdvice . commandReport charset (actionName action)) resultOfGit)
+    prepared <- runBounded limit [(p,prepare p) | p <- paths] (const (return ())) preflight
+    let failures = [(p,Right (refused why)) | (p,result) <- prepared, Left why <- [outcome result]]
+        admitted = [ready p how overlap | (p,result) <- prepared, Right (how,overlap) <- [outcome result]]
+    finished <- runExclusive limit admitted start finish
+    -- Both lists use the original Map keys. Preflight failures are already
+    -- settled and never consume an execution slot.
+    return (sortOn fst (failures ++ finished))
+  where
+    label = case action of Fetch -> "Fetching"; Pull -> "Pulling"; _ -> "Switching"
+
+credentialAdvice :: Report -> Report
+credentialAdvice report
+  | failed report && any auth (detail report ++ summary report) =
+      report { summary = hint : summary report, detail = detail report ++ [hint]
+             , explanations = explanations report ++ [operationCause hint] }
+  | otherwise = report
+  where
+    hint = unwords (showText AsciiOnly GitPolicy.advice)
+    auth line = any (\term -> term `List.isInfixOf` map toLower line)
+      ["terminal prompts disabled", "authentication failed", "could not read username", "could not read password"
+      , "permission denied (publickey", "credential", "askpass", "interactive input"]
+
+reportState :: Report -> JobState
+reportState report = case resultState report of
+  Failed -> JobErr (operation report)
+  SucceededWithWarning -> JobWarn
+  Succeeded -> JobOk
 
 tryIO :: IO a -> IO (Either IOException a)
 tryIO = try
@@ -161,7 +198,15 @@ isEnter char = char == '\r' || char == '\n'
 runWithProgress
   :: String -> [FilePath] -> (a -> JobState) -> (FilePath -> IO a)
   -> ConductorStateT [(FilePath, Either String a)]
-runWithProgress label targets jobState work
+runWithProgress label targets jobState work =
+  withProgress label targets jobState $ \limit start finish ->
+    whileBusy (runBounded limit [(p,work p) | p <- targets] start finish)
+
+withProgress
+  :: String -> [FilePath] -> (a -> JobState)
+  -> (Int -> (FilePath -> IO ()) -> (FilePath -> Either String a -> IO ()) -> IO [(FilePath, Either String a)])
+  -> ConductorStateT [(FilePath, Either String a)]
+withProgress label targets jobState schedule
   | null targets = return []
   | otherwise = do
       state <- get
@@ -170,8 +215,9 @@ runWithProgress label targets jobState work
         live <- newTVarIO (foldr (\key -> mark key JobPending) (repoMap state) targets)
         limit <- jobCap (options state)
         let set key = atomically . modifyTVar' live . mark key
-        withAsync (renderLoop label live) $ \_ ->
-          runBounded limit [(directory, work directory) | directory <- targets]
+        withAsync (renderLoop label live) $ \renderer -> do
+          link renderer
+          schedule limit
             (\path -> set path JobRunning) (\path -> set path . either JobErr jobState)
 
 jobCap :: ConductorOptions -> IO Int
@@ -262,7 +308,7 @@ internalFailure charset label reason = troubleReport charset label (pathBytes re
 
 -- | Asks for a message, shows what would happen and does it only after a fresh yes. The confirmed plan is handed on
 -- as a value; no text that is typed or stored anywhere else leads to 'publish'.
-commitAndPush :: Dispatch -> [FilePath] -> ConductorStateT (Maybe [FilePath])
+commitAndPush :: Jobs.Targets -> [FilePath] -> ConductorStateT (Maybe [FilePath])
 commitAndPush permit candidates = do
   liftIO $ putStrLn "Message: "
   message <- liftIO getLine
@@ -275,7 +321,7 @@ commitAndPush permit candidates = do
     else if null candidates then notify ["Commit & Push: no repository is shown. Nothing was changed."]
     else do
       charset <- liftIO terminalCharset
-      opened <- liftIO openGit
+      opened <- liftIO (whileBusy openGit)
       case opened of
         Left trouble -> notify ("Commit & Push: Git cannot be used. Nothing was changed." : showText charset trouble)
         Right how -> do
@@ -289,18 +335,26 @@ commitAndPush permit candidates = do
               carryOut permit charset how messageBytes names confirmed
               return (Just candidates)
 
-carryOut :: Dispatch -> Charset -> Git -> ByteString -> [(FilePath, String)] -> Confirmed -> ConductorStateT ()
-carryOut permit charset how message names (Confirmed inclusion decisions) = do
-  finished <- runWithProgress "Committing and pushing" (Map.keys plans) (stateOf . fst) $ \directory -> do
-    captured <- newIORef []
-    let report label command = modifyIORef' captured (commandReport charset label command :)
-    allowed <- permit directory
-    outcome <- case allowed of
-      Left why -> return (Broken (pathBytes why))
-      Right () -> maybe (return (Broken "no plan")) (publishReporting report how inclusion message directory)
-        (Map.lookup directory plans)
-    diagnostics <- reverse <$> readIORef captured
-    return (outcome, diagnostics)
+carryOut :: Jobs.Targets -> Charset -> Git -> ByteString -> [(FilePath, String)] -> Confirmed -> ConductorStateT ()
+carryOut selected charset how message names (Confirmed inclusion decisions claims) = do
+  let job directory plan = case Map.lookup directory claims of
+        Nothing -> (directory,Nothing,Set.empty,return (Broken "Missing confirmed destination",[]))
+        Just overlap -> Jobs.scheduled selected True directory overlap $ do
+          captured <- newIORef []
+          let report label command = modifyIORef' captured (credentialAdvice (commandReport charset label command) :)
+              destination = do
+                now <- ExceptT (receivers directory (planPushAddresses plan))
+                unless (now == overlap) (throwError "Local push destination changed since preview")
+              authorize = runExceptT $ do
+                acting <- Jobs.authorize selected how OwnWorktree directory
+                destination
+                Jobs.current selected directory
+                return (beforeMutation (runExceptT destination) acting)
+          outcome <- publishReporting report authorize inclusion message directory plan
+          diagnostics <- reverse <$> readIORef captured
+          return (outcome, diagnostics)
+  finished <- withProgress "Committing and pushing" (Map.keys plans) (stateOf . fst) $ \limit start finish ->
+    whileBusy (runExclusive limit (map (uncurry job) (Map.toAscList plans)) start finish)
   state <- get
   let attempted = Map.fromList [(directory, either (\why -> (Broken (pathBytes why), [])) id item)
                                | (directory, item) <- finished]
@@ -469,12 +523,7 @@ process choice = do
   let permit = dispatch state refusals
       shown = filterMap (repoMap state) (filters state)
       targets = Map.keys shown
-      -- One environment for the whole action. The variables with which Git selects a repository are left out.
-      acquire action = case action of
-        _ | null targets -> return (Left "no repository is selected")
-        Manual _ -> return (Left "not used")
-        Lazygit  -> return (Left "not used")
-        _        -> openGit >>= traverse (\acting -> (`ActionGit` acting) <$> lookingWith acting)
+      bind = liftIO (Jobs.freeze (tagScan state) permit targets)
   charset <- liftIO terminalCharset
   confirmed <- case choice of
     NoWork -> return Nothing
@@ -482,20 +531,25 @@ process choice = do
     EditTags edit -> changeTags charset targets (Just edit) >> return Nothing
     ReviewTags -> changeTags charset targets Nothing >> return Nothing
     Run action -> do
-      acquired <- liftIO (acquire action)
       let run p = do
             allowed <- permit p
             case allowed of
               Left why -> return (internalFailure charset (actionName action) why)
-              Right () -> runRepoAction charset acquired action p
+              Right () -> runExternal charset action p
       result <- case action of
         Lazygit -> liftIO $ mapM (\path -> (,) path . Right <$> run path) targets
-        _ -> runWithProgress (progressLabel action) targets reportState run
+        Manual _ -> runWithProgress "Running" targets reportState run
+        _ -> do
+          selected <- bind
+          requested <- case action of
+            Switch _ -> liftIO $ putStrLn "Branch: " >> Switch <$> getLine
+            _ -> return action
+          runBuiltIn charset selected requested targets
       let recorded = Map.fromList
             [(path, Just (either (internalFailure charset (actionName action)) id outcome)) | (path, outcome) <- result]
       put state { outcomes = recordActions recorded (outcomes state) }
       return Nothing
-    CommitAndPush -> commitAndPush permit targets
+    CommitAndPush -> bind >>= (\selected -> commitAndPush selected targets)
   refused <- liftIO (readTVarIO refusals)
   when (not (Map.null refused)) $ do
     latest <- get
@@ -503,16 +557,6 @@ process choice = do
     put latest { repoMap = Map.intersectionWith mark (repoMap latest) refused `Map.union` repoMap latest }
   refresh charset (refreshTargets choice (Map.keys (repoMap state)) targets confirmed)
   redraw charset (choice /= NoWork) 0
-  where
-    progressLabel action = case action of
-      Fetch -> "Fetching"
-      Pull -> "Pulling"
-      Switch _ -> "Switching"
-      _ -> "Running"
-    reportState report = case resultState report of
-      Failed -> JobErr (operation report)
-      SucceededWithWarning -> JobWarn
-      Succeeded -> JobOk
 
 -- | Measures these repositories once. Each settles by itself: a success replaces its reading and clears its status
 -- error, and a failure leaves the last reading, marked as stale.
@@ -520,7 +564,7 @@ refresh :: Charset -> [FilePath] -> ConductorStateT ()
 refresh _ [] = return ()
 refresh charset targets = do
   state <- get
-  acquired <- liftIO (openGit >>= traverse lookingWith)
+  acquired <- liftIO (whileBusy (openGit >>= traverse lookingWith))
   -- A queued worker can start on a different directory, or finish on the
   -- original one after reading a replacement. Preserve M4's status either
   -- way. Only a verified reading may be combined with the scan's labels.
@@ -835,9 +879,7 @@ redraw charset fresh page = do
           key <- liftIO getSingleChar
           choice <- case actionSelection key of
             Chosen chosen -> return chosen
-            EnterBranch -> do
-              liftIO $ putStrLn "Branch: "
-              Run . Switch <$> liftIO getLine
+            EnterBranch -> return (Run (Switch ""))
             EnterManual -> do
               liftIO $ putStrLn "Manual runs without terminal input. Use a shell or lazygit for interactive work."
               liftIO $ putStrLn "Output can contain sensitive data. Command:"

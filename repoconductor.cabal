@@ -15,8 +15,9 @@ common warnings
 common dashboard
     hs-source-dirs:   app
     if !os(windows)
-        c-sources:    app/terminal-size.c app/tag-files.c
+        c-sources:    app/terminal-size.c app/tag-files.c app/git-child.c
     other-modules:    Tags.Format, Tags.Native, Tags.Match, Tags.Names, Tags.Store,
+                      GitBinding, GitJobs, GitOverlap, GitPolicy,
                       Core, Purity, OS, Taggy, Static, Types, Concurrency, Capture, Dashboard, DiagnosticEvidence, Reading, Measure,
                       Publish.Model, Publish.Parse, Publish.Decide, Publish.Text, Publish.Git,
                       Publish.Run, Publish.Screen, Publish.Confirm, Publish.Diagnostic
@@ -54,7 +55,8 @@ test-suite suite
     if !os(windows)
         c-sources:      test/launch.c
         cc-options:     -Wall
-    other-modules:      Sandbox, Terminal, Fixtures, UnitTests, SandboxTests, TerminalTests, DashboardTests, CaptureTests, StatusTests,
+    other-modules:      Sandbox, Terminal, Fixtures, JobsTests, OverlapTests,
+                        AuthTests, BindingTests, ParallelTests, PolicyTests, PublicationJobs, InterruptTests, UnitTests, SandboxTests, TerminalTests, DashboardTests, CaptureTests, StatusTests,
                         StatusTerminalTests, TagFormatTests, TagStoreTests, TagProcessTests, TagDashboardTests, TagReadTests, TagEditorTests
     ghc-options:        -threaded -rtsopts "-with-rtsopts=-N"
     build-depends:      tasty >=1.4, tasty-hunit >=0.10

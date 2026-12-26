@@ -3,6 +3,9 @@
 -- | Carrying out a confirmed plan in one repository. This is the only place where Commit & Push changes anything.
 module Publish.Run (publish, publishReporting) where
 
+import Control.Exception (Exception, catch, throwIO)
+import Data.IORef (newIORef, readIORef, writeIORef)
+import Concurrency (tryJob)
 import Data.ByteString (ByteString)
 import qualified Data.ByteString as B
 import qualified Data.ByteString.Char8 as C
@@ -18,39 +21,91 @@ import Publish.Parse
 -- | Looks at the repository again, and only if it is still as confirmed commits, checks the commit and pushes it.
 -- Nothing is ever taken back but the files this function itself has put into the index.
 publish :: Git -> Inclusion -> ByteString -> FilePath -> Plan -> IO Outcome
-publish = publishReporting (\_ _ -> return ())
+publish acquired inclusion message directory =
+  publishReporting (\_ _ -> return ()) (forAction acquired directory) inclusion message directory
 
-type Mutation = String -> [ByteString] -> ByteString -> IO CommandResult
+data Stage = Adding | Committing | Cleaning Outcome | Sending (Maybe CommitId)
 
-publishReporting :: (String -> CommandResult -> IO ()) -> Git -> Inclusion -> ByteString -> FilePath -> Plan -> IO Outcome
-publishReporting report acquired inclusion message directory plan = do
-  fresh <- decide inclusion <$> observe how directory
-  case changedSince plan fresh of
-    []
-      | null (planChanges plan) -> push mutate how directory plan Nothing
-      | otherwise               -> commit mutate how message directory plan
-    differences -> return (ChangedSince differences)
+type Mutation = Stage -> [ByteString] -> ByteString -> IO CommandResult
+
+data Refusal = Refusal Trouble deriving Show
+instance Exception Refusal
+
+-- The failure continuation lives for this job only. It follows the last
+-- effect we could establish, even when a later query or callback throws.
+publishReporting :: (String -> CommandResult -> IO ()) -> IO (Either Trouble Git)
+                 -> Inclusion -> ByteString -> FilePath -> Plan -> IO Outcome
+publishReporting report authorize inclusion message directory plan = do
+  lastEffect <- newIORef (Broken . ("Not started. " <>))
+  let record = writeIORef lastEffect
+      checked = authorize >>= either (throwIO . Refusal) (return . (`forPlan` plan))
+      failure why = ($ why) <$> readIORef lastEffect
+      uncertain why = PossiblyStaged added why
+      hold new why = NotPushed new (HeldBack [CannotCheck why]) (Left why)
+      remember stage = case stage of
+        Adding -> \why -> IndexUncertain Nothing why added
+        Committing -> \why -> UncertainCommit why added
+        Cleaning prior -> \why -> IndexUncertain (Just prior) why added
+        Sending new -> \why -> NotPushed new (PushFailed why) (Left why)
+      mutate stage arguments input = do
+        acting <- checked
+        case stage of
+          Sending _ -> do
+            local <- forObservation acting
+            addresses <- readAddresses local directory (planRemote plan)
+            case pushAddresses <$> addresses of
+              Right found | found == planPushAddresses plan -> return ()
+              _ -> throwIO (Refusal "Cannot verify the confirmed push destinations")
+          _ -> return ()
+        prior <- readIORef lastEffect
+        record (remember stage)
+        result <- gitAction acting directory arguments input
+        case result of
+          LaunchFailed reason -> record prior >> throwIO (Refusal (C.pack reason))
+          Exited _ _ -> case stage of
+            Committing -> record (\why -> CommitUnclear (succeeded result) Nothing why (uncertain why))
+            Sending new | succeeded result -> record (const (Published new (planExisting plan)))
+                        | otherwise -> record (\why -> NotPushed new (PushFailed (complaint result)) (Left why))
+            _ -> return ()
+        report (label stage) result
+        return result
+      run = do
+        local <- checked >>= forObservation
+        fresh <- decide inclusion <$> observe local directory
+        let publishCommit new = do
+              record (hold new)
+              push mutate local directory plan new
+        case changedSince plan fresh of
+          [] | null (planChanges plan) -> publishCommit Nothing
+             | otherwise -> commit mutate publishCommit record local message directory plan
+          differences -> return (ChangedSince differences)
+  result <- tryJob (run `catch` (\(Refusal why) -> failure why))
+  either (failure . C.pack) return result
   where
-    how = forPlan acquired plan
-    mutate label arguments input = do
-      command <- gitAction how directory arguments input
-      report label command
-      return command
+    added = additions plan
+    label Adding = "Index add"
+    label Committing = "Commit"
+    label (Cleaning _) = "Index cleanup"
+    label (Sending _) = "Push"
 
-commit :: Mutation -> Git -> ByteString -> FilePath -> Plan -> IO Outcome
-commit mutate how message directory plan = do
+additions :: Plan -> [Path]
+additions plan = [changePath change | change <- planChanges plan, changeOrigin change == FromUntracked]
+
+commit :: Mutation -> (Maybe CommitId -> IO Outcome) -> ((Trouble -> Outcome) -> IO ())
+       -> Git -> ByteString -> FilePath -> Plan -> IO Outcome
+commit mutate publishCommit record how message directory plan = do
   prepared <- if null added then return Nothing else
-    Just <$> mutate "Index add" ["update-index", "--add", "-z", "--stdin"] (nulTerminated added)
+    Just <$> mutate Adding ["update-index", "--add", "-z", "--stdin"] (nulTerminated added)
   case prepared of
     Just result
       | incompleteFeed result -> IncompleteIndexInput Nothing (complaint result) <$> readStaging
       | not (succeeded result) -> return (NotCommitted (complaint result) [])
     _ -> do
-      result <- mutate "Commit" ["commit", "-a", "-m", message] ""
+      result <- mutate Committing ["commit", "-a", "-m", message] ""
       after <- commitAt how directory "HEAD"
       let headNow = either (const Nothing) Just after
           outcome staging = case commitResult (succeeded result) (planHead plan) headNow of
-            CommitCreated new   -> push mutate how directory plan (Just new)
+            CommitCreated new   -> publishCommit (Just new)
             CommitNotCreated    -> return (NotCommitted (complaint result) (stagingCandidates staging))
             CommitContradicts _ ->
               let why = either (\problem -> complaint result <> "\nCould not read HEAD: " <> problem)
@@ -60,14 +115,15 @@ commit mutate how message directory plan = do
       -- would stage their deletion. Then the outcome names those that are staged.
       case headNow of
         Just now | now == planHead plan && not (null added) -> do
-          reverted <- mutate "Index cleanup" ["update-index", "--force-remove", "-z", "--stdin"] (nulTerminated added)
+          previous <- outcome (Staged [])
+          record (\why -> IndexUncertain (Just previous) why added)
+          reverted <- mutate (Cleaning previous) ["update-index", "--force-remove", "-z", "--stdin"] (nulTerminated added)
           if incompleteFeed reverted then do
-            previous <- outcome (Staged [])
             IncompleteIndexInput (Just previous) (complaint reverted) <$> readStaging
           else outcome (Staged (if succeeded reverted then [] else added))
         _ -> stillStaged >>= outcome
   where
-    added = [changePath change | change <- planChanges plan, changeOrigin change == FromUntracked]
+    added = additions plan
     readStaging = do
       listing <- readback PathReadback how directory ["ls-files", "-z", "--cached", "--stage"] parseStagedPaths
       return $ case listing of
@@ -106,7 +162,7 @@ push mutate how directory plan new = do
       target = maybe (planHead plan) id new
   case obstacles plan target made now ++ either ((: []) . CannotCheck) (const []) submodules of
     [] -> do
-      result <- mutate "Push"
+      result <- mutate (Sending new)
         [ "push", "--no-follow-tags", "--recurse-submodules=" <> either (const "check") id submodules, "--"
         , planRemote plan, target <> ":" <> planRemoteBranch plan ] ""
       if succeeded result
