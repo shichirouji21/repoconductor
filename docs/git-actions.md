@@ -24,7 +24,9 @@ Where you do have to type something, run Git in a shell or use the lazygit actio
 
 ### Signing commits
 
-If you have set up Git to sign commits, Commit & Push signs them too. RepoConductor does not pass on `GPG_TTY`, `SSH_TTY` or `TTY`, nor any other variable whose whole value is the name of a terminal, such as `/dev/ttys001`. Only Git's own variables are left alone. So `gpg` is not told to ask on the screen of the dashboard. Unlock the key in your agent beforehand, or use a `pinentry` that opens a window of its own. If the key cannot be used, there is no commit and the report shows what the signing program said.
+If you have set up Git to sign commits, Commit & Push signs them too, but `gpg` cannot count on asking you. Unlock the key in your agent beforehand, or use a `pinentry` that opens a window of its own. If the key cannot be used, there is no commit and the report shows what the signing program said.
+
+`gpg` learns from `GPG_TTY` which terminal to ask on. RepoConductor does not pass on `GPG_TTY`, `SSH_TTY` and `TTY`, nor another variable whose whole value is a numbered terminal device such as `/dev/ttys001` or `/dev/pts/3`. It does not recognize other names for a terminal, such as a link or a name inside a longer value. Variables that start with `GIT_` are not part of this rule. Those for prompts, for tracing and for choosing a repository have rules of their own.
 
 RepoConductor has no say in what an agent already knows. `gpg-agent` can remember a terminal from earlier and ask there, even if you are now using it for the dashboard. A program can also look for a terminal by itself. If a question for a passphrase appears on the dashboard, do not answer it there. Leave RepoConductor and make the commit in a shell.
 

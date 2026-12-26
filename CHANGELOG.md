@@ -10,7 +10,7 @@
 * A status, Fetch, Pull and Switch are refused where Git would work on a different repository than the selected one. Pull and Switch no longer run where `core.worktree` names another directory
 * Keep action and status failures visible by repository after refresh, with bounded output from both streams and a Details view
 * Run Manual input as a noninteractive shell command and show its output. Use the explicit lazygit action for interactive work
-* Run built-in Git without a terminal and without passing on the name of yours, so it can no longer ask for a password behind the dashboard. Use a credential helper, an SSH agent or, for signed commits, the agent of the signing program. An action does not start if a setting tells Git to prompt or to write a trace. See [Running Git in many repositories](docs/git-actions.md)
+* Run built-in Git without a terminal and without passing on `GPG_TTY`, so it can no longer ask for a password behind the dashboard. Use a credential helper, an SSH agent or, for signed commits, the agent of the signing program. An action does not start if a setting tells Git to prompt or to write a trace. See [Running Git in many repositories](docs/git-actions.md)
 * Do not run jobs together that could write to the same local repository: linked worktrees, submodules, and a push into another selected repository. Others run at the same time, up to `--jobs`
 * Stop a job if its directory, checked-out branch, packed branches or Git settings changed after Git was asked and before it writes. Commit & Push also checks the commits of the branch and its upstream, the push addresses and, until the commit, the index
 * Say that the remote state is unknown after a failed push, and report what is really staged after a failed index command
