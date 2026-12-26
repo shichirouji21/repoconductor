@@ -558,7 +558,8 @@ writingCalls = filter (not . query . callArguments)
       "rev-list" : _                                                 -> True
       "diff-tree" : _                                                -> True
       "remote" : "get-url" : _                                       -> True
-      "config" : options                                             -> any (`elem` options) ["--get", "--get-regexp"]
+      "config" : options                                             -> any (`elem` options) ["--get", "--get-regexp", "--list"]
+      ["var", _]                                                     -> True
       _                                                              -> False
 
 -- ---------------------------------------------------------------------------

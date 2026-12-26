@@ -26,6 +26,7 @@ publicationJobs = testGroup "publication jobs" $
   , testCase "secret query values stay private across changed push destinations" (withSandbox changedURL)
   ] ++ [testCase ("late receiver " ++ show change) (withSandbox (lateRoute change))
        | change <- [Stable,Redirect,NewAddress]]
+    ++ [testCase ("stale answer: " ++ describe change) (withSandbox (staleAnswer change)) | change <- [minBound ..]]
 
 twoReceivers :: Bool -> Sandbox -> Assertion
 twoReceivers late box = do
@@ -238,4 +239,98 @@ lateRoute change box = do
       mainAt origin >>= (@?= initial)
       doesFileExist (root </> "attempts") >>= (@?= False)
       settled t ["Commit & Push | err","NOT pushed"]
-      readDetails t ["committed " <> B.take 10 now,"NOT pushed","destination"]
+      readDetails t ["committed " <> B.take 10 now,"NOT pushed",if change == Redirect then "destination" else "settings changed"]
+
+-- | A change that is made while a query is on its way back: Git has given the old answer, and the next Git reads the
+-- new state.
+data Stale = Untouched | BranchBeforeCommit | TipBeforeCommit | CommitReplaced | TipBeforePush | IncludedAddress
+  deriving (Eq, Enum, Bounded)
+
+describe :: Stale -> String
+describe change = case change of
+  Untouched -> "nothing changes and the commit is published"
+  BranchBeforeCommit -> "another branch is checked out before the commit"
+  TipBeforeCommit -> "the branch moves before the commit"
+  CommitReplaced -> "an outside commit takes the place of the new one"
+  TipBeforePush -> "the branch moves before the push"
+  IncludedAddress -> "an included file names another receiver"
+
+staleAnswer :: Stale -> Sandbox -> Assertion
+staleAnswer change box = do
+  repo <- newRepo box "source"
+  let path = repoPath repo
+      root = sandboxRoot box
+      git = fixtureGit box path
+      mainAt location = fixtureGit box location ["rev-parse","main"]
+      included = path </> ".git/more"
+      address place = "[remote \"origin\"]\n\tpushurl = " ++ place ++ "\n"
+  other <- bareRemote box "replacement"
+  void $ fixtureGit box path ["push","-q",other,"main"]
+  writeFile included (address (repoRemote repo))
+  void $ git ["config","include.path","more"]
+  void $ git ["branch","side"]
+  initial <- mainAt path
+  -- It has the confirmed parent and touches the confirmed path, so only its origin tells it from the real one.
+  write path "a" "edit\n"
+  void $ git ["commit","-qam","outside"]
+  outside <- mainAt path
+  -- This one leaves the confirmed changes as they are, so no comparison of files gives it away.
+  silent <- git ["commit-tree","-p",C.unpack initial,"-m","outside",C.unpack initial ++ "^{tree}"]
+  void $ git ["reset","-q","--soft",C.unpack initial]
+  void $ git ["reset","-q"]
+  let real words' = "\"$root/bin/real-git\" " ++ words' ++ " || exit 92"
+      moved to = real ("update-ref refs/heads/main " ++ C.unpack to)
+      afterCommit condition = "[ -f \"$root/committed\" ] && " ++ condition
+      -- Where it happens, whether Git answers first, and what happens.
+      (query, answered, action) = case change of
+        Untouched -> (afterCommit lastQuery, True, ":")
+        BranchBeforeCommit -> ("[ \"$1\" = for-each-ref ]", True, real "symbolic-ref HEAD refs/heads/side")
+        TipBeforeCommit -> ("[ \"$1\" = for-each-ref ]", True, moved silent)
+        CommitReplaced -> (afterCommit "[ \"$4\" = 'HEAD^{commit}' ]", False, moved outside)
+        TipBeforePush -> (afterCommit lastQuery, True, moved initial)
+        IncludedAddress -> (afterCommit lastQuery, True, "cp \"$root/changed\" .git/more || exit 93")
+      -- The first of the two is about the reviewed addresses, the second is the last query before the push.
+      lastQuery = "[ \"$1 $2 $3\" = 'remote get-url --push' ] && { [ -f \"$root/first\" ] || { : > \"$root/first\"; false; }; }"
+  writeFile (root </> "changed") (address other)
+  installGitWrapper box
+    [ "if [ \"$1\" = commit ]; then"
+    , "  \"$root/bin/git-recorder\" \"$@\" || exit $?; : > \"$root/committed\"; exit 0; fi"
+    , "if [ -f \"$root/armed\" ] && [ ! -f \"$root/made\" ] && " ++ query ++ "; then"
+    , if answered then "  \"$root/bin/git-recorder\" \"$@\" || exit $?" else "  :"
+    , "  " ++ action ++ "; : > \"$root/made\""
+    , if answered then "  exit 0; fi" else "fi" ]
+  withProductWindow 40 130 box ["--no-startup-refresh"] $ \t -> do
+    menu t
+    preview <- ask t "keep the commit"
+    assertBool "no confirmed push" (any ("y = yes" `B.isInfixOf`) preview)
+    writeFile (root </> "armed") ""
+    forgetCalls box
+    send t "y" >> menu t
+    doesFileExist (root </> "made") >>= (@?= True)
+    calls <- recordedCalls box
+    let made op = length [() | Call _ (word:_) <- calls, word == op]
+        early = change `elem` [BranchBeforeCommit,TipBeforeCommit]
+    made "commit" @?= (if early then 0 else 1)
+    made "push" @?= (if change == Untouched then 1 else 0)
+    mainAt other >>= (@?= initial)
+    git ["rev-parse","side"] >>= (@?= initial)
+    now <- mainAt path
+    remote <- mainAt (repoRemote repo)
+    case change of
+      Untouched -> do
+        remote @?= now
+        git ["rev-parse","HEAD~1"] >>= (@?= initial)
+        settled t ["and pushed to origin/main"]
+      _ -> do
+        remote @?= initial
+        settled t ["Commit & Push | err"]
+        now @?= case change of
+          BranchBeforeCommit -> initial
+          TipBeforePush -> initial
+          IncludedAddress -> now
+          TipBeforeCommit -> silent
+          _ -> outside
+        shown <- transcript t
+        assertBool "an outside commit was taken for the new one" (not (("committed " <> B.take 10 outside) `B.isInfixOf` shown))
+        when (change == IncludedAddress) $ git ["rev-parse","HEAD~1"] >>= (@?= initial)
+        when (change `elem` [TipBeforePush,IncludedAddress]) $ readDetails t ["NOT pushed","changed during the check"]

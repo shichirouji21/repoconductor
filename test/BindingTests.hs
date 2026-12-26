@@ -18,6 +18,7 @@ import System.Timeout (timeout)
 import Test.Tasty
 import Test.Tasty.HUnit
 import Concurrency (runExclusive)
+import Fixtures (moveSubmodule, withSubmodule)
 import GitBinding (pathReply)
 import Sandbox
 import Terminal
@@ -89,7 +90,53 @@ bindingTests = testGroup "selected Git owner" $
       withSandbox previewSwap
   ] ++
   [testCase ("ownership changes " ++ show phase) (withSandbox (changeDuring phase))
-    | phase <- [AfterAdd,DuringReview,AfterCommit,BeforeCleanup]]
+    | phase <- [AfterAdd,DuringReview,AfterCommit,BeforeCleanup]] ++
+  [testCase ("Switch and a submodule: recursion " ++ name) (withSandbox (recursion setting))
+    | (setting,name) <- [(Off,"off leaves it alone"),(On,"on moves it"),(OnTooLate,"turned on after Git's answer is refused")]]
+
+data Recursion = Off | On | OnTooLate deriving Eq
+
+-- Whether another store has to be reserved depends on a setting. Git reads it again when it switches.
+recursion :: Recursion -> Sandbox -> Assertion
+recursion setting box = do
+  repo <- newRepo box "top"
+  let path = repoPath repo
+      sub = path </> "sub"
+      root = sandboxRoot box
+      git place = fixtureGit box place
+      included = path </> ".git/more"
+      option value = "[submodule]\n\trecurse = " ++ value ++ "\n"
+  withSubmodule box path
+  void $ git path ["branch","old"]
+  moveSubmodule box path
+  commitAll box path "newer submodule"
+  void $ git path ["config","include.path","more"]
+  writeFile included (option (if setting == On then "true" else "false"))
+  writeFile (root </> "later") (option "true")
+  before <- git sub ["rev-parse","HEAD"]
+  older <- git path ["rev-parse","old:sub"]
+  -- The first answer plans the batch and is checked again. The second is the last one before the switch.
+  when (setting == OnTooLate) $ installGitWrapper box
+    [ "if [ \"$1 $4\" = 'config submodule.recurse' ] && [ -f \"$root/armed\" ] &&"
+    , "   { [ -f \"$root/first\" ] || { : > \"$root/first\"; false; }; }; then"
+    , "  \"$root/bin/git-recorder\" \"$@\" || exit $?"
+    , "  cp \"$root/later\" .git/more || exit 92; : > \"$root/made\"; exit 0; fi" ]
+  withProductOn box [] path ["--no-startup-refresh"] $ \t -> do
+    menu t
+    send t "a" >> waitFor t "(S)witch" >> waitKeyRead t
+    send t "s" >> waitFor t "Branch:" >> waitLineRead t
+    writeFile (root </> "armed") ""
+    send t "old\r" >> menu t
+    calls <- recordedCalls box
+    moved <- git sub ["rev-parse","HEAD"]
+    branch <- git path ["symbolic-ref","--short","HEAD"]
+    assertBool "the two branches name the same submodule commit" (older /= before)
+    if setting == OnTooLate then do
+      doesFileExist (root </> "made") >>= (@?= True)
+      [() | Call _ ("switch":_) <- calls] @?= []
+      (branch,moved) @?= ("main",before)
+      settled t ["| Switch | err","settings changed"]
+    else (branch,moved) @?= ("old",if setting == On then older else before)
 
 data Wait = BeforeLookup | AfterLookup | DuringLookup deriving Eq
 

@@ -4,11 +4,11 @@
 -- A worktree has its own administrative directory, but may share its refs.
 module GitBinding
   ( Binding, snapshot, gitDirectory, store, adminPath, commonPath
-  , validate, validateFor, pathReply, inputs
+  , validate, validateFor, pathReply, inputs, Version, versionOf
   ) where
 
 import Capture (MachineFormat(OpaqueFacts))
-import Control.Exception (IOException, bracket, bracketOnError, try)
+import Control.Exception (bracket, bracketOnError, try)
 import Control.Monad (unless, when)
 import Control.Monad.Except (ExceptT(..), runExceptT, throwError)
 import Control.Monad.IO.Class (liftIO)
@@ -22,7 +22,9 @@ import System.FilePath ((</>), takeDirectory)
 import System.Posix.Files
 import System.Posix.IO (closeFd, fdToHandle)
 import System.IO (hClose)
-import System.Posix.Types (DeviceID, FileID)
+import System.Posix.Types (DeviceID, FileID, FileMode)
+import Foreign.C.Error (Errno(..), eNOENT, eNOTDIR)
+import GHC.IO.Exception (IOException(ioe_errno))
 import Tags.Format (Stamp)
 import Tags.Native (fingerprint, openInput, realPath)
 import Tags.Store (entry)
@@ -101,27 +103,42 @@ readPointer path = do
     unless (B.length bytes == size) (fail "changed Git pointer")
     return (Pointer (deviceID actual) (fileID actual) bytes, bytes)
 
--- Watch the files involved in a slow observation, without reading Git
--- data as configuration or state. Git is still the source of those facts.
-type Version = (DeviceID,FileID,Integer,Rational,Rational)
+-- | What tells one state of a file from another without reading it. Git is
+-- still the source of the facts. A device such as /dev/null has no contents
+-- to change, only its times do.
+data Version = Absent | Device DeviceID FileID DeviceID
+             | Version DeviceID FileID FileMode Integer Rational Rational
+  deriving Eq
 
-inputs :: Binding -> IO (Either Trouble [Maybe Version])
+-- A link is followed, as Git does. One without a target is a state too.
+versionOf :: FilePath -> IO Version
+versionOf path = do
+  itself <- existing (getSymbolicLinkStatus path)
+  case itself of
+    Nothing -> return Absent
+    Just link | not (isSymbolicLink link) -> return (state link)
+              | otherwise -> maybe (state link) state <$> existing (getFileStatus path)
+  where
+    existing look = do
+      found <- try look
+      case found of
+        Right status -> return (Just status)
+        Left err | (Errno <$> ioe_errno err) `elem` [Just eNOENT, Just eNOTDIR] -> return Nothing
+                 | otherwise -> ioError err
+    state status
+      | isCharacterDevice status = Device (deviceID status) (fileID status) (specialDeviceID status)
+      | otherwise = Version (deviceID status) (fileID status) (fileMode status) (toInteger (fileSize status))
+                      (toRational (modificationTimeHiRes status)) (toRational (statusChangeTimeHiRes status))
+
+-- | The files involved in one slow look at a repository.
+inputs :: Binding -> IO (Either Trouble [Version])
 inputs binding = do
   let own = adminPath binding
-  result <- try $ mapM version [own </> "HEAD", own </> "index", own </> "config.worktree", commonPath binding </> "config"]
+  result <- try $ mapM versionOf [own </> "HEAD", own </> "index", own </> "config.worktree", commonPath binding </> "config"]
   return (either failure Right result)
   where
-    failure :: IOException -> Either Trouble [Maybe Version]
+    failure :: IOException -> Either Trouble [Version]
     failure _ = Left "Could not verify local Git files"
-    version path = do
-      exists <- entry path
-      case exists of
-        Nothing -> return Nothing
-        Just _ -> do
-          info <- getFileStatus path
-          unless (isRegularFile info) (fail "Expected a regular Git file")
-          return (Just (deviceID info, fileID info, toInteger (fileSize info),
-                        toRational (modificationTimeHiRes info), toRational (statusChangeTimeHiRes info)))
 
 -- The answer is a single path, not a list of lines. Git appends one LF.
 pathReply :: ByteString -> Either Trouble ByteString

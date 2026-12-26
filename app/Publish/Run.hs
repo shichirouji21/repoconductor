@@ -1,7 +1,7 @@
 {-# LANGUAGE OverloadedStrings #-}
 
 -- | Carrying out a confirmed plan in one repository. This is the only place where Commit & Push changes anything.
-module Publish.Run (publish, publishReporting) where
+module Publish.Run (publish, publishReporting, Authority(..), Write(..)) where
 
 import Control.Exception (Exception, catch, throwIO)
 import Data.IORef (newIORef, readIORef, writeIORef)
@@ -22,9 +22,27 @@ import Publish.Parse
 -- Nothing is ever taken back but the files this function itself has put into the index.
 publish :: Git -> Inclusion -> ByteString -> FilePath -> Plan -> IO Outcome
 publish acquired inclusion message directory =
-  publishReporting (\_ _ -> return ()) (forAction acquired directory) inclusion message directory
+  publishReporting (\_ _ -> return ()) (Authority permit (const permit) (const (return ()))) inclusion message directory
+  where permit = forAction acquired directory
+
+-- | What allows one job to look and to write. It is told of every own write, so that it can tell the job's changes
+-- from those of others.
+data Authority = Authority
+  { observing :: IO (Either Trouble Git)
+  , allowing  :: Write -> IO (Either Trouble Git)
+  , wroteTo   :: Write -> IO ()
+  }
+
+data Write = IndexWrite | CommitWrite | PushWrite
 
 data Stage = Adding | Committing | Cleaning Outcome | Sending (Maybe CommitId)
+
+writes :: Stage -> Write
+writes stage = case stage of
+  Adding -> IndexWrite
+  Committing -> CommitWrite
+  Cleaning _ -> IndexWrite
+  Sending _ -> PushWrite
 
 type Mutation = Stage -> [ByteString] -> ByteString -> IO CommandResult
 
@@ -33,12 +51,12 @@ instance Exception Refusal
 
 -- The failure continuation lives for this job only. It follows the last
 -- effect we could establish, even when a later query or callback throws.
-publishReporting :: (String -> CommandResult -> IO ()) -> IO (Either Trouble Git)
+publishReporting :: (String -> CommandResult -> IO ()) -> Authority
                  -> Inclusion -> ByteString -> FilePath -> Plan -> IO Outcome
-publishReporting report authorize inclusion message directory plan = do
+publishReporting report authority inclusion message directory plan = do
   lastEffect <- newIORef (Broken . ("Not started. " <>))
   let record = writeIORef lastEffect
-      checked = authorize >>= either (throwIO . Refusal) (return . (`forPlan` plan))
+      permitted = (>>= either (throwIO . Refusal) (return . (`forPlan` plan)))
       failure why = ($ why) <$> readIORef lastEffect
       uncertain why = PossiblyStaged added why
       hold new why = NotPushed new (HeldBack [CannotCheck why]) (Left why)
@@ -48,21 +66,22 @@ publishReporting report authorize inclusion message directory plan = do
         Cleaning prior -> \why -> IndexUncertain (Just prior) why added
         Sending new -> \why -> NotPushed new (PushFailed why) (Left why)
       mutate stage arguments input = do
-        acting <- checked
+        acting <- permitted (allowing authority (writes stage))
         case stage of
           Sending _ -> do
             local <- forObservation acting
             addresses <- readAddresses local directory (planRemote plan)
             case pushAddresses <$> addresses of
               Right found | found == planPushAddresses plan -> return ()
-              _ -> throwIO (Refusal "Cannot verify the confirmed push destinations")
+              Right _ -> throwIO (Refusal "Cannot verify the confirmed push destinations")
+              Left why -> throwIO (Refusal why)
           _ -> return ()
         prior <- readIORef lastEffect
         record (remember stage)
         result <- gitAction acting directory arguments input
         case result of
           LaunchFailed reason -> record prior >> throwIO (Refusal (C.pack reason))
-          Exited _ _ -> case stage of
+          Exited _ _ -> wroteTo authority (writes stage) >> case stage of
             Committing -> record (\why -> CommitUnclear (succeeded result) Nothing why (uncertain why))
             Sending new | succeeded result -> record (const (Published new (planExisting plan)))
                         | otherwise -> record (\why -> NotPushed new (PushFailed (complaint result)) (Left why))
@@ -70,7 +89,7 @@ publishReporting report authorize inclusion message directory plan = do
         report (label stage) result
         return result
       run = do
-        local <- checked >>= forObservation
+        local <- permitted (observing authority) >>= forObservation
         fresh <- decide inclusion <$> observe local directory
         let publishCommit new = do
               record (hold new)

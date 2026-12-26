@@ -35,8 +35,8 @@ import OS (getKeyAtQuestion, getFreshKey, getSingleChar, terminalSize, withTermi
 import Publish.Confirm (Confirmed(..), confirm, terminalCharset)
 import Publish.Decide (usableMessage)
 import Publish.Git (Git, asBytes, beforeMutation, openGit)
-import Publish.Model (Decision(..), Outcome(..), Plan, planPushAddresses, PushFailure(..))
-import Publish.Run (publishReporting)
+import Publish.Model (Decision(..), Outcome(..), Plan, planBranch, planPushAddresses, planUpstream, PushFailure(..))
+import Publish.Run (Authority(..), publishReporting)
 import Publish.Screen (compactOutcome, identities, outcomeLines, reportLines)
 import Publish.Text (Charset(..), pathBytes, showRepository, showText)
 import Purity
@@ -345,12 +345,15 @@ carryOut selected charset how message names (Confirmed inclusion decisions claim
               destination = do
                 now <- ExceptT (receivers directory (planPushAddresses plan))
                 unless (now == overlap) (throwError "Local push destination changed since preview")
-              authorize = runExceptT $ do
-                acting <- Jobs.authorize selected how OwnWorktree directory
+              reaching permit = runExceptT $ do
+                acting <- ExceptT permit
                 destination
                 Jobs.current selected directory
                 return (beforeMutation (runExceptT destination) acting)
-          outcome <- publishReporting report authorize inclusion message directory plan
+          permitted <- Jobs.authority selected how OwnWorktree directory [planBranch plan, planUpstream plan]
+          outcome <- publishReporting report permitted
+            { observing = reaching (observing permitted), allowing = reaching . allowing permitted }
+            inclusion message directory plan
           diagnostics <- reverse <$> readIORef captured
           return (outcome, diagnostics)
   finished <- withProgress "Committing and pushing" (Map.keys plans) (stateOf . fst) $ \limit start finish ->

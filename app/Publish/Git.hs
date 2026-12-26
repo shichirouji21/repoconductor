@@ -6,7 +6,7 @@ module Publish.Git
   , succeeded, complaint, readbackComplaint, git, gitAction, machineResponse, silentReply
   , asking, askingAs, askingValidatedAs, askingIfAnyAs, askingConfig, askingConfigValidated, validationContext, line, asBytes
   , observe, readAddresses
-  , Marker, referenceMarkers, fileMarkers, markerFile, fileName
+  , Marker, referenceMarkers, fileMarkers, markerFile, fileName, environmentOf
   ) where
 
 import Control.Exception (IOException, evaluate, try)
@@ -94,6 +94,10 @@ inByteLocale how = do
 materialized :: [(String, String)] -> IO [(String, String)]
 materialized pairs = pairs <$ evaluate (foldr forceVariable () pairs)
   where forceVariable (name, value) rest = foldr seq (foldr seq rest value) name
+
+-- | What this Git sees in its environment.
+environmentOf :: Git -> String -> Maybe String
+environmentOf how name = lookup name (variables how)
 
 -- | Git in a directory, with the environment of this acquisition.
 gitCommand :: Git -> FilePath -> [String] -> CreateProcess
@@ -514,7 +518,7 @@ queryFailure OpaqueFacts arguments result =
         "config" : _ -> "git config"
         _ -> "Git query"
       condition = case result of
-        LaunchFailed _ -> " could not start"
+        LaunchFailed _ -> " gave no usable answer"
         Exited ExitSuccess _ -> " returned an incomplete reply"
         Exited (ExitFailure code) _ -> " exited with status " <> C.pack (show code)
   in operation <> condition <> ": " <> machineComplaint OpaqueFacts result

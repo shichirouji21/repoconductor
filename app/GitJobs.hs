@@ -2,7 +2,7 @@
 
 -- | The target of a menu action is fixed before the first Git lookup.
 -- Filesystem checks can subsequently veto that target, never replace it.
-module GitJobs (Targets, freeze, authorize, current, discover, execute, scheduled, Check) where
+module GitJobs (Targets, freeze, authorize, authority, current, discover, execute, scheduled, Check) where
 
 import Control.Monad (unless)
 import Control.Monad.Except (ExceptT(..), runExceptT, throwError)
@@ -14,11 +14,13 @@ import qualified Data.Set as Set
 import Capture (CommandResult)
 import Concurrency (tryJob)
 import Dashboard (RepoAction(..), switchArguments)
-import GitBinding (Binding, inputs, snapshot, store, validateFor)
+import GitBinding (Binding, snapshot, store, validateFor)
+import GitEvidence (Evidence, Part(..), gather, holds, wrote)
 import GitOverlap (Overlap, keys, recursive)
 import Measure (Scope(..))
 import Publish.Git (Git, asBytes, beforeMutation, forAction, forObservation, gitAction, guardedBy)
-import Publish.Model (Trouble)
+import Publish.Model (Ref, Trouble)
+import Publish.Run (Authority(..), Write(..))
 import Tags.Format (Stamp)
 import qualified Taggy
 
@@ -63,15 +65,18 @@ target (Targets selected) path = Map.findWithDefault (Left "No such selection") 
 current :: Targets -> FilePath -> Check ()
 current selected path = ExceptT $ either (return . Left) (\(Target _ check _) -> check) (target selected path)
 
+-- | Permission to look, and to take part in the plan for a batch. It does not
+-- cover a write: see 'authority'.
 authorize :: Targets -> Git -> Scope -> FilePath -> Check Git
-authorize selected acquired scope path = do
-  Target binding check refusal <- ExceptT (return (target selected path))
+authorize selected = authorizeWhile selected (return (Right ()))
+
+-- The condition holds around every Git call that is made with the result.
+authorizeWhile :: Targets -> IO (Either Trouble ()) -> Git -> Scope -> FilePath -> Check Git
+authorizeWhile selected condition acquired scope path = do
+  Target binding owner refusal <- ExceptT (return (target selected path))
+  let check = owner >>= either (return . Left) (const condition)
   ExceptT check
-  before <- ExceptT (inputs binding)
   let guarded = guardedBy check acquired
-      unchanged = runExceptT $ do
-        now <- ExceptT (inputs binding)
-        unless (before == now) (throwError "Git branch, index or destination settings changed during the check")
   looking <- liftIO (forObservation guarded)
   observed <- liftIO (validateFor scope looking path binding)
   case observed of
@@ -79,7 +84,46 @@ authorize selected acquired scope path = do
     Right () -> return ()
   acting <- ExceptT (forAction guarded path)
   ExceptT check
-  return (beforeMutation unchanged acting)
+  return acting
+
+-- | Permission for the writes of one job that has been admitted. The evidence
+-- is taken before the first question and stays the measure for the whole job.
+-- Asking again adds an answer, but it never replaces what went before.
+authority :: Targets -> Git -> Scope -> FilePath -> [Ref] -> IO Authority
+authority selected how scope path references = do
+  slot <- newIORef Nothing
+  let evidence :: Check Evidence
+      evidence = liftIO (readIORef slot) >>= maybe begin return
+      begin = do
+        Target binding owner _ <- ExceptT (return (target selected path))
+        ExceptT owner
+        looking <- liftIO (forObservation (guardedBy owner how))
+        first <- ExceptT (gather looking path binding references)
+        liftIO (writeIORef slot (Just first))
+        return first
+      -- A mismatch stays, even if the files return to what they were.
+      sticky result = do
+        case (result, target selected path) of
+          (Left why, Right (Target _ _ refusal)) -> writeIORef refusal (Just why)
+          _ -> return ()
+        return result
+      held parts = runExceptT (evidence >>= ExceptT . holds parts) >>= sticky
+      -- Only an own write to the index depends on the index.
+      permit = runExceptT (evidence >> authorizeWhile selected (held [Settings, Checkout, References]) how scope path)
+      written write = case write of
+        IndexWrite -> [Index]
+        CommitWrite -> [Index, References]
+        PushWrite -> [References]
+      required write = case write of
+        PushWrite -> []
+        _ -> [Index]
+  return Authority
+    { observing = permit
+    , allowing = \write -> fmap (beforeMutation (held (required write))) <$> permit
+    , wroteTo = \write -> do
+        settled <- runExceptT (evidence >>= ExceptT . wrote (written write)) >>= sticky
+        either (const (return ())) (writeIORef slot . Just) settled
+    }
 
 scopeFor :: RepoAction -> Scope
 scopeFor Fetch = OwnRepository
@@ -95,7 +139,8 @@ discover selected how action path = do
 
 execute :: Targets -> Git -> RepoAction -> FilePath -> Overlap -> Check CommandResult
 execute selected how action path expected = do
-  acting <- authorize selected how (scopeFor action) path
+  permitted <- liftIO (authority selected how (scopeFor action) path [])
+  acting <- ExceptT (observing permitted)
   local <- liftIO (forObservation acting)
   now <- ExceptT (recursive local path action)
   unless (expected == now) (throwError "The repositories this action can change have changed")

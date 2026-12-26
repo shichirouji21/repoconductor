@@ -22,6 +22,7 @@ import System.IO (hClose)
 import System.Posix.Files (createSymbolicLink, setFileMode)
 import System.Posix.Signals (sigKILL, signalProcess)
 import System.Process
+import qualified EvidenceTests
 import qualified OverlapTests
 import Publish.Decide
 import Publish.Git hiding (git)
@@ -37,7 +38,7 @@ import Test.Tasty.HUnit
 
 sandboxTests :: TestTree
 sandboxTests = testGroup "sandbox"
-  [ OverlapTests.tests, tagStoreTests, tagProcessTests, harnessTests, writeFreeTests, operationTests, placeTests, upstreamTests, contentTests, nameTests
+  [ OverlapTests.tests, EvidenceTests.tests, tagStoreTests, tagProcessTests, harnessTests, writeFreeTests, operationTests, placeTests, upstreamTests, contentTests, nameTests
   , commitTests, recheckTests, heldBackTests, pushTests ]
 
 -- ---------------------------------------------------------------------------
