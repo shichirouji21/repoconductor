@@ -12,6 +12,7 @@ import qualified Data.ByteString.Char8 as C
 import qualified Dashboard as Dashboard
 import Data.Either (isLeft)
 import Data.List (isInfixOf)
+import Foreign.C.Types (CInt(..))
 import GHC.Clock (getMonotonicTime)
 import Publish.Git (complaint, readbackComplaint)
 import Publish.Text (Charset(Utf8))
@@ -24,10 +25,11 @@ import System.IO (hFlush, stdin, stderr, stdout)
 import System.Posix.IO (FdOption(CloseOnExec), OpenMode(ReadWrite), closeFd, defaultFileFlags, dupTo, openFd, queryFdOption, setFdOption, stdInput)
 import System.Posix.Resource
 import System.Posix.Process (getParentProcessID)
-import System.Posix.Signals (Handler(Ignore), installHandler, nullSignal, sigCHLD, sigHUP, sigKILL, sigTERM, signalProcess)
+import System.Posix.Files (createSymbolicLink)
+import System.Posix.Signals (Handler(Ignore), installHandler, nullSignal, sigCHLD, sigHUP, sigKILL, sigTERM, signalProcess, signalProcessGroup)
 import System.Posix.Terminal (getTerminalAttributes, getTerminalName)
 import System.Posix.Types (Fd(..), ProcessID)
-import System.Process (CreateProcess(..), proc)
+import System.Process (CreateProcess(..), ProcessHandle, createProcess, getPid, proc, waitForProcess)
 import System.Timeout (timeout)
 import Terminal (Terminal, interrupt, onTerminal, waitExit, waitFor)
 import Test.Tasty
@@ -264,8 +266,20 @@ captureTests = testGroup "capture"
           doesFileExist (root </> "needs-cleanup") >>= (@?= not responsive)
           alive <- try (signalProcess nullSignal pid) :: IO (Either IOException ())
           assertBool "the direct child was reaped" (isLeft alive)
-  , testCase "ordinary exit leaves a passive Git pipe holder to finish" $
+  , testCase "a successful exit leaves a passive Git pipe holder to finish" $
       withSandbox (writerAfterExit OrdinaryExit)
+  , testCase "a failed exit waits for the writer it left behind" $
+      withSandbox (writerAfterExit FailedSettles)
+  , testCase "a failed exit with a writer that stays is not settled, and the writer is left alone" $
+      withSandbox (writerAfterExit FailedStays)
+  , testCase "a writer that stays without holding a pipe is not settled either" $
+      withSandbox (writerAfterExit FailedSilent)
+  , testCase "cancelling while a failed exit is observed retires the writer" $
+      withSandbox (writerAfterExit CancelLook)
+  , testCase "a failed query waits for nobody" $
+      withSandbox (writerAfterExit FailedQuery)
+  , testCase "the group of an ended child is listed by state, whatever its members are called" $
+      withSandbox groupListing
   , testCase "cancelling Git retires a writer after its responsive leader exits" $
       withSandbox (writerAfterExit CancelCapture)
   , testCase "a TERM handler can still write to both pipes while cleaning up" $
@@ -353,7 +367,7 @@ captureTests = testGroup "capture"
           waitGone ids
   ]
 
-data Ending = OrdinaryExit | CancelCapture | ReportCleanup | FloodCleanup | SilentCleanup | CancelDrain | ChildSignal
+data Ending = OrdinaryExit | FailedSettles | FailedStays | FailedSilent | CancelLook | FailedQuery | CancelCapture | ReportCleanup | FloodCleanup | SilentCleanup | CancelDrain | ChildSignal
   deriving Eq
 
 -- A real writer ignores TERM and records the change of parent while still
@@ -379,24 +393,30 @@ writerAfterExit ending sandbox = do
         [ "trap - PIPE"
         , "trap ': > term-received; " ++ report ++ "sleep .2; : > cleaned; exit 67' TERM"
         , "if test \"$3\" = flood; then dd bs=1 count=6 of=prefix 2>/dev/null || exit 83; fi"
-        , "\"$1\" --capture-host writer +RTS -N1 -RTS &"
+        , "if test \"$2\" = silent; then \"$1\" --capture-host writer +RTS -N1 -RTS >/dev/null 2>&1 &"
+        , "else \"$1\" --capture-host writer +RTS -N1 -RTS & fi"
         , "printf '%s %s\\n' \"$$\" \"$!\" > child-pids.tmp && mv child-pids.tmp child-pids"
         , "if test \"$2\" = wait; then wait; exit 99; fi"
         , "count=0"
         , "while [ ! -f finish ] && [ ! -f release ] && [ \"$count\" -lt 400 ]; do count=$((count+1)); sleep .02; done"
         , "test -f finish || exit 98"
         , "if test \"$2\" = signal; then kill -KILL \"$$\"; fi"
+        , "if test \"$2\" = succeed; then exit 0; fi"
         , "exit 67" ]
       mode = case ending of
+        OrdinaryExit -> "succeed"
+        FailedSilent -> "silent"
         ChildSignal -> "signal"
         SilentCleanup -> "wait"
         ReportCleanup -> "wait"
         FloodCleanup -> "wait"
         _ -> "exit"
       command = fixtureCommand sandbox "/bin/sh" ["-c", script, "sh", self, mode, if ending == FloodCleanup then "flood" else ""]
-  flip finally settle $ withAsync (capture (Feed payload) Diagnostics command) $ \job -> do
+      kept = if ending == FailedQuery then MachineStdout else Diagnostics
+      stays = ending `elem` [FailedStays, FailedSilent]
+  flip finally settle $ withAsync (try (capture (Feed payload) kept command)) $ \job -> do
     mapM_ (waitForFile sandbox) ["child-pids", "writer-ready"]
-    ids@[leader, _] <- readPids sandbox
+    ids@[leader, writer] <- readPids sandbox
     mapM_ (\pid -> exists pid >>= assertBool "participant must be live") ids
     let interruptJob = do
           within "cancel capture" (cancel job)
@@ -420,20 +440,81 @@ writerAfterExit ending sandbox = do
         writeFile (root </> "finish") ""
         waitGone [leader]
         interruptJob
+      CancelLook -> do
+        writeFile (root </> "finish") ""
+        waitForFile sandbox "writer-outlived-leader"
+        interruptJob
+        doesFileExist (root </> "term-received") >>= (@?= False)
+      _ | stays -> do
+        writeFile (root </> "finish") ""
+        begun <- getMonotonicTime
+        outcome <- within "an unsettled exit" (wait job)
+        ended <- getMonotonicTime
+        assertBool "gave up early" (ended - begun >= 2)
+        case outcome of
+          Left (LostChild _ (Just result)) -> void (expectExit (ExitFailure 67) result)
+          other -> assertFailure ("taken for settled: " ++ show other)
+        exists writer >>= assertBool "the writer was stopped"
+      FailedSettles -> do
+        writeFile (root </> "finish") ""
+        waitForFile sandbox "writer-outlived-leader"
+        release
+        outcome <- within "settlement after the writer" (wait job)
+        doesFileExist (root </> "late-write") >>= (@?= True)
+        exists writer >>= (@?= False)
+        void (expectExit (ExitFailure 67) =<< settledResult outcome)
       _ -> do
         writeFile (root </> "finish") ""
-        commandResult <- within "direct child settlement" (wait job)
+        begun <- getMonotonicTime
+        commandResult <- within "direct child settlement" (wait job) >>= settledResult
+        ended <- getMonotonicTime
         case ending of
+          FailedQuery -> do
+            void (expectExit (ExitFailure 67) commandResult)
+            assertBool "a query waited for a process that cannot write" (ended - begun < 1.5)
           OrdinaryExit -> do
-            output <- expectExit (ExitFailure 67) commandResult
+            output <- expectExit ExitSuccess commandResult
             streamEnd (capturedOut output) @?= PipeStillOpen
           _ -> void $ expectExit (ExitFailure (negate (fromIntegral sigKILL))) commandResult
     exists leader >>= (@?= False)
     waitForFile sandbox "writer-outlived-leader"
     release
     waitGone ids
-    let expected = ending `elem` [OrdinaryExit, CancelDrain]
+    let expected = ending `elem` [OrdinaryExit, CancelDrain, FailedSettles, FailedStays, FailedSilent, FailedQuery]
     doesFileExist (root </> "late-write") >>= (@?= expected)
+  where
+    settledResult :: Either LostChild CommandResult -> IO CommandResult
+    settledResult = either (assertFailure . show) return
+
+foreign import ccall "repoconductor_group_others" groupOthers :: CInt -> IO CInt
+
+-- | One child in its own group that this test alone waits for. The member has a name that looks like the fields of a
+-- process that is dead, and it is stopped, which is not the same as gone.
+groupListing :: Sandbox -> Assertion
+groupListing sandbox = do
+  let root = sandboxRoot sandbox
+      name = "a) Z 1 1"
+      launch body = createProcess (fixtureCommand sandbox "/bin/sh" ["-c", body]) { new_session = True } >>= \(_, _, _, child) -> return child
+      number :: ProcessHandle -> IO CInt
+      number child = getPid child >>= maybe (assertFailure "no child") (return . fromIntegral)
+      answers what child wanted = eventually what $ do
+        found <- number child >>= groupOthers
+        return (if found == wanted then Just () else Nothing)
+  createSymbolicLink "/bin/sleep" (root </> name)
+  alone <- launch "while [ ! -f go ]; do sleep .02; done; exit 3"
+  number alone >>= groupOthers >>= (@?= -1)
+  writeFile (root </> "go") ""
+  answers "a child that ended alone" alone 0
+  gone <- number alone
+  waitForProcess alone >>= (@?= ExitFailure 3)
+  groupOthers gone >>= (@?= -1)
+  crowd <- launch ("\"./" ++ name ++ "\" 20 & kill -STOP $!; echo $! > member; exit 3")
+  flip finally (waitForProcess crowd) $ do
+    answers "a stopped member" crowd 1
+    -- The leader is not waited for yet, so the group is still this test's own.
+    number crowd >>= signalProcessGroup sigKILL . fromIntegral
+    answers "nobody but the ended child" crowd 0
+  forM_ [-1, 0, 1] $ \nobody -> groupOthers nobody >>= (@?= -1)
 
 runShell :: Sandbox -> StdoutMode -> String -> IO CommandResult
 runShell sandbox mode script = capture IsolatedInput mode (fixtureCommand sandbox "/bin/sh" ["-c", script])

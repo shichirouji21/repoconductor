@@ -1,14 +1,16 @@
 {-# LANGUAGE ScopedTypeVariables #-}
 
-module Concurrency (jobLimit, runBounded, runExclusive, tryJob) where
+module Concurrency (jobLimit, Job(..), runBatch, runBounded, runExclusive, tryJob) where
 
 import Control.Concurrent (getNumCapabilities)
-import Control.Concurrent.Async (async, cancel, mapConcurrently_, waitAny)
-import Control.Exception (SomeAsyncException, SomeException, fromException, mask, onException, tryJust, uninterruptibleMask_)
+import Control.Concurrent.Async (async, cancel, mapConcurrently_, waitAnyCatch, waitCatch)
+import Control.Exception (SomeAsyncException, SomeException, fromException, mask, onException, throwIO, tryJust, uninterruptibleMask_)
 import Data.IORef (newIORef, readIORef, writeIORef)
 import Data.List (sortOn)
+import Data.Maybe (catMaybes)
 import qualified Data.Set as Set
 import Data.Set (Set)
+import Capture (LostChild(..))
 
 jobLimit :: IO Int
 jobLimit = max 4 . (* 2) <$> getNumCapabilities
@@ -21,32 +23,75 @@ tryJob action = tryJust synchronous action
       Just _  -> Nothing
       Nothing -> Just "Unexpected failure while running this job"
 
+-- | The part of one repository in a batch.
+data Job k owner a = Job
+  { jobKey     :: k
+  , jobPrimary :: Maybe owner           -- ^ jobs with the same one keep their order
+  , jobClaims  :: Set owner             -- ^ no two running jobs have one in common
+  , jobWork    :: IO (a, Maybe String)  -- ^ its outcome, and a reason why nothing may be started after it
+  , jobStopped :: Bool -> IO a          -- ^ what to say if it did not end by itself; whether it had started
+  }
+
 runBounded :: Int -> [(k, IO a)] -> (k -> IO ()) -> (k -> Either String a -> IO ()) -> IO [(k, Either String a)]
 runBounded limit jobs = runExclusive limit [(k, Nothing :: Maybe (), Set.empty, job) | (k,job) <- jobs]
 
--- | One coordinator owns the waiting list. No worker waits with a slot or
--- a partial claim. Keep siblings in order while skipping blocked work.
+-- | For jobs that change nothing, so that there is nothing to say when they have to stop.
 runExclusive
   :: Ord owner => Int -> [(k, Maybe owner, Set owner, IO a)]
   -> (k -> IO ()) -> (k -> Either String a -> IO ()) -> IO [(k, Either String a)]
-runExclusive limit jobs onStart onFinish = mask $ \restore -> do
+runExclusive limit jobs onStart onFinish = do
+  (results, reasons) <- runBatch limit
+    [ Job key primary claims ((\value -> (Just value, Nothing)) <$> action) (const (return Nothing))
+    | (key, primary, claims, action) <- jobs ]
+    onStart (\key -> mapM_ (onFinish key) . sequence)
+  case reasons of
+    why : _ -> throwIO (LostChild why Nothing)
+    [] -> return [(key, value) | (key, result) <- results, Just value <- [sequence result]]
+
+-- | One coordinator owns the waiting list. No worker waits with a slot or
+-- a partial claim. Keep siblings in order while skipping blocked work.
+--
+-- When a job gives a reason, no further one is started, the running ones are
+-- stopped and waited for, and every job still has an outcome. Its claims are
+-- never given to another job.
+runBatch
+  :: Ord owner => Int -> [Job k owner a]
+  -> (k -> IO ()) -> (k -> Either String a -> IO ()) -> IO ([(k, Either String a)], [String])
+runBatch limit jobs onStart onFinish = mask $ \restore -> do
   running <- newIORef []
-  let run (key, _, _, action) = do
-        onStart key
-        answer <- tryJob action
-        onFinish key answer
-        return (key,answer)
+  let run job = do
+        onStart (jobKey job)
+        answer <- tryJob (jobWork job)
+        onFinish (jobKey job) (fst <$> answer)
+        return answer
       pump pending active busy results = do
         writeIORef running (map fst active)
         case if length active < max 1 limit then ready busy pending else Nothing of
-          Just ((ordinal,job@(_,_,claims,_)),rest) -> do
-            worker <- async (restore ((,) ordinal <$> run job))
-            pump rest ((worker,claims):active) (Set.union claims busy) results
-          Nothing | null active -> return (map snd (sortOn fst results))
+          Just (item@(_,job),rest) -> do
+            worker <- async (restore (run job))
+            pump rest ((worker,item):active) (Set.union (jobClaims job) busy) results
+          Nothing | null active -> finished results []
           Nothing -> do
-            (worker,answer) <- restore (waitAny (map fst active))
+            (worker,outcome) <- restore (waitAnyCatch (map fst active))
             let remaining = filter ((/= worker) . fst) active
-            pump pending remaining (Set.unions (map snd remaining)) (answer:results)
+            ended <- concat <$> mapM (settle outcome . snd) (filter ((== worker) . fst) active)
+            case catMaybes [why | (_,why) <- ended] of
+              [] -> pump pending remaining (Set.unions (map (jobClaims . snd . snd) remaining)) (map fst ended ++ results)
+              reasons -> halt pending remaining (map fst ended ++ results) reasons
+      halt pending active results reasons = do
+        stop
+        ended <- concat <$> mapM (\(worker,item) -> waitCatch worker >>= \outcome -> settle outcome item) active
+        never <- mapM (described False) pending
+        finished (map fst ended ++ never ++ results) (reasons ++ catMaybes [why | (_,why) <- ended])
+      -- Any other failure of a worker is one of the whole batch.
+      settle (Right answer) (ordinal,job) =
+        return [((ordinal,(jobKey job,fst <$> answer)), either (const Nothing) snd answer)]
+      settle (Left problem) item
+        | Just (LostChild why _) <- fromException problem = (\outcome -> [(outcome,Just why)]) <$> described True item
+        | Just (_ :: SomeAsyncException) <- fromException problem = (\outcome -> [(outcome,Nothing)]) <$> described True item
+        | otherwise = throwIO problem
+      described started (ordinal,job) = (\outcome -> (ordinal,(jobKey job,outcome))) <$> tryJob (jobStopped job started)
+      finished results reasons = return (map snd (sortOn fst results), reasons)
       -- Stop admission before sending cancellation. A slow Git grace period
       -- must not keep another worker from receiving its cancellation.
       stop = uninterruptibleMask_ $ readIORef running >>= mapConcurrently_ cancel
@@ -55,7 +100,7 @@ runExclusive limit jobs onStart onFinish = mask $ \restore -> do
     ready busy = findJob Set.empty []
       where
         findJob _ _ [] = Nothing
-        findJob blocked skipped (item@(_,(_,primary,claims,_)):rest)
-          | maybe False (`Set.member` blocked) primary || not (Set.disjoint claims busy) =
-              findJob (maybe blocked (`Set.insert` blocked) primary) (item:skipped) rest
+        findJob blocked skipped (item@(_,job):rest)
+          | maybe False (`Set.member` blocked) (jobPrimary job) || not (Set.disjoint (jobClaims job) busy) =
+              findJob (maybe blocked (`Set.insert` blocked) (jobPrimary job)) (item:skipped) rest
           | otherwise = Just (item, reverse skipped ++ rest)

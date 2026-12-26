@@ -4,7 +4,7 @@ module BindingTests (bindingTests, admissionTests) where
 
 import Control.Concurrent.Async (cancel, wait, waitCatch, withAsync)
 import Control.Concurrent.MVar
-import Control.Exception (finally)
+import Control.Exception (finally, throwIO)
 import Control.Monad (forM_, void, when)
 import qualified Data.ByteString as B
 import qualified Data.ByteString.Char8 as C
@@ -17,7 +17,8 @@ import System.Info (os)
 import System.Timeout (timeout)
 import Test.Tasty
 import Test.Tasty.HUnit
-import Concurrency (runExclusive)
+import Capture (LostChild(..))
+import Concurrency (Job(..), runBatch, runExclusive)
 import Fixtures (moveSubmodule, withSubmodule)
 import GitBinding (pathReply)
 import Sandbox
@@ -52,6 +53,22 @@ admissionTests = testGroup "Git admission"
         map snd (drop 1 outcomes) @?= [Right 'B',Right 'C']
         assertBool "the failure vanished" (any (isLeft . snd) (take 1 outcomes))
       readIORef live >>= (@?= Set.empty)
+  , testCase "a job that cannot be settled ends the batch, and every job still has an outcome" $
+      forM_ [False,True] $ \thrown -> do
+        gate <- newEmptyMVar :: IO (MVar ())
+        busy <- newEmptyMVar
+        begun <- newIORef []
+        let said started = return (if started then "stopped" else "never" :: String)
+            job key claim work = Job key (Just claim) (Set.singleton claim) work said
+            lose | thrown = throwIO (LostChild "is unsure" Nothing)
+                 | otherwise = return ("lost",Just "is unsure")
+            jobs = [ job 'a' 1 (return ("done",Nothing)), job 'b' (2::Int) (takeMVar busy >> lose), job 'c' 2 (return ("sibling",Nothing))
+                   , job 'd' 3 (putMVar busy () >> takeMVar gate >> return ("late",Nothing)), job 'e' 4 (return ("fifth",Nothing)) ]
+        (outcomes,reasons) <- maybe (assertFailure "the batch did not end") return =<< timeout 5000000
+          (runBatch 2 jobs (\key -> atomicModifyIORef' begun (\keys -> (key:keys,()))) (\_ _ -> return ()))
+        outcomes @?= [('a',Right "done"),('b',Right (if thrown then "stopped" else "lost")),('c',Right "never"),('d',Right "stopped"),('e',Right "never")]
+        reasons @?= ["is unsure"]
+        reverse <$> readIORef begun >>= (@?= "abd")
   , testCase "interrupting a batch stops admission before cleanup and permits fresh work" $ do
       ready <- newEmptyMVar
       gate <- newEmptyMVar :: IO (MVar ())

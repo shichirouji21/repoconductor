@@ -5,7 +5,7 @@
 module InterruptTests (interruptTests) where
 
 import Control.Exception (IOException, finally, onException, throwIO, try)
-import Control.Monad (forM, forM_, void, when)
+import Control.Monad (forM, forM_, unless, void, when)
 import qualified Data.ByteString as B
 import qualified Data.ByteString.Char8 as C
 import Data.List (sort)
@@ -27,7 +27,130 @@ interruptTests :: TestTree
 interruptTests = testGroup "Git interruption"
   [ testCase "a signalled Pull leaves the next worktree eligible" $ withSandbox childFailure
   , testCase "Ctrl-C stops both foreground commits and never admits the queued one" $ withSandbox batchFailure
+  , testCase "a failed push is not over before the receiver it left behind" $ withSandbox (leftBehind True)
+  , testCase "a receiver that stays ends the batch and is not stopped" $ withSandbox (leftBehind False)
+  , testCase "a failed Fetch that leaves a process in its group ends the batch with its report" $ withSandbox (stranger True)
+  , testCase "a successful Fetch leaves such a process alone" $ withSandbox (stranger False)
   ]
+
+-- | The receiver is Git's own, and the push goes to a branch of a repository that is selected as well. Only the reply
+-- to the sender is damaged. So the sender fails while its receiver is still in a hook and has the ref to move.
+leftBehind :: Bool -> Sandbox -> Assertion
+leftBehind settles box = do
+  sender <- newRepo box "a"
+  receiver <- newRepo box "b"
+  other <- newRepo box "c"
+  program <- productExecutable
+  let src = repoPath sender
+      dst = repoPath receiver
+      far = repoPath other
+      root = sandboxRoot box
+      git = fixtureGit box
+      tool name = writeProgram (root </> "bin" </> name)
+      waiting file = "n=0; while [ ! -f \"$root/" ++ file ++ "\" ] && [ $n -lt 1500 ]; do n=$((n+1)); sleep .02; done"
+      environment = productEnvironment box
+      report = root </> "said"
+      launch = "stty rows 50 cols 150; \"$@\" 2> " ++ show report ++ "; echo \"ended $?\"; IFS= read -r line"
+      release = writeFile (root </> "release") ""
+      state = mapM (\path -> (,) <$> git path ["rev-parse","HEAD"] <*> git path ["status","--porcelain"]) [dst,far]
+      topic = git dst ["rev-parse","topic"]
+  void $ git src ["remote","add","peer",dst]
+  void $ git src ["push","-q","--set-upstream","peer","main:refs/heads/topic"]
+  void $ git src ["config","push.default","upstream"]
+  void $ git src ["config","remote.peer.receivepack","damaged"]
+  tool "damaged" ["#!/bin/sh", "root=$HOME/..", "\"$root/bin/real-git\" receive-pack \"$@\" | \"$root/bin/cut-off\""]
+  tool "cut-off" [ "#!/bin/sh", "root=$HOME/.."
+    , "while :; do", "  size=$(dd bs=1 count=4 2>/dev/null); printf %s \"$size\"; [ \"$size\" != 0000 ] || break"
+    , "  dd bs=1 count=$((0x$size - 4)) 2>/dev/null; done"
+    , waiting "held", "printf zzzz; exec cat >/dev/null" ]
+  writeHook (dst </> ".git") "update" ["root=$HOME/..", ": > \"$root/held\"", waiting "release", "echo 'receiver done' >> \"$root/order\""]
+  -- The independent commit is held as well, and has to be stopped if the batch cannot go on.
+  unless settles $ writeHook (far </> ".git") "pre-commit" ["root=$HOME/..", ": > \"$root/far\"", waiting "never"]
+  installGitWrapper box
+    [ "case \"$1\" in update-index|commit|push) echo \"${PWD##*/} $1\" >> \"$root/order\";; esac"
+    , "if [ \"$1\" = push ] && [ \"${PWD##*/}\" = a ]; then"
+    , "  \"$root/bin/git-recorder\" \"$@\"; status=$?; : > \"$root/failed\"; exit \"$status\"; fi" ]
+  forM_ [src,dst,far] $ \path -> write path "a" "changed\n"
+  before <- topic
+  untouched <- state
+  requireSafeRepositories box environment (scanRoot box)
+  flip finally (release >> writeFile (root </> "never") "") $
+    onTerminal environment root "/bin/sh" (["-c",launch,"sh",program,"--path",scanRoot box] ++ options) $ \terminal -> do
+      menu terminal
+      preview <- ask terminal "held"
+      assertBool (show preview) ("Will be changed (3):" `elem` preview)
+      send terminal "y"
+      marker terminal (root </> "failed")
+      topic >>= (@?= before)
+      if settles then do
+        -- Longer than the pipes are waited for, and well within the time for the receiver.
+        quietFor terminal 500
+        release
+        menu terminal
+        moved <- topic
+        assertBool "the receiver did not go on after its sender" (moved /= before)
+        settled terminal ["a | Commit & Push | err"]
+        order <- C.lines <$> B.readFile (root </> "order")
+        let steps = dropWhile (/= "a push") order
+        filter (\step -> step == "receiver done" || "b " `B.isPrefixOf` step) steps @?= ["receiver done","b commit","b push"]
+        forM_ [dst,far] $ \path -> do
+          new <- git path ["rev-parse","HEAD"]
+          git path ["rev-parse","origin/main"] >>= (@?= new)
+        send terminal "q"
+        waitFor terminal "ended 0"
+      else do
+        marker terminal (root </> "far")
+        waitFor terminal "ended 1"
+        topic >>= (@?= before)
+        said <- B.readFile report
+        forM_ [ "RepoConductor stops here. It cannot tell whether a process that Git started is still writing"
+              , "push failed, remote state unknown", "bad line length character: zzzz"
+              , "not started, nothing was changed: the batch had to stop"
+              , "commit outcome unknown, no push", "interrupted, because the batch had to stop" ] $ \text ->
+          assertBool (C.unpack said) (text `B.isInfixOf` said)
+        order <- C.lines <$> B.readFile (root </> "order")
+        filter ("b " `B.isPrefixOf`) order @?= []
+        state >>= (@?= untouched)
+        -- It was still able to write, so the batch was right to stop. And nobody had stopped it.
+        release
+        eventually "the receiver's own end" $ (\now -> if now /= before then Just () else Nothing) <$> topic
+      waitLineRead terminal
+      echoing terminal >>= (@?= True)
+      send terminal "\r"
+
+-- | A process that nobody can explain, next to a Fetch that really worked before it reported a failure or a success.
+stranger :: Bool -> Sandbox -> Assertion
+stranger failing box = do
+  repo <- newRepo box "one"
+  program <- productExecutable
+  advanceRemote box repo "new\n"
+  let path = repoPath repo
+      root = sandboxRoot box
+      environment = productEnvironment box
+      launch = "stty rows 40 cols 150; \"$@\" 2> \"$HOME/../said\"; echo \"ended $?\"; IFS= read -r line"
+  installGitWrapper box
+    [ "if [ \"$1\" = fetch ]; then \"$root/bin/git-recorder\" \"$@\" || exit $?"
+    , "  ( n=0; while [ ! -f \"$root/release\" ] && [ $n -lt 1000 ]; do n=$((n+1)); sleep .02; done; : > \"$root/over\" ) >/dev/null 2>&1 &"
+    , if failing then "  echo 'fatal: late' >&2; exit 71; fi" else "  exit 0; fi" ]
+  requireSafeRepositories box environment (scanRoot box)
+  flip finally (writeFile (root </> "release") "") $
+    onTerminal environment root "/bin/sh" ["-c",launch,"sh",program,"--path",scanRoot box,"--no-startup-refresh"] $ \terminal -> do
+      menu terminal
+      send terminal "a" >> waitFor terminal "(F)etch" >> waitKeyRead terminal
+      send terminal "f"
+      if failing then do
+        waitFor terminal "ended 1"
+        said <- B.readFile (root </> "said")
+        forM_ ["RepoConductor stops here. It cannot tell whether","one | Fetch | err","fatal: late","Exited with status 71"] $ \text ->
+          assertBool (C.unpack said) (text `B.isInfixOf` said)
+      else menu terminal >> rowOf terminal "one" >>= (@?= ["one","main","behind","1"]) . take 4 >> send terminal "q" >> waitFor terminal "ended 0"
+      new <- fixtureGit box (repoRemote repo) ["rev-parse","main"]
+      fixtureGit box path ["rev-parse","origin/main"] >>= (@?= new)
+      doesFileExist (root </> "over") >>= (@?= False)
+      writeFile (root </> "release") ""
+      eventually "the process that was left alone" $ (\there -> if there then Just () else Nothing) <$> doesFileExist (root </> "over")
+      waitLineRead terminal
+      send terminal "\r"
 
 -- The first two names share refs. The third is independent.
 three :: Sandbox -> IO (Repo, FilePath, Repo)

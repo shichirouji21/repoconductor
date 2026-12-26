@@ -25,7 +25,7 @@ import System.IO (hFlush, hPutStr, stderr, stdout)
 import System.IO.Error (eofErrorType, mkIOError)
 import System.Process (CreateProcess(..), proc, shell, waitForProcess, withCreateProcess)
 import Capture
-import Concurrency (jobLimit, runBounded, runExclusive)
+import Concurrency (Job(..), jobLimit, runBatch, runBounded)
 import qualified GitJobs as Jobs
 import GitOverlap (receivers)
 import qualified GitPolicy
@@ -189,18 +189,35 @@ runBuiltIn charset selected action paths =
         preflight path result = case outcome result of
           Left why -> finish path (Right (refused why))
           Right _ -> return ()
-        ready path how overlap = Jobs.scheduled selected False path overlap $ do
-          resultOfGit <- runExceptT (Jobs.execute selected how action path overlap)
-          return (either refused (credentialAdvice . commandReport charset (actionName action)) resultOfGit)
+        ready path how overlap = Jobs.scheduled selected False path overlap
+          (reportingLoss charset (actionName action) $ do
+            resultOfGit <- runExceptT (Jobs.execute selected how action path overlap)
+            return (either refused (credentialAdvice . commandReport charset (actionName action)) resultOfGit))
+          (return . stoppedReport charset (actionName action))
     prepared <- runBounded limit [(p,prepare p) | p <- paths] (const (return ())) preflight
     let failures = [(p,Right (refused why)) | (p,result) <- prepared, Left why <- [outcome result]]
         admitted = [ready p how overlap | (p,result) <- prepared, Right (how,overlap) <- [outcome result]]
-    finished <- runExclusive limit admitted start finish
+    (finished, reasons) <- runBatch limit admitted start finish
     -- Both lists use the original Map keys. Preflight failures are already
     -- settled and never consume an execution slot.
-    return (sortOn fst (failures ++ finished))
+    return (sortOn fst (failures ++ finished), reasons)
   where
     label = case action of Fetch -> "Fetching"; Pull -> "Pulling"; _ -> "Switching"
+
+-- | A command that has ended may have left somebody behind who still writes. Keep its report, and hand on the reason
+-- why nothing may be started now.
+reportingLoss :: Charset -> String -> IO Report -> IO (Report, Maybe String)
+reportingLoss charset label work = ((\report -> (report, Nothing)) <$> work) `catch` \(LostChild why known) ->
+  return (maybe (troubleReport charset label (pathBytes ("RepoConductor " ++ why))) (withCause why . commandReport charset label) known, Just why)
+  where
+    withCause why report = report { summary = line : summary report, detail = detail report ++ [line]
+                                  , explanations = operationCause line : explanations report }
+      where line = "RepoConductor " ++ why
+
+stoppedReport :: Charset -> String -> Bool -> Report
+stoppedReport charset label started = troubleReport charset label $
+  if started then "Interrupted, because the batch had to stop. What it changed is not known"
+             else "Not started, because the batch had to stop"
 
 credentialAdvice :: Report -> Report
 credentialAdvice report
@@ -228,15 +245,15 @@ isEnter char = char == '\r' || char == '\n'
 
 -- | The live map and renderer belong to this pass. Settled rows use the saved results.
 runWithProgress
-  :: String -> [FilePath] -> (a -> JobState) -> (FilePath -> IO a)
+  :: String -> [FilePath] -> (a -> JobState) -> (Bool -> a) -> (FilePath -> IO (a, Maybe String))
   -> ConductorStateT [(FilePath, Either String a)]
-runWithProgress label targets jobState work =
+runWithProgress label targets jobState stopped work =
   withProgress label targets jobState $ \limit start finish ->
-    runBounded limit [(p,work p) | p <- targets] start finish
+    runBatch limit [Job p (Nothing :: Maybe ()) Set.empty (work p) (return . stopped) | p <- targets] start finish
 
 withProgress
   :: String -> [FilePath] -> (a -> JobState)
-  -> (Int -> (FilePath -> IO ()) -> (FilePath -> Either String a -> IO ()) -> IO [(FilePath, Either String a)])
+  -> (Int -> (FilePath -> IO ()) -> (FilePath -> Either String a -> IO ()) -> IO ([(FilePath, Either String a)], [String]))
   -> ConductorStateT [(FilePath, Either String a)]
 withProgress label targets jobState schedule
   | null targets = return []
@@ -251,12 +268,12 @@ withProgress label targets jobState schedule
         lost <- newIORef Nothing
         let drawing = renderLoop label live `catch` \problem ->
               writeIORef lost (Just ("could not draw the dashboard (" ++ show (problem :: IOException) ++ ")"))
-        (settledJobs, trouble) <- whileBusy $ withAsync drawing $ \renderer -> do
+        ((settledJobs, reasons), trouble) <- whileBusy $ withAsync drawing $ \renderer -> do
           link renderer
           schedule limit
             (\path -> set path JobRunning) (\path -> set path . either JobErr jobState)
         undrawn <- readIORef lost
-        return (settledJobs, catMaybes [undrawn, trouble])
+        return (settledJobs, take 1 reasons ++ catMaybes [undrawn, trouble])
       mapM_ (unsafe . Just) troubles
       return results
 
@@ -379,10 +396,15 @@ commitAndPush permit candidates = do
 
 carryOut :: Jobs.Targets -> Charset -> Git -> ByteString -> [(FilePath, String)] -> Confirmed -> ConductorStateT ()
 carryOut selected charset how message names (Confirmed inclusion decisions claims) = do
-  let job directory plan = case Map.lookup directory claims of
-        Nothing -> (directory,Nothing,Set.empty,return (Broken "Missing confirmed destination",[]))
-        Just overlap -> Jobs.scheduled selected True directory overlap $ do
-          captured <- newIORef []
+  let job (directory, plan) = do
+        captured <- newIORef []
+        effect <- newIORef NotStarted
+        let saying outcome = (\diagnostics -> (outcome, reverse diagnostics)) <$> readIORef captured
+            stopped started = readIORef effect >>= saying . ($ (if started then "interrupted, because the batch had to stop"
+                                                                         else "the batch had to stop"))
+        return $ case Map.lookup directory claims of
+         Nothing -> Job directory Nothing Set.empty (return ((Broken "Missing confirmed destination",[]),Nothing)) stopped
+         Just overlap -> flip (Jobs.scheduled selected True directory overlap) stopped $ do
           let report label command = modifyIORef' captured (credentialAdvice (commandReport charset label command) :)
               destination = do
                 now <- ExceptT (receivers directory (planPushAddresses plan))
@@ -393,13 +415,14 @@ carryOut selected charset how message names (Confirmed inclusion decisions claim
                 Jobs.current selected directory
                 return (beforeMutation (runExceptT destination) acting)
           permitted <- Jobs.authority selected how OwnWorktree directory [planBranch plan, planUpstream plan]
-          outcome <- publishReporting report permitted
+          (outcome, reason) <- publishReporting effect report permitted
             { observing = reaching (observing permitted), allowing = reaching . allowing permitted }
             inclusion message directory plan
-          diagnostics <- reverse <$> readIORef captured
-          return (outcome, diagnostics)
+          described <- saying outcome
+          return (described, reason)
+  jobs <- liftIO (mapM job (Map.toAscList plans))
   finished <- withProgress "Committing and pushing" (Map.keys plans) (stateOf . fst) $ \limit start finish ->
-    runExclusive limit (map (uncurry job) (Map.toAscList plans)) start finish
+    runBatch limit jobs start finish
   state <- get
   let attempted = Map.fromList [(directory, either (\why -> (Broken (pathBytes why), [])) id item)
                                | (directory, item) <- finished]
@@ -585,7 +608,8 @@ process choice = do
               Right () -> runManual charset text p
       result <- case action of
         Lazygit -> runLazygit charset permit targets
-        Manual text -> runWithProgress "Running" targets reportState (run text)
+        Manual text -> runWithProgress "Running" targets reportState (stoppedReport charset (actionName action))
+          (reportingLoss charset (actionName action) . run text)
         _ -> do
           selected <- bind
           requested <- case action of
@@ -626,7 +650,8 @@ refresh charset targets = do
         after <- verify path
         return (reading,before >> after)
       job = either (JobErr . operation) (const JobOk) . fst
-  result <- runWithProgress "Refreshing" targets job measureOne
+  result <- runWithProgress "Refreshing" targets job (\started -> (Left (stoppedReport charset "Status" started), Left "unverified status owner"))
+    (fmap (\measured -> (measured, Nothing)) . measureOne)
   let failure why = (Left (internalFailure charset "Status" why),Left "unverified status owner")
       settled = Map.fromList [(path, either failure id item) | (path, item) <- result]
       reportsByPath = Map.map (either Just (const Nothing) . fst) settled

@@ -12,7 +12,7 @@ import Data.IORef (IORef, newIORef, readIORef, writeIORef)
 import qualified Data.Map.Strict as Map
 import qualified Data.Set as Set
 import Capture (CommandResult)
-import Concurrency (tryJob)
+import Concurrency (Job(..), tryJob)
 import Dashboard (RepoAction(..), switchArguments)
 import GitBinding (Binding, snapshot, store, validateFor)
 import GitEvidence (Evidence, Part(..), gather, holds, wrote)
@@ -154,12 +154,12 @@ execute selected how action path expected = do
 
 -- Include recursive stores even if the child has no row of its own.
 -- A receiver alone does not group unrelated publishers.
-scheduled :: Targets -> Bool -> FilePath -> Overlap -> IO a -> (FilePath, Maybe Stamp, Set.Set Stamp, IO a)
-scheduled selected@(Targets allTargets) publication path overlap job = case target selected path of
-  Left _ -> (path,Nothing,Set.empty,job)
+scheduled :: Targets -> Bool -> FilePath -> Overlap -> IO (a, Maybe String) -> (Bool -> IO a) -> Job FilePath Stamp a
+scheduled selected@(Targets allTargets) publication path overlap = case target selected path of
+  Left _ -> Job path Nothing Set.empty
   Right (Target binding _ _) ->
     let primary = store binding
         selectedKeys = Set.fromList [store value | Right (Target value _ _) <- Map.elems allTargets]
         additional | publication = Set.intersection selectedKeys (keys overlap)
                    | otherwise = keys overlap
-    in (path,Just primary,Set.insert primary additional,job)
+    in Job path (Just primary) (Set.insert primary additional)

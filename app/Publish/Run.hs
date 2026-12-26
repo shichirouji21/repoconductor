@@ -3,15 +3,15 @@
 -- | Carrying out a confirmed plan in one repository. This is the only place where Commit & Push changes anything.
 module Publish.Run (publish, publishReporting, Authority(..), Write(..)) where
 
-import Control.Exception (Exception, catch, throwIO)
-import Data.IORef (newIORef, readIORef, writeIORef)
+import Control.Exception (Exception, catch, throwIO, try)
+import Data.IORef (IORef, newIORef, readIORef, writeIORef)
 import Concurrency (tryJob)
 import Data.ByteString (ByteString)
 import qualified Data.ByteString as B
 import qualified Data.ByteString.Char8 as C
 import Data.Char (toLower)
 import qualified Data.Set as Set
-import Capture (CommandResult(..), Captured(..), InputStatus(..), MachineFormat(..))
+import Capture (CommandResult(..), Captured(..), InputStatus(..), LostChild(..), MachineFormat(..))
 import System.Exit (ExitCode(..))
 import Publish.Decide
 import Publish.Git
@@ -21,8 +21,9 @@ import Publish.Parse
 -- | Looks at the repository again, and only if it is still as confirmed commits, checks the commit and pushes it.
 -- Nothing is ever taken back but the files this function itself has put into the index.
 publish :: Git -> Inclusion -> ByteString -> FilePath -> Plan -> IO Outcome
-publish acquired inclusion message directory =
-  publishReporting (\_ _ -> return ()) (Authority permit (const permit) (const (return ()))) inclusion message directory
+publish acquired inclusion message directory plan = do
+  effect <- newIORef NotStarted
+  fst <$> publishReporting effect (\_ _ -> return ()) (Authority permit (const permit) (const (return ()))) inclusion message directory plan
   where permit = forAction acquired directory
 
 -- | What allows one job to look and to write. It is told of every own write, so that it can tell the job's changes
@@ -49,12 +50,13 @@ type Mutation = Stage -> [ByteString] -> ByteString -> IO CommandResult
 data Refusal = Refusal Trouble deriving Show
 instance Exception Refusal
 
--- The failure continuation lives for this job only. It follows the last
--- effect we could establish, even when a later query or callback throws.
-publishReporting :: (String -> CommandResult -> IO ()) -> Authority
-                 -> Inclusion -> ByteString -> FilePath -> Plan -> IO Outcome
-publishReporting report authority inclusion message directory plan = do
-  lastEffect <- newIORef NotStarted
+-- | The reference belongs to this job only. It follows the last effect that
+-- could be established, even when a later query or callback throws, and it is
+-- still there for a job that is stopped from outside. The second result is a
+-- reason why nothing may be started after this job.
+publishReporting :: IORef (Trouble -> Outcome) -> (String -> CommandResult -> IO ()) -> Authority
+                 -> Inclusion -> ByteString -> FilePath -> Plan -> IO (Outcome, Maybe String)
+publishReporting lastEffect report authority inclusion message directory plan = do
   let record = writeIORef lastEffect
       permitted = (>>= either (throwIO . Refusal) (return . (`forPlan` plan)))
       failure why = ($ why) <$> readIORef lastEffect
@@ -78,15 +80,19 @@ publishReporting report authority inclusion message directory plan = do
           _ -> return ()
         prior <- readIORef lastEffect
         record (remember stage)
+        let ended result = do
+              case stage of
+                Committing -> record (\why -> CommitUnclear (succeeded result) Nothing why (uncertain why))
+                Sending new | succeeded result -> record (const (Published new (planExisting plan)))
+                            | otherwise -> record (\why -> NotPushed new (PushFailed (complaint result)) (Left why))
+                _ -> return ()
+              report (label stage) result
+        -- The command can have ended and still have left a writer behind. Then its result is all there is to say.
         result <- gitAction acting directory arguments input
+          `catch` \problem@(LostChild _ known) -> mapM_ ended known >> throwIO problem
         case result of
           LaunchFailed reason -> record prior >> throwIO (Refusal (C.pack reason))
-          Exited _ _ -> wroteTo authority (writes stage) >> case stage of
-            Committing -> record (\why -> CommitUnclear (succeeded result) Nothing why (uncertain why))
-            Sending new | succeeded result -> record (const (Published new (planExisting plan)))
-                        | otherwise -> record (\why -> NotPushed new (PushFailed (complaint result)) (Left why))
-            _ -> return ()
-        report (label stage) result
+          Exited _ _ -> wroteTo authority (writes stage) >> ended result
         return result
       run = do
         local <- permitted (observing authority) >>= forObservation
@@ -98,8 +104,10 @@ publishReporting report authority inclusion message directory plan = do
           [] | null (planChanges plan) -> publishCommit Nothing
              | otherwise -> commit mutate publishCommit record local message directory plan
           differences -> return (ChangedSince differences)
-  result <- tryJob (run `catch` (\(Refusal why) -> failure why))
-  either (failure . C.pack) return result
+  result <- try (tryJob (run `catch` (\(Refusal why) -> failure why)))
+  case result of
+    Left (LostChild why _) -> (\outcome -> (outcome, Just why)) <$> failure (C.pack ("RepoConductor " ++ why))
+    Right answer -> (\outcome -> (outcome, Nothing)) <$> either (failure . C.pack) return answer
   where
     added = additions plan
     label Adding = "Index add"

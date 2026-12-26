@@ -6,7 +6,7 @@
 module Capture
   ( Input(..), InputStatus(..), StdoutMode(..), CommandResult(..), Captured(..), Stream(..), StreamEnd(..)
   , LineSample(..), MachineFormat(..), streamImportant, streamDisplayPieces, streamExtraSamples, streamKnownLines
-  , capture, captureMasked, machineFailureDiagnostics, retainedBytes, drainGrace
+  , capture, captureMasked, machineFailureDiagnostics, retainedBytes, drainGrace, LostChild(..)
   ) where
 
 import Control.Concurrent (threadDelay)
@@ -293,7 +293,7 @@ collect projection mode explain child out err input = mask $ \restore -> do
         -- No out-of-scope link can interrupt the next repository. A failed
         -- worker must also break the wait for a child blocked on its pipe.
         let check task = poll task >>= mapM_ (either throwIO return)
-        code <- directExit child (mapM_ check tasks)
+        (code, left) <- directExit (mode == Diagnostics) child (mapM_ check tasks)
         ended <- timeout drainGrace (mapM_ wait tasks)
         when (ended == Nothing) (mapM_ cancel tasks)
         outBuffer <- readIORef stdout
@@ -302,7 +302,9 @@ collect projection mode explain child out err input = mask $ \restore -> do
         let whole
               | mode == MachineStdout && end outBuffer == Complete = Just (B.concat (reverse (chunks outBuffer)))
               | otherwise = Nothing
-        return (Exited code (Captured (stream outBuffer) (stream errBuffer) whole applied))
+        let result = Exited code (Captured (stream outBuffer) (stream errBuffer) whole applied)
+        when left (throwIO (LostChild "cannot tell whether a process that Git started is still writing" (Just result)))
+        return result
   worker (drain explain projection (mode == MachineStdout) out stdout) $ \outReader ->
     worker (drain explain projection False err stderr) $ \errReader -> case input of
       Nothing -> gather [outReader, errReader]
@@ -322,19 +324,25 @@ foreign import ccall unsafe "repoconductor_can_wait" canWait :: IO CInt
 foreign import ccall safe "repoconductor_group_stopped" groupStopped :: CInt -> CInt -> IO CInt
 foreign import ccall unsafe "repoconductor_child_exit" childExit :: CInt -> IO CInt
 
--- After launch a lost wait right is a batch failure: it would be unsafe to
+foreign import ccall safe "repoconductor_group_others" groupOthers :: CInt -> IO CInt
+
+-- | After launch a lost wait right is a batch failure: it would be unsafe to
 -- hand a sibling the same repository without knowing the writer has stopped.
-data LostChild = LostChild String deriving Show
+-- The result is there if the command itself has ended.
+data LostChild = LostChild String (Maybe CommandResult) deriving Show
 
 instance Exception LostChild where
   toException = asyncExceptionToException
   fromException = asyncExceptionFromException
-  displayException (LostChild why) = "Cannot establish that an owned process has stopped (" ++ why ++ ")"
+  displayException (LostChild why _) = "RepoConductor " ++ why
+
+lost :: String -> LostChild
+lost detail = LostChild ("cannot establish that an owned process has stopped (" ++ detail ++ ")") Nothing
 
 ownedExit :: ProcessID -> IO CInt
 ownedExit pid = do
   status <- childExit (fromIntegral pid)
-  when (status < 0) (throwIO (LostChild ("waitid " ++ show status)))
+  when (status < 0) (throwIO (lost ("waitid " ++ show status)))
   return status
 
 -- One owner, one retirement. The flag also covers an exception during
@@ -350,7 +358,7 @@ finish :: Child -> Bool -> IO ExitCode
 finish (Child input handle finished) stop = do
   writeIORef finished True
   when stop $ do
-    pid <- getPid handle >>= maybe (throwIO (LostChild "no child during retirement")) return
+    pid <- getPid handle >>= maybe (throwIO (lost "no child during retirement")) return
     case input of
       Feed _ -> stopGroup handle pid
       IsolatedInput -> signalGroup handle sigKILL pid
@@ -366,22 +374,41 @@ reap :: ProcessHandle -> IO ExitCode
 reap handle = do
   result <- tryIO (waitForProcess handle)
   case result of
-    Left err -> throwIO (LostChild ("wait failed, errno " ++ show (ioe_errno err)))
+    Left err -> throwIO (lost ("wait failed, errno " ++ show (ioe_errno err)))
     Right code -> return code
 
 -- Only this thread can wait. Poll without reaping: on a signal to Git
 -- alone its descendants can still be writing. For an ordinary exit the
 -- definitive wait ends all authority before the independent pipe drain.
-directExit :: Child -> IO () -> IO ExitCode
-directExit child@(Child input handle finished) check = do
+--
+-- Git collects the processes that work for it before it succeeds. When it
+-- fails it can leave one behind, such as the receiver of a push whose reply
+-- was damaged, and that one can still write. A helper that was meant to stay
+-- looks the same from here. So a failed action keeps its reservation for a
+-- while, unwaited for and without any signal, until nobody else is left. The
+-- second result says that somebody may be. An interruption during that time
+-- retires the whole group, as it does before the exit.
+directExit :: Bool -> Child -> IO () -> IO (ExitCode, Bool)
+directExit acting child@(Child input handle finished) check = do
   let disown = writeIORef finished True
-  pid <- getPid handle >>= maybe (disown >> throwIO (LostChild "no child during observation")) return
-  let observe = do
+  pid <- getPid handle >>= maybe (disown >> throwIO (lost "no child during observation")) return
+  let git = case input of Feed _ -> True; _ -> False
+      collected left stop = (\code -> Just (code, left)) <$> finish child stop
+      observe looks = do
         status <- ownedExit pid `onException` disown
-        if status == 0 then return Nothing else
-          Just <$> finish child (status == 2 && case input of Feed _ -> True; _ -> False)
-      loop = uninterruptibleMask_ observe >>= maybe (check >> threadDelay 5000 >> loop) return
-  loop
+        others <- if status == 3 && git && acting then groupOthers (fromIntegral pid) else return 0
+        case status of
+          0 -> return Nothing
+          2 -> collected False git
+          _ | others == 0 -> collected False False
+            | looks == 0 -> collected True False
+            | otherwise -> return Nothing
+      loop looks = uninterruptibleMask_ (observe looks) >>= maybe (check >> threadDelay 5000 >> again looks) return
+      -- The time only runs once the child has ended.
+      again looks = do
+        ended <- ownedExit pid
+        loop (if ended == 0 then looks else looks - 1)
+  loop (cancellationGrace `div` 5000)
 
 -- The new session's group belongs to the unreaped child. Keep that
 -- reservation through escalation even if TERM makes the leader exit first.
@@ -398,7 +425,7 @@ signalGroup handle signal pid = do
       unless (stopped == 1) $ do
         status <- ownedExit pid
         when (status > 0) (void (reap handle))
-        throwIO (LostChild ("group signal " ++ show signal ++ ", errno " ++ show (ioe_errno err)))
+        throwIO (lost ("group signal " ++ show signal ++ ", errno " ++ show (ioe_errno err)))
     _ -> return ()
 
 stopGroup :: ProcessHandle -> ProcessID -> IO ()
