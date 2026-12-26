@@ -6,7 +6,7 @@ module Publish.Git
   , succeeded, complaint, readbackComplaint, git, gitAction, machineResponse, silentReply
   , asking, askingAs, askingValidatedAs, askingIfAnyAs, askingConfig, askingConfigValidated, validationContext, line, asBytes
   , observe, readAddresses
-  , Marker, referenceMarkers, fileMarkers, markerFile, fileName, environmentOf
+  , Marker, referenceMarkers, fileMarkers, markerFile, fileName, environmentOf, withVariable
   ) where
 
 import Control.Exception (IOException, evaluate, try)
@@ -98,6 +98,10 @@ materialized pairs = pairs <$ evaluate (foldr forceVariable () pairs)
 -- | What this Git sees in its environment.
 environmentOf :: Git -> String -> Maybe String
 environmentOf how name = lookup name (variables how)
+
+-- | The same Git with one variable set differently.
+withVariable :: String -> String -> Git -> Git
+withVariable name value how = how { variables = (name, value) : filter ((/= name) . fst) (variables how) }
 
 -- | Git in a directory, with the environment of this acquisition.
 gitCommand :: Git -> FilePath -> [String] -> CreateProcess

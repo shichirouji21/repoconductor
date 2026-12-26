@@ -18,10 +18,11 @@ import qualified Data.ByteString as B
 import qualified Data.ByteString.Char8 as C
 import Data.List (nub, sort)
 import qualified Data.Map.Strict as Map
+import System.Exit (ExitCode(..))
 import System.FilePath ((</>), takeDirectory)
 import Capture (MachineFormat(OpaqueFacts))
 import GitBinding (Binding, Version, adminPath, commonPath, pathReply, versionOf)
-import Publish.Git (Git, asking, askingConfigValidated, fileName, fileMarkers, environmentOf, inByteLocale, referenceMarkers)
+import Publish.Git (Git, askingConfigValidated, environmentOf, fileMarkers, fileName, git, inByteLocale, machineResponse, referenceMarkers, silentReply, withVariable)
 import Publish.Model (Ref, Trouble)
 import System.Posix.Files (FileStatus, fileSize, getFileStatus, isRegularFile)
 
@@ -99,7 +100,8 @@ gather how directory binding references = runExceptT $ do
           | Just rest <- B.stripPrefix "~/" path, Just home <- environmentOf how "HOME" = (\name -> [home </> name]) <$> exact rest
           | "~" `B.isPrefixOf` path || "%(prefix)/" `B.isPrefixOf` path = do
               answer <- ExceptT (withheld <$> askingConfigValidated OpaqueFacts bytewise directory
-                ["--type=path", "--default", path, "--get", "repoconductor.path"] "" Right)
+                -- Read from no file, so that only the default can be the answer.
+                ["--file", "/dev/null", "--type=path", "--default", path, "--get", "repoconductor.path"] "" Right)
               (: []) <$> (either throwError exact (pathReply answer))
           | otherwise = (\name -> [maybe directory takeDirectory file </> name]) <$> exact path
 
@@ -110,12 +112,23 @@ gather how directory binding references = runExceptT $ do
       _ -> atHome [".gitconfig", ".config" </> "git" </> "config"]
     atHome files = [home </> file | Just home <- [environmentOf how "HOME"], file <- files]
 
-    -- An older Git cannot be asked, and one that reads no such file has no answer.
+    -- Git names this file even if it is missing or empty. Only two other answers have a meaning: silence with status
+    -- 1 when such a file is switched off, and status 129 from a Git that does not know the question yet. That one
+    -- hands the name to an editor. Anything else is no answer, and says nothing about the file.
     systemSettings bytewise = do
-      answer <- liftIO (asking bytewise directory ["var", "GIT_CONFIG_SYSTEM"])
-      case answer >>= pathReply of
-        Right path -> (: []) . (directory </>) <$> exact path
-        Left _ -> return []
+      result <- liftIO (git bytewise directory ["var", "GIT_CONFIG_SYSTEM"])
+      case machineResponse result of
+        Right (ExitSuccess, reply) -> named reply
+        Right (ExitFailure 1, _) | silentReply result, Just _ <- environmentOf how "GIT_CONFIG_NOSYSTEM" -> return []
+        Right (ExitFailure 129, reply) | B.null reply -> do
+          older <- liftIO (git (withVariable "GIT_EDITOR" "printf '%s\\n'" bytewise) directory ["config", "--system", "--edit"])
+          case machineResponse older of
+            Right (ExitSuccess, path) -> named path
+            _ -> unknown
+        _ -> unknown
+      where
+        named = either (const unknown) (fmap (\path -> [directory </> path]) . exact) . pathReply
+        unknown = throwError "Cannot tell where Git reads its system-wide settings from"
 
 withheld :: Either Trouble a -> Either Trouble a
 withheld = either (const (Left "Cannot verify the files with Git's settings")) Right

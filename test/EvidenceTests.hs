@@ -7,6 +7,7 @@ module EvidenceTests (tests) where
 import Control.Monad (forM_, void, when)
 import qualified Data.ByteString.Char8 as C
 import Data.Either (isLeft)
+import Data.List (isSuffixOf)
 import System.Directory (createDirectoryIfMissing, doesFileExist, removeFile, renameFile)
 import System.FilePath ((</>))
 import Test.Tasty (TestTree, testGroup)
@@ -65,14 +66,58 @@ tests = testGroup "local Git evidence"
         writeFile (own </> "unrelated") "x"
         there <- doesFileExist file
         noticed file Settings evidence (if there then appendFile file "[some]\n\tvalue = x\n" else at file)
-  , testCase "a disabled personal file is a constant, and an older Git needs no answer for the system's" $ withSandbox $ \box -> do
+  , testCase "a disabled personal file is a constant" $ withSandbox $ \box -> do
       path <- repoPath <$> newRepo box "one"
-      installGitWrapper box ["if [ \"$1\" = var ]; then : > \"$root/asked\"; echo 'usage: git var' >&2; exit 129; fi"]
       how <- open box (("GIT_CONFIG_GLOBAL", "/dev/null") : filter ((/= "GIT_CONFIG_GLOBAL") . fst) (productEnvironment box))
       evidence <- success (gathered how path)
       writeFile "/dev/null" "touched"
       success (holds everything evidence)
+  , testCase "the system's file counts while it is missing or empty, with a Git of either age" $ withSandbox $ \box -> do
+      path <- repoPath <$> newRepo box "one"
+      installGitWrapper box
+        [ "if [ \"$1\" = var ] && [ -f \"$root/older\" ]; then : > \"$root/asked\"; echo 'usage: git var (-l | <variable>)' >&2; exit 129; fi" ]
+      how <- open box (ownFiles box)
+      let system = sandboxRoot box </> "system"
+      forM_ [False, True] $ \older -> do
+        when older $ writeFile (sandboxRoot box </> "older") ""
+        forM_ [Nothing, Just "", Just "[some]\n\tvalue = x\n"] $ \contents -> do
+          there <- doesFileExist system
+          when there (removeFile system)
+          mapM_ (writeFile system) contents
+          evidence <- success (gathered how path)
+          noticed ("system " ++ show (older, contents)) Settings evidence (writeFile system "[url \"x\"]\n\tinsteadOf = y\n")
       doesFileExist (sandboxRoot box </> "asked") >>= (@?= True)
+  , testCase "no answer about the system's file is not taken for its absence" $ withSandbox $ \box -> do
+      path <- repoPath <$> newRepo box "one"
+      installGitWrapper box
+        [ "case \"$1 $2\" in"
+        , "  'var GIT_CONFIG_SYSTEM') cat \"$root/reply\"; cat \"$root/words\" >&2; exit \"$(cat \"$root/code\")\";;"
+        , "  'config --system') exit 1;; esac" ]
+      let answers environment reply errors code = do
+            forM_ [("reply", reply), ("words", errors), ("code", show (code :: Int))] $ \(name, text) ->
+              writeFile (sandboxRoot box </> name) text
+            how <- open box environment
+            gathered how path
+      -- Switched off, and Git says so.
+      void (success (answers (productEnvironment box) "" "" 1))
+      forM_ [ ("", "", 1), ("", "", 0), ("/etc/gitconfig", "", 0), ("\n", "", 0), ("/etc/gitconfig\n", "", 1), ("", "fatal: x\n", 128)
+            , ("", "usage: git var\n", 129), ("/etc/gitconfig\n", "usage: git var\n", 129) ] $ \(reply, errors, code) ->
+        answers (ownFiles box) reply errors code >>= assertBool ("accepted " ++ show (reply, errors, code)) . isLeft
+      forM_ [("", "fatal: x\n", 1), ("/x\n", "", 1)] $ \(reply, errors, code) ->
+        answers (productEnvironment box) reply errors code >>= assertBool ("accepted " ++ show (reply, errors, code)) . isLeft
+  , testCase "the place of an optional include does not depend on the user's own settings" $ withSandbox $ \box -> do
+      path <- repoPath <$> newRepo box "one"
+      let git = void . fixtureGit box path
+      git ["config", "repoconductor.path", "/elsewhere"]
+      git ["config", "include.path", "%(prefix)/no-such-file-of-repoconductor"]
+      git ["config", "--add", "include.path", ":(optional)~/later"]
+      installGitWrapper box
+        [ "case \"$*\" in *'--get repoconductor.path') \"$root/bin/git-recorder\" \"$@\" | tee \"$root/place\"; exit 0;; esac" ]
+      how <- open box (ownFiles box)
+      evidence <- success (gathered how path)
+      place <- readFile (sandboxRoot box </> "place")
+      assertBool place ("/no-such-file-of-repoconductor\n" `isSuffixOf` place)
+      noticed "optional" Settings evidence (writeFile (home box </> "later") "[some]\n\tvalue = x\n")
   , testCase "settings that come in while the files are being named are refused" $ withSandbox $ \box -> do
       path <- repoPath <$> newRepo box "one"
       installGitWrapper box
@@ -102,15 +147,18 @@ tests = testGroup "local Git evidence"
             path = if linkedTree then scanRoot box </> "linked" else source
             label = storage ++ (if linkedTree then " linked" else "")
             forward ref = git path ["update-ref", ref, "refs/heads/other"]
+        -- Before the worktree is added, because Git does not convert a repository that has some.
+        when (storage == "reftable") $ git source ["refs", "migrate", "--ref-format=reftable"]
         git source ["checkout", "-q", "-b", "other"]
         write source "a" "elsewhere\n"
         commitAll box source "elsewhere"
         if linkedTree then git source ["worktree", "add", "-q", path, "main"] else git source ["checkout", "-q", "main"]
         case storage of
           "packed" -> git path ["pack-refs", "--all"]
-          "reftable" -> when (not linkedTree) $ git path ["refs", "migrate", "--ref-format=reftable"]
           "symbolic" -> git path ["branch", "real"] >> git path ["symbolic-ref", "refs/heads/main", "refs/heads/real"]
           _ -> return ()
+        format <- fixtureGit box path ["rev-parse", "--show-ref-format"]
+        format @?= (if storage == "reftable" then "reftable" else "files")
         how <- open box (productEnvironment box)
         when (storage /= "reftable") $ do
           evidence <- success (gathered how path)
