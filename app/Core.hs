@@ -406,6 +406,7 @@ publicationCauses charset plan outcome diagnostics = operationCause heading : ev
     heading = if indexAddFailed then "Index add failed, no commit" else outcomeHeading
     stage = case outcome of
       NotCommitted _ _ -> Just (if indexAddFailed then "Index add" else "Commit")
+      IndexFailed preceding _ _ -> Just (maybe "Index add" (const "Index cleanup") preceding)
       NotPushed _ (PushFailed _) _ -> Just "Push"
       _ -> Nothing
     commandCauses = concatMap explanations (filter (\report -> Just (operation report) == stage) diagnostics)

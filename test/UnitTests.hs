@@ -538,6 +538,7 @@ reportTests = testGroup "report"
             , ["skipped: its branch has no upstream"]
             , ["refused: merge in progress (MERGE_HEAD)"]
             , ["refused: changed since the preview, nothing was done", "  HEAD is now c9", "  now also: deleted       b"]
+            , ["not started, nothing was changed: the branch moved"]
             , ["committed 0123456789 and pushed to origin/main, with 2 existing commits"]
             , ["pushed 1 existing commit to origin/main"]
             , ["commit not created: no", "why"]
@@ -556,6 +557,9 @@ reportTests = testGroup "report"
             , [ "committed c2, but NOT pushed; the commit is kept", "  it is not what was confirmed, so it was not pushed:"
               , "  not confirmed:", "    added         extra", "  the branch is 1 commit ahead of origin/main"
               , "  a later Commit & Push would offer this commit as an existing one" ]
+            , [ "commit not attempted; nothing was pushed", "index add failed: no", "why", "  affected paths still staged: x" ]
+            , [ "commit not created: no", "index cleanup failed: no", "  Index readback (git ls-files): unread"
+              , "  could not read the index; affected paths may be staged: x" ]
             , ["RepoConductor failed here; check this repository yourself: oops"] ] ]
   , testCase "with several addresses the ahead count is said to prove nothing" $ do
       let text = unlines (reportLines Utf8 [("r", Just plan { planPushAddresses = ["/a", "/b"] }, NotPushed (Just "c2") (PushFailed "no") (Right 0))])
@@ -578,6 +582,11 @@ reportTests = testGroup "report"
         @?= ("Incomplete add feed | none staged", ["writer stopped"])
       render (IncompleteIndexInput (Just prior) "cleanup failed" (PossiblyStaged ["new"] "index unavailable"))
         @?= ("Incomplete cleanup feed | 1 may be staged", ["cleanup failed"])
+      render (NotStarted "the branch moved") @?= ("Not started, nothing changed", ["the branch moved"])
+      render (IndexFailed Nothing "late failure" (Staged ["new", "other"]))
+        @?= ("Index add failed, no commit | 2 still staged", ["late failure"])
+      render (IndexFailed (Just prior) "late failure" (PossiblyStaged ["new"] "index unavailable"))
+        @?= ("Index cleanup failed, no commit | 1 may be staged", ["late failure"])
       render (CommitUnclear True Nothing "Git succeeded\nHEAD unavailable" (Staged []))
         @?= ("Commit unclear, no push", ["HEAD could not be read"])
       render (NotPushed (Just "c2") (HeldBack [OtherBranchCheckedOut (Just "refs/heads/side")]) (Left ""))
@@ -590,11 +599,12 @@ reportTests = testGroup "report"
     outcomes =
       [ AsPreviewed (NothingToDo 0 []), AsPreviewed (Skipped HasNoUpstream)
       , AsPreviewed (Refused [Unfinished (InProgress Merge "MERGE_HEAD")])
-      , ChangedSince [HeadNowAt "c9", PathsNow [Change "b" Deleted InIndex] []]
+      , ChangedSince [HeadNowAt "c9", PathsNow [Change "b" Deleted InIndex] []], NotStarted "the branch moved"
       , Published (Just "0123456789abcdef") 2, Published Nothing 1
       , NotCommitted "no\nwhy" [], NotCommitted "no" ["x", "y"], CommitUnclear False (Just "c2") "killed" (Staged [])
       , CommitUnclear True Nothing "odd" (Staged ["x"]), CommitUnclear False (Just "c2") "no" (Staged ["secret.env"])
       , CommitUnclear True (Just "c1") "odd" (Staged ["x"])
       , NotPushed (Just "c2") (PushFailed "rejected") (Right 3), NotPushed Nothing (PushFailed "rejected") (Left "")
       , NotPushed (Just "c2") (HeldBack [UnconfirmedPaths [Change "extra" Added InIndex]]) (Right 1)
+      , IndexFailed Nothing "no\nwhy" (Staged ["x"]), IndexFailed (Just (NotCommitted "no" [])) "no" (PossiblyStaged ["x"] "unread")
       , Broken "oops" ]

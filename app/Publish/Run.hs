@@ -54,7 +54,7 @@ instance Exception Refusal
 publishReporting :: (String -> CommandResult -> IO ()) -> Authority
                  -> Inclusion -> ByteString -> FilePath -> Plan -> IO Outcome
 publishReporting report authority inclusion message directory plan = do
-  lastEffect <- newIORef (Broken . ("Not started. " <>))
+  lastEffect <- newIORef NotStarted
   let record = writeIORef lastEffect
       permitted = (>>= either (throwIO . Refusal) (return . (`forPlan` plan)))
       failure why = ($ why) <$> readIORef lastEffect
@@ -118,7 +118,12 @@ commit mutate publishCommit record how message directory plan = do
   case prepared of
     Just result
       | incompleteFeed result -> IncompleteIndexInput Nothing (complaint result) <$> readStaging
-      | not (succeeded result) -> return (NotCommitted (complaint result) [])
+      | not (succeeded result) -> do
+          -- The command can have written the index before it failed.
+          staging <- readStaging
+          return $ case staging of
+            Staged [] -> NotCommitted (complaint result) []
+            _ -> IndexFailed Nothing (complaint result) staging
     _ -> do
       result <- mutate Committing ["commit", "-a", "-m", message] ""
       after <- commitAt how directory "HEAD"
@@ -139,7 +144,11 @@ commit mutate publishCommit record how message directory plan = do
           reverted <- mutate (Cleaning previous) ["update-index", "--force-remove", "-z", "--stdin"] (nulTerminated added)
           if incompleteFeed reverted then do
             IncompleteIndexInput (Just previous) (complaint reverted) <$> readStaging
-          else outcome (Staged (if succeeded reverted then [] else added))
+          else if succeeded reverted then outcome (Staged []) else do
+            staging <- readStaging
+            case staging of
+              Staged _ -> outcome staging
+              PossiblyStaged _ _ -> return (IndexFailed (Just previous) (complaint reverted) staging)
         _ -> stillStaged >>= outcome
   where
     added = additions plan

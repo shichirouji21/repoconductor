@@ -156,6 +156,7 @@ outcomeLines charset plan outcome = case outcome of
   AsPreviewed (Publish _)        -> ["not carried out"]
   ChangedSince differences       ->
     "refused: changed since the preview, nothing was done" : map ("  " ++) (concatMap (differenceLines charset addresses) differences)
+  NotStarted trouble             -> labelled "not started, nothing was changed: " (said trouble)
   Published (Just commit) count  ->
     ["committed " ++ short commit ++ " and pushed to " ++ upstream ++ (if count > 0 then ", with " ++ existing count else "")]
   Published Nothing count        -> ["pushed " ++ existing count ++ " to " ++ upstream]
@@ -185,21 +186,24 @@ outcomeLines charset plan outcome = case outcome of
     ++ either (\reason -> "  how far the branch is ahead could not be read" : readbackLines "Distance readback (git rev-list): " reason)
               (\count -> ["  " ++ aheadText count]) distance
     ++ ["  a later Commit & Push would offer this commit as an existing one" | HeldBack _ <- [failure], Just _ <- [new]]
-  IncompleteIndexInput preceding trouble staging ->
-    maybe ["commit not attempted; nothing was pushed"] (outcomeLines charset plan) preceding
-      ++ labelled "incomplete index input: " (said trouble)
-      ++ case staging of
-           Staged [] -> ["  none of the affected paths is staged"]
-           Staged paths -> ["  affected paths still staged: " ++ names paths]
-           PossiblyStaged paths reason ->
-             readbackLines "Index readback (git ls-files): " reason
-               ++ ["  could not read the index; affected paths may be staged: " ++ names paths]
+  IncompleteIndexInput preceding trouble staging -> indexLines "incomplete index input: " preceding trouble staging
+  IndexFailed preceding trouble staging ->
+    indexLines (maybe "index add failed: " (const "index cleanup failed: ") preceding) preceding trouble staging
   Broken trouble                 -> labelled "RepoConductor failed here; check this repository yourself: " (said trouble)
   where
     addresses = maybe [] planAddresses plan
     several = maybe False ((> 1) . length . planPushAddresses) plan
     upstream = maybe "its upstream" (shortRef charset . planUpstream) plan
     existing count = counted count "existing commit"
+    indexLines label preceding trouble staging =
+      maybe ["commit not attempted; nothing was pushed"] (outcomeLines charset plan) preceding
+      ++ labelled label (said trouble)
+      ++ case staging of
+           Staged [] -> ["  none of the affected paths is staged"]
+           Staged paths -> ["  affected paths still staged: " ++ names paths]
+           PossiblyStaged paths reason ->
+             readbackLines "Index readback (git ls-files): " reason
+               ++ ["  could not read the index; affected paths may be staged: " ++ names paths]
     short = shortCommit
     said = gitLines charset addresses
     readbackLines label reason = case said reason of
@@ -251,14 +255,18 @@ compactOutcome charset plan outcome = case outcome of
                  then "possible partial updates" else "remote state unknown"
            in (effect ++ "push failed, " ++ uncertainty, gitLines charset addresses trouble)
   IncompleteIndexInput preceding trouble staging ->
-    let phase = maybe "Incomplete add feed" (const "Incomplete cleanup feed") preceding
-        effect = case staging of
-          Staged [] -> "none staged"
-          Staged paths -> show (length paths) ++ " still staged"
-          PossiblyStaged paths _ -> show (length paths) ++ " may be staged"
-    in (phase ++ " | " ++ effect, gitLines charset addresses trouble)
+    indexCommand (maybe "Incomplete add feed" (const "Incomplete cleanup feed") preceding) trouble staging
+  IndexFailed preceding trouble staging ->
+    indexCommand (maybe "Index add failed, no commit" (const "Index cleanup failed, no commit") preceding) trouble staging
+  NotStarted trouble -> ("Not started, nothing changed", gitLines charset addresses trouble)
   Broken trouble -> ("RepoConductor failed here", gitLines charset addresses trouble)
-  where addresses = maybe [] planAddresses plan
+  where
+    addresses = maybe [] planAddresses plan
+    indexCommand phase trouble staging = (phase ++ " | " ++ effect, gitLines charset addresses trouble)
+      where effect = case staging of
+              Staged [] -> "none staged"
+              Staged paths -> show (length paths) ++ " still staged"
+              PossiblyStaged paths _ -> show (length paths) ++ " may be staged"
 
 shortCommit :: CommitId -> String
 shortCommit = C.unpack . B.take 10

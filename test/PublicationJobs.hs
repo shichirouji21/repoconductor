@@ -3,7 +3,7 @@
 module PublicationJobs (publicationJobs) where
 
 import Control.Exception (finally)
-import Control.Monad (forM_, void, when)
+import Control.Monad (forM_, unless, void, when)
 import qualified Data.ByteString as B
 import qualified Data.ByteString.Char8 as C
 import Data.List (sort)
@@ -27,6 +27,65 @@ publicationJobs = testGroup "publication jobs" $
   ] ++ [testCase ("late receiver " ++ show change) (withSandbox (lateRoute change))
        | change <- [Stable,Redirect,NewAddress]]
     ++ [testCase ("stale answer: " ++ describe change) (withSandbox (staleAnswer change)) | change <- [minBound ..]]
+    ++ [testCase ("failed index " ++ label) (withSandbox (indexFailure command effect readable))
+       | (label, command, effect, readable) <-
+           [ ("add without an effect", "--add", Nothing', True), ("add after one of two paths", "--add", Prefix, True)
+           , ("add after both paths", "--add", Whole, True), ("add with an unreadable index", "--add", Whole, False)
+           , ("cleanup without an effect", "--force-remove", Nothing', True), ("cleanup after both paths", "--force-remove", Whole, True)
+           , ("cleanup with an unreadable index", "--force-remove", Whole, False) ]]
+
+data IndexEffect = Nothing' | Prefix | Whole deriving Eq
+
+-- | The command reads all of its input, really does this much, and then fails. Both views have to say what is staged
+-- now, and nothing may write the index again.
+indexFailure :: String -> IndexEffect -> Bool -> Sandbox -> Assertion
+indexFailure command effect readable box = do
+  repo <- newRepo box "source"
+  let path = repoPath repo
+      root = sandboxRoot box
+      git = fixtureGit box path
+      adding = command == "--add"
+  mapM_ (\name -> write path name "new\n") ["one","two"]
+  before <- git ["rev-parse","HEAD"]
+  unless adding $ writeHook (path </> ".git") "pre-commit" ["echo refused-by-hook >&2", "exit 1"]
+  installGitWrapper box $
+    [ "if [ \"$1 $2\" = 'update-index " ++ command ++ "' ]; then"
+    , "  printf '%s\\0' \"$PWD\" \"$@\" > \"$root/calls/$$\"; cat > \"$root/feed\"; : > \"$root/failed\""
+    , case effect of
+        Nothing' -> "  :"
+        Prefix -> "  printf 'one\\0' | \"$root/bin/real-git\" update-index " ++ command ++ " -z --stdin || exit 92"
+        Whole -> "  \"$root/bin/real-git\" \"$@\" < \"$root/feed\" || exit 92"
+    , "  echo 'error: index command failed late' >&2; exit 73; fi" ] ++
+    [ "if [ \"$1\" = ls-files ] && [ -f \"$root/failed\" ]; then echo 'fatal: unread index' >&2; exit 74; fi" | not readable ]
+  withProductWindow 40 130 box ["--no-startup-refresh"] $ \t -> do
+    menu t
+    void $ ask t "with new files"
+    send t "u" >> waitFor t "untracked files included? y = yes"
+    when (os == "linux") (waitAnswered t)
+    waitKeyRead t
+    forgetCalls box
+    send t "y" >> menu t
+    C.readFile (root </> "feed") >>= (@?= "one\0two\0")
+    calls <- recordedCalls box
+    -- The record keeps no order. One add, and one cleanup only after a commit that failed.
+    sort [args | Call _ args@("update-index":_) <- calls] @?=
+      [["update-index",way,"-z","--stdin"] | way <- if adding then ["--add"] else ["--add","--force-remove"]]
+    length [() | Call _ ("commit":_) <- calls] @?= (if adding then 0 else 1)
+    [() | Call _ ("push":_) <- calls] @?= []
+    git ["rev-parse","HEAD"] >>= (@?= before)
+    staged <- C.lines <$> git ["diff","--cached","--name-only"]
+    staged @?= if adding then (case effect of { Nothing' -> []; Prefix -> ["one"]; Whole -> ["one","two"] })
+               else (if effect == Whole then [] else ["one","two"])
+    frame <- screen t
+    page <- B.intercalate "\n" <$> linesOfDetails t
+    forM_ [frame,page] $ \view -> do
+      let shows' text = assertBool (C.unpack (text <> " missing in\n" <> view)) (text `B.isInfixOf` view)
+          -- "staged: one, two" as a claim, "may be staged" as an uncertainty, neither when nothing is.
+          claimed = "still staged: " `B.isInfixOf` view || "still there: " `B.isInfixOf` view
+          uncertain = "may be staged: one, two" `B.isInfixOf` view
+      (claimed,uncertain) @?= (readable && not (null staged), not readable)
+      when claimed $ shows' (B.intercalate ", " staged)
+      shows' (if adding then "index command failed late" else "refused-by-hook")
 
 twoReceivers :: Bool -> Sandbox -> Assertion
 twoReceivers late box = do
