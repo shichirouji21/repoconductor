@@ -3,15 +3,18 @@
 
 module OS
   ( getSingleChar, getFreshKey, getKeyAtQuestion, getConfigPath, terminalSize, withTerminalModes, whileBusy
+  , Modes(..), keepingModes
   , Presence(..), pathPresence, sameDirectory
 #ifndef mingw32_HOST_OS
   , getAcknowledgedKey, Received, nothingReceived, receive, acknowledges, placesFor, drawPlaces
 #endif
   ) where
 
-import Control.Exception (IOException, bracket, finally, onException, try)
+import Control.Exception (IOException, SomeException, bracket, mask, onException, throwIO, try)
+import Control.Monad (forM_)
+import Data.List (intercalate)
 import System.FilePath ((</>))
-import System.IO (BufferMode(NoBuffering), hFlush, hGetBuffering, hSetBuffering, stdin, stdout)
+import System.IO (BufferMode(NoBuffering), hFlush, hGetBuffering, hPutStrLn, hSetBuffering, stderr, stdin, stdout)
 
 #ifdef mingw32_HOST_OS
 import Control.Exception (bracket_)
@@ -254,27 +257,55 @@ foreign import ccall unsafe "repoconductor_terminal_size"
   c_terminalSize :: Ptr CInt -> Ptr CInt -> IO CInt
 #endif
 
+-- | What an interval with other terminal modes does before and after it.
+data Modes attrs = Modes
+  { current :: IO attrs
+  , enter   :: attrs -> IO ()
+  , leaving :: [(String, attrs -> IO ())]   -- ^ every one of these is tried, in this order
+  }
+
+-- | Runs an action and puts the terminal back. If that fails the action has still done what it did, so its result is
+-- returned next to the reason. After such a reason nothing may be read from the terminal any more. An exception of
+-- the action stays the one that is thrown.
+keepingModes :: Modes attrs -> IO a -> IO (a, Maybe String)
+keepingModes modes action = mask $ \restore -> do
+  attrs <- current modes
+  result <- try (restore (enter modes attrs >> action))
+  failures <- concat <$> mapM (attempt attrs) (leaving modes)
+  let trouble = if null failures then Nothing else Just (intercalate ", " failures)
+  case result of
+    Right value -> return (value, trouble)
+    Left primary -> do
+      forM_ trouble $ \why -> try (hPutStrLn stderr ("RepoConductor " ++ why)) :: IO (Either IOException ())
+      throwIO (primary :: SomeException)
+  where
+    attempt attrs (what, step) = either (failed what) (const []) <$> try (step attrs)
+    failed :: String -> IOException -> [String]
+    failed what problem = ["could not " ++ what ++ " (" ++ show problem ++ ")"]
+
 -- | A busy dashboard has no prompt. Keep signal keys active and discard
 -- queued input before restoring the original modes, also on interruption.
-whileBusy :: IO a -> IO a
+whileBusy :: IO a -> IO (a, Maybe String)
 #ifdef mingw32_HOST_OS
-whileBusy = id
+whileBusy action = (\result -> (result, Nothing)) <$> action
 #else
-whileBusy action = bracket (getTerminalAttributes stdInput)
-  (\attrs -> discardData stdInput InputQueue `finally` setTerminalAttributes stdInput attrs Immediately)
-  (\attrs -> setTerminalAttributes stdInput (withoutMode attrs EnableEcho) Immediately >> action)
+whileBusy = keepingModes Modes
+  { current = getTerminalAttributes stdInput
+  , enter = \attrs -> setTerminalAttributes stdInput (withoutMode attrs EnableEcho) Immediately
+  , leaving = [ ("discard the keys typed in the meantime", const (discardData stdInput InputQueue))
+              , ("restore the terminal", \attrs -> setTerminalAttributes stdInput attrs Immediately) ] }
 #endif
 
 -- | An interactive child owns its terminal while it runs, but cannot leave its
 -- modes behind for the next child or the dashboard.
-withTerminalModes :: IO a -> IO a
+withTerminalModes :: IO a -> IO (a, Maybe String)
 #ifdef mingw32_HOST_OS
-withTerminalModes = id
+withTerminalModes action = (\result -> (result, Nothing)) <$> action
 #else
-withTerminalModes action =
-  bracket (try (getTerminalAttributes stdInput) :: IO (Either IOException TerminalAttributes))
-    (either (const (return ())) (\attrs -> setTerminalAttributes stdInput attrs Immediately))
-    (const action)
+withTerminalModes = keepingModes Modes
+  { current = try (getTerminalAttributes stdInput) :: IO (Either IOException TerminalAttributes)
+  , enter = const (return ())
+  , leaving = [("restore the terminal", either (const (return ())) (\attrs -> setTerminalAttributes stdInput attrs Immediately))] }
 #endif
 
 getConfigPath :: String -> IO FilePath

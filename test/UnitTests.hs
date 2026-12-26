@@ -16,15 +16,49 @@ import Publish.Parse
 import Publish.Screen
 import Publish.Text
 import Data.List (inits, isInfixOf)
-import OS (acknowledges, drawPlaces, nothingReceived, placesFor, receive)
+import Control.Exception (ErrorCall(..), IOException, throwIO, try)
+import Control.Monad (when)
+import Data.IORef (modifyIORef', newIORef, readIORef)
+import OS (Modes(..), acknowledges, drawPlaces, keepingModes, nothingReceived, placesFor, receive)
 import TagFormatTests (tagFormatTests)
 import Test.Tasty
 import Test.Tasty.HUnit
 
 unitTests :: TestTree
 unitTests = testGroup "unit"
-  [ admissionTests, policyTests, tagFormatTests, decisionTests, precedenceTests, contentTests, untrackedTests, parserTests, nameTests, terminalReportTests, maskingTests
+  [ admissionTests, policyTests, modeTests, tagFormatTests, decisionTests, precedenceTests, contentTests, untrackedTests, parserTests, nameTests, terminalReportTests, maskingTests
   , messageTests, answerTests, comparisonTests, commitResultTests, obstacleTests, previewTests, reportTests ]
+
+-- | What is left of an action when the terminal cannot be put back after it.
+modeTests :: TestTree
+modeTests = testGroup "terminal modes"
+  [ testCase "a result survives every failure of the cleanup, and each step is tried" $
+      forM_ [(d,r) | d <- [False,True], r <- [False,True]] $ \(noDiscard,noRestore) -> do
+        (steps, modes) <- recorded False noDiscard noRestore
+        (value, trouble) <- keepingModes modes (note steps "action" >> return 'x')
+        value @?= 'x'
+        readIORef steps >>= (@?= ["restore","discard","action","enter","look"])
+        map (`isInfixOf` maybe "" id trouble) ["could not discard","could not restore"] @?= [noDiscard,noRestore]
+        (trouble == Nothing) @?= not (noDiscard || noRestore)
+  , testCase "an exception of the action stays the one that is thrown" $
+      forM_ [False,True] $ \failing -> do
+        (steps, modes) <- recorded False failing failing
+        result <- try (keepingModes modes (note steps "action" >> throwIO (ErrorCall "primary")))
+        either (\(ErrorCall why) -> why) (const "no exception") (result :: Either ErrorCall ((), Maybe String)) @?= "primary"
+        readIORef steps >>= (@?= ["restore","discard","action","enter","look"])
+  , testCase "an interval that cannot begin runs no action and still puts the modes back" $ do
+      (steps, modes) <- recorded True False False
+      result <- try (keepingModes modes (note steps "action"))
+      either (const True) (const False) (result :: Either IOException ((), Maybe String)) @?= True
+      readIORef steps >>= (@?= ["restore","discard","enter","look"])
+  ]
+  where
+    note steps what = modifyIORef' steps (what :)
+    recorded noEntry noDiscard noRestore = do
+      steps <- newIORef []
+      let step broken what = note steps what >> when broken (ioError (userError ("no " ++ what)))
+      return (steps, Modes { current = step False "look", enter = const (step noEntry "enter")
+                           , leaving = [("discard", const (step noDiscard "discard")), ("restore", const (step noRestore "restore"))] })
 
 -- | A repository with one changed file, one untracked file and nothing in the way.
 ready :: Facts

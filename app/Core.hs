@@ -6,12 +6,13 @@ import Control.Concurrent (threadDelay)
 import Control.Concurrent.Async (link, withAsync)
 import Control.Monad.Except (ExceptT(..), runExceptT, throwError)
 import Control.Concurrent.STM (TVar, atomically, newTVarIO, readTVarIO, modifyTVar')
-import Control.Exception (IOException, SomeException, try)
+import Control.Exception (IOException, SomeException, catch, try)
 import Control.Monad (filterM, unless, when)
-import Control.Monad.State (StateT, get, liftIO, put)
+import Control.Monad.State (StateT, get, liftIO, modify, put)
 import Data.ByteString (ByteString)
 import Data.Char (toLower)
-import Data.IORef (modifyIORef', newIORef, readIORef)
+import Data.IORef (modifyIORef', newIORef, readIORef, writeIORef)
+import Data.Maybe (catMaybes)
 import Data.List (find, isPrefixOf, mapAccumL, nubBy, partition, sortOn)
 import qualified Data.List as List
 import qualified Data.Map.Strict as Map
@@ -19,7 +20,8 @@ import Data.Ord (Down(..))
 import qualified Data.Set as Set
 import System.Directory (doesDirectoryExist, doesPathExist, getCurrentDirectory, listDirectory, makeAbsolute, pathIsSymbolicLink)
 import System.FilePath ((</>))
-import System.IO (hFlush, stdout)
+import System.Exit (ExitCode(..), exitWith)
+import System.IO (hFlush, hPutStr, stderr, stdout)
 import System.IO.Error (eofErrorType, mkIOError)
 import System.Process (CreateProcess(..), proc, shell, waitForProcess, withCreateProcess)
 import Capture
@@ -55,6 +57,7 @@ data ConductorState = ConductorState {
   notice       :: Maybe Notice,
   tagWarning   :: Maybe String,
   outcomes     :: Results,
+  faults       :: [String],  -- ^ why nothing may be read or started any more
   options      :: ConductorOptions
 }
 
@@ -131,22 +134,51 @@ discoverGitRepos recurse root = makeAbsolute root >>= go
           return (not isLink)
 
 -- Manual and lazygit retain their own terminal and scheduling rules.
-runExternal :: Charset -> RepoAction -> FilePath -> IO Report
-runExternal charset action directory = case action of
-  Manual text -> reported <$> capture IsolatedInput Diagnostics (inDirectory (shell text))
-  Lazygit -> reported <$> do
-    invoked <- tryIO $ withTerminalModes $ withCreateProcess (inDirectory (proc "lazygit" [])) $ \_ _ _ child ->
-      waitForProcess child
-    return $ either (LaunchFailed . show) (\code -> Exited code noOutput) invoked
-  _ -> return (internalFailure charset (actionName action) "Expected a shell command or lazygit")
+runManual :: Charset -> String -> FilePath -> IO Report
+runManual charset text directory =
+  commandReport charset (actionName (Manual text)) <$> capture IsolatedInput Diagnostics (shell text) { cwd = Just directory }
+
+-- One after the other. The next one needs a terminal that is in order.
+runLazygit :: Charset -> Dispatch -> [FilePath] -> ConductorStateT [(FilePath, Either String Report)]
+runLazygit _ _ [] = return []
+runLazygit charset permit (directory : rest) = do
+  allowed <- liftIO (permit directory)
+  (report, trouble) <- case allowed of
+    Left why -> return (internalFailure charset label why, Nothing)
+    Right () -> liftIO $ do
+      (invoked, trouble) <- withTerminalModes $ tryIO $
+        withCreateProcess (proc "lazygit" []) { cwd = Just directory } $ \_ _ _ child -> waitForProcess child
+      return (commandReport charset label (either (LaunchFailed . show) (\code -> Exited code noOutput) invoked), trouble)
+  unsafe trouble
+  others <- if trouble == Nothing then runLazygit charset permit rest
+    else return [(path, Right (troubleReport charset label "Not started")) | path <- rest]
+  return ((directory, Right report) : others)
   where
-    inDirectory processSpec = processSpec { cwd = Just directory }
-    reported = commandReport charset (actionName action)
+    label = actionName Lazygit
     noOutput = let empty = Stream [] [] False Complete (0, True) False in Captured empty empty Nothing NoFeed
+
+-- | Remembers a reason to stop reading from the terminal and starting work.
+unsafe :: Maybe String -> ConductorStateT ()
+unsafe = mapM_ (\why -> modify (\state -> state { faults = faults state ++ [why] }))
+
+-- | Called when the outcomes of the last step are in the state. If there is a reason to stop, it says what is known
+-- and ends the program. The dashboard would read the next key from a terminal, or start the next job in a repository,
+-- of which nobody knows the state.
+leaveIfUnsafe :: Charset -> ConductorStateT ()
+leaveIfUnsafe charset = do
+  state <- get
+  unless (null (faults state)) $ liftIO $ do
+    let names = Map.fromList (identities charset (scanRoot state) (Map.keys (repoMap state)))
+        text = ["RepoConductor stops here. It " ++ List.intercalate ", and it " (faults state) ++ "."]
+          ++ maybe [] noticeLines (notice state)
+          ++ concat [fullReport (names Map.! path ++ " | " ++ phaseTitle entry) entry | (path, entry) <- reports (outcomes state)]
+    _ <- tryIO (hFlush stdout)
+    _ <- tryIO (hPutStr stderr (unlines ("" : map stripColors text)) >> hFlush stderr)
+    exitWith (ExitFailure 1)
 
 runBuiltIn :: Charset -> Jobs.Targets -> RepoAction -> [FilePath] -> ConductorStateT [(FilePath, Either String Report)]
 runBuiltIn charset selected action paths =
-  withProgress label paths reportState $ \limit start finish -> whileBusy $ do
+  withProgress label paths reportState $ \limit start finish -> do
     acquired <- openGit
     let prepare path = runExceptT $ do
           how <- ExceptT (return acquired)
@@ -200,7 +232,7 @@ runWithProgress
   -> ConductorStateT [(FilePath, Either String a)]
 runWithProgress label targets jobState work =
   withProgress label targets jobState $ \limit start finish ->
-    whileBusy (runBounded limit [(p,work p) | p <- targets] start finish)
+    runBounded limit [(p,work p) | p <- targets] start finish
 
 withProgress
   :: String -> [FilePath] -> (a -> JobState)
@@ -210,15 +242,23 @@ withProgress label targets jobState schedule
   | null targets = return []
   | otherwise = do
       state <- get
-      liftIO $ do
+      (results, troubles) <- liftIO $ do
         let mark key value = Map.adjust (\status -> status { statusJob = value }) key
         live <- newTVarIO (foldr (\key -> mark key JobPending) (repoMap state) targets)
         limit <- jobCap (options state)
         let set key = atomically . modifyTVar' live . mark key
-        withAsync (renderLoop label live) $ \renderer -> do
+        -- A screen that cannot be written is no reason to interrupt Git.
+        lost <- newIORef Nothing
+        let drawing = renderLoop label live `catch` \problem ->
+              writeIORef lost (Just ("could not draw the dashboard (" ++ show (problem :: IOException) ++ ")"))
+        (settledJobs, trouble) <- whileBusy $ withAsync drawing $ \renderer -> do
           link renderer
           schedule limit
             (\path -> set path JobRunning) (\path -> set path . either JobErr jobState)
+        undrawn <- readIORef lost
+        return (settledJobs, catMaybes [undrawn, trouble])
+      mapM_ (unsafe . Just) troubles
+      return results
 
 jobCap :: ConductorOptions -> IO Int
 jobCap opts = case optionJobs opts of
@@ -321,7 +361,9 @@ commitAndPush permit candidates = do
     else if null candidates then notify ["Commit & Push: no repository is shown. Nothing was changed."]
     else do
       charset <- liftIO terminalCharset
-      opened <- liftIO (whileBusy openGit)
+      (opened, unrestored) <- liftIO (whileBusy openGit)
+      unsafe unrestored
+      leaveIfUnsafe charset
       case opened of
         Left trouble -> notify ("Commit & Push: Git cannot be used. Nothing was changed." : showText charset trouble)
         Right how -> do
@@ -357,7 +399,7 @@ carryOut selected charset how message names (Confirmed inclusion decisions claim
           diagnostics <- reverse <$> readIORef captured
           return (outcome, diagnostics)
   finished <- withProgress "Committing and pushing" (Map.keys plans) (stateOf . fst) $ \limit start finish ->
-    whileBusy (runExclusive limit (map (uncurry job) (Map.toAscList plans)) start finish)
+    runExclusive limit (map (uncurry job) (Map.toAscList plans)) start finish
   state <- get
   let attempted = Map.fromList [(directory, either (\why -> (Broken (pathBytes why), [])) id item)
                                | (directory, item) <- finished]
@@ -373,6 +415,7 @@ carryOut selected charset how message names (Confirmed inclusion decisions claim
         [ (directory, fmap (publicationReport plan outcome diagnostics) (publicationResult outcome))
         | (directory, _, plan, outcome, diagnostics) <- entries ]
   put state { outcomes = recordActions recorded (outcomes state), notice = Just (Notice report True) }
+  leaveIfUnsafe charset
   where
     plans = Map.fromList [(directory, plan) | (directory, Publish plan) <- decisions]
     stateOf outcome = if publicationResult outcome == Just True then JobOk else JobErr "publish"
@@ -535,14 +578,14 @@ process choice = do
     EditTags edit -> changeTags charset targets (Just edit) >> return Nothing
     ReviewTags -> changeTags charset targets Nothing >> return Nothing
     Run action -> do
-      let run p = do
+      let run text p = do
             allowed <- permit p
             case allowed of
               Left why -> return (internalFailure charset (actionName action) why)
-              Right () -> runExternal charset action p
+              Right () -> runManual charset text p
       result <- case action of
-        Lazygit -> liftIO $ mapM (\path -> (,) path . Right <$> run path) targets
-        Manual _ -> runWithProgress "Running" targets reportState run
+        Lazygit -> runLazygit charset permit targets
+        Manual text -> runWithProgress "Running" targets reportState (run text)
         _ -> do
           selected <- bind
           requested <- case action of
@@ -551,7 +594,8 @@ process choice = do
           runBuiltIn charset selected requested targets
       let recorded = Map.fromList
             [(path, Just (either (internalFailure charset (actionName action)) id outcome)) | (path, outcome) <- result]
-      put state { outcomes = recordActions recorded (outcomes state) }
+      modify (\now -> now { outcomes = recordActions recorded (outcomes now) })
+      leaveIfUnsafe charset
       return Nothing
     CommitAndPush -> bind >>= (\selected -> commitAndPush selected targets)
   refused <- liftIO (readTVarIO refusals)
@@ -568,7 +612,9 @@ refresh :: Charset -> [FilePath] -> ConductorStateT ()
 refresh _ [] = return ()
 refresh charset targets = do
   state <- get
-  acquired <- liftIO (whileBusy (openGit >>= traverse lookingWith))
+  (acquired, trouble) <- liftIO (whileBusy (openGit >>= traverse lookingWith))
+  unsafe trouble
+  leaveIfUnsafe charset
   -- A queued worker can start on a different directory, or finish on the
   -- original one after reading a replacement. Preserve M4's status either
   -- way. Only a verified reading may be combined with the scan's labels.
@@ -600,8 +646,27 @@ refresh charset targets = do
             in status { statusObservation = settle (either (const Nothing) Just reading) (statusObservation status)
                       , statusOwnerProblem = association }
   verified <- liftIO $ Map.traverseWithKey observe (repoMap state)
-  put state { repoMap = verified, outcomes = recordStatus reportsByPath (outcomes state) }
+  modify (\now -> now { repoMap = verified, outcomes = recordStatus reportsByPath (outcomes state) })
+  leaveIfUnsafe charset
 
+
+-- | An action and how it ended, as a heading.
+phaseTitle :: Recent -> String
+phaseTitle entry = operation (latestReport entry)
+  ++ (if earlier entry then " (earlier)" else "") ++ case resultState (latestReport entry) of
+    Failed -> " | err"
+    SucceededWithWarning -> " | warn"
+    Succeeded -> ""
+
+visibleSummary :: Report -> [String]
+visibleSummary report = case summary report of
+  [] -> ["Succeeded"]
+  line : rest | "Exited with status " `isPrefixOf` line && not (null rest) -> rest ++ [line]
+  lines' -> lines'
+
+fullReport :: String -> Recent -> [String]
+fullReport title entry = title : map ("  " ++) (if null (detail report) then visibleSummary report else detail report)
+  where report = latestReport entry
 
 redraw :: Charset -> Bool -> Int -> ConductorStateT ()
 redraw charset fresh page = do
@@ -630,11 +695,6 @@ redraw charset fresh page = do
         ++ ["Tag filters exclude unavailable rows. Use T to review or check tags.shi and rescan."
            | not (null uncertain)]
       detailNotice = maybe [] noticeLines (notice state) ++ tagCauses
-      phaseTitle entry = operation (latestReport entry)
-        ++ (if earlier entry then " (earlier)" else "") ++ case resultState (latestReport entry) of
-          Failed -> " | err"
-          SucceededWithWarning -> " | warn"
-          Succeeded -> ""
       entryTitle path entry = names Map.! path ++ " | " ++ phaseTitle entry
       referencedTitle path entry = references Map.! path ++ " " ++ entryTitle path entry
       compactTitle path entry
@@ -647,10 +707,7 @@ redraw charset fresh page = do
                 basename = showRepository charset (pathBytes (getRepoName path))
             in ref ++ (if nameRoom == 0 then "" else " " ++ clipLine nameRoom basename) ++ " | " ++ phase
       brief (path, entry) = entryTitle path entry : map ("  " ++) (visibleSummary (latestReport entry))
-      expanded title (path, entry) = title path entry : map ("  " ++) full
-        where
-          report = latestReport entry
-          full = if null (detail report) then visibleSummary report else detail report
+      expanded title (path, entry) = fullReport (title path entry) entry
       inOrder = sortOn (\(_, entry) -> (earlier entry, Down (resultState (latestReport entry)))) entries
       (attention, good) = partition ((/= Succeeded) . resultState . latestReport . snd) inOrder
       body = concatMap (expanded entryTitle) attention ++ detailNotice ++ concatMap (expanded entryTitle) good
@@ -776,10 +833,6 @@ redraw charset fresh page = do
     hFlush stdout
   getFeedback more pageNumber (mode state)
   where
-    visibleSummary report = case summary report of
-      [] -> ["Succeeded"]
-      line : rest | "Exited with status " `isPrefixOf` line && not (null rest) -> rest ++ [line]
-      lines' -> lines'
     fits width = withinRoom
       where
         withinRoom room _ | room < 0 = False

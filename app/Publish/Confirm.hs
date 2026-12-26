@@ -1,6 +1,7 @@
 -- | The conversation before anything is changed: read the repositories, show what would happen, ask.
 module Publish.Confirm (Confirmed(..), confirm, terminalCharset) where
 
+import Control.Exception (throwIO)
 import Control.Monad (forM_)
 import Control.Monad.Except (ExceptT(..), runExceptT)
 import Control.Monad.IO.Class (liftIO)
@@ -28,6 +29,7 @@ data Confirmed = Confirmed Inclusion [(FilePath, Decision)] (Map.Map FilePath Ov
 confirm :: Targets -> Git -> Int -> Charset -> [(FilePath, String)] -> ByteString -> IO (Either [String] Confirmed)
 confirm targets how limit charset repositories message = ask TrackedOnly
   where
+    asking' action = whileBusy action >>= \(result, trouble) -> maybe (return result) (throwIO . userError) trouble
     ask inclusion = do
       putStrLn "\nReading the repositories ..."
       hFlush stdout
@@ -39,7 +41,8 @@ confirm targets how limit charset repositories message = ask TrackedOnly
               _ -> return Nothing
             current targets directory
             return (decision,routes)
-      observed <- whileBusy $ runBounded limit [(directory, inspect directory) | (directory, _) <- repositories]
+      -- Nothing has been changed yet, so an unusable terminal can end this at once.
+      observed <- asking' $ runBounded limit [(directory, inspect directory) | (directory, _) <- repositories]
                     (\_ -> return ()) (\_ _ -> return ())
       let decisions = [(directory, either (unreadable . pathBytes) (either unreadable fst) result)
                       | (directory, result) <- observed]

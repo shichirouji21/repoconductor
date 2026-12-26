@@ -72,6 +72,7 @@ main = do
       notice       = Nothing,
       tagWarning   = Nothing,
       outcomes     = emptyResults,
+      faults       = [],
       options      = mergeOptions userOptions
     }
     -- Allow --no-recurse / --no-startup-refresh to coexist with the flag-based

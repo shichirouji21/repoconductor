@@ -8,6 +8,7 @@ import qualified Data.ByteString as B
 import qualified Data.ByteString.Char8 as C
 import Data.List (sort)
 import System.Directory (createDirectoryLink, doesFileExist)
+import System.Exit (ExitCode(..))
 import System.FilePath ((</>))
 import System.Info (os)
 import Test.Tasty
@@ -24,6 +25,7 @@ publicationJobs = testGroup "publication jobs" $
   , testCase "authentication failure after a commit keeps the commit and the reason" (withSandbox authFailure)
   , testCase "a partial clone cannot fetch during preview, toggle or cancellation" (withSandbox partial)
   , testCase "secret query values stay private across changed push destinations" (withSandbox changedURL)
+  , testCase "a terminal that is gone ends the program after its outcomes are said" (withSandbox terminalGone)
   ] ++ [testCase ("late receiver " ++ show change) (withSandbox (lateRoute change))
        | change <- [Stable,Redirect,NewAddress]]
     ++ [testCase ("stale answer: " ++ describe change) (withSandbox (staleAnswer change)) | change <- [minBound ..]]
@@ -242,6 +244,42 @@ changedURL box = do
     raw <- transcript t
     assertBool "secret destination reached PTY" (all (\m -> not (m `B.isInfixOf` raw)) ["PRIVATE-","TOKEN-"])
     snapshot box path >>= assertUnchanged "changed destination" before
+
+-- The program ignores the hangup, as under nohup, and Git is in the middle of the push when the terminal goes. The push
+-- has to finish, nothing may be asked after it, and what is known has to be written somewhere. Systems differ in what
+-- fails first, writing the screen or setting the modes.
+terminalGone :: Sandbox -> Assertion
+terminalGone box = do
+  repo <- newRepo box "source"
+  program <- productExecutable
+  let path = repoPath repo
+      environment = productEnvironment box
+      report = sandboxRoot box </> "said"
+      launch = "stty rows 40 cols 130; trap '' HUP; exec \"$@\" 2> " ++ show report
+  requireSafeRepositories box environment (scanRoot box)
+  write path "a" "edit\n"
+  before <- fixtureGit box (repoRemote repo) ["rev-parse","main"]
+  code <- onTerminal environment (sandboxRoot box) "/bin/sh"
+    ["-c",launch,"sh",program,"--path",scanRoot box,"--no-startup-refresh"] $ \t -> do
+      menu t
+      void $ ask t "kept"
+      forgetCalls box
+      holdCommand box "push"
+      flip finally (releaseCommand box "push") $ do
+        send t "y"
+        void (eventually "the push" $ quietFor t 5 >> (\calls -> if any pushing calls then Just () else Nothing) <$> recordedCalls box)
+        closeTerminal t
+      waitExit t
+  code @?= ExitFailure 1
+  now <- fixtureGit box path ["rev-parse","HEAD"]
+  fixtureGit box (repoRemote repo) ["rev-parse","main"] >>= (@?= now)
+  assertBool "nothing was published" (now /= before)
+  said <- B.readFile report
+  forM_ ["RepoConductor stops here. It could not ","committed " <> B.take 10 now <> " and pushed to origin/main"] $ \text ->
+    assertBool (C.unpack said) (text `B.isInfixOf` said)
+  length . filter pushing <$> recordedCalls box >>= (@?= 1)
+  where
+    pushing (Call _ arguments) = take 1 arguments == ["push"]
 
 data RouteChange = Stable | Redirect | NewAddress deriving (Eq,Show)
 
