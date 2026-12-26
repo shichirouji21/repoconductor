@@ -442,16 +442,24 @@ readAddresses how directory remote = do
 
 readChanges :: Git -> FilePath -> Status -> IO (Either Trouble ([Change], [LeftOut]))
 readChanges how directory status = do
-  answer <- askingValidatedAs PathReadback how directory
-    [ "-c", "diff.autoRefreshIndex=false", "diff", "--raw", "--numstat", "-z", "--no-abbrev", "--no-renames"
-    , "--no-ext-diff", "--no-textconv", "--no-color", "--ignore-submodules=dirty", "HEAD", "--" ] parseChanges
+  answer <- comparison
   case answer of
     Left trouble -> return (Left trouble)
-    Right listing -> do
-      unchanged <- sameContent (openQuestions status listing)
-      ignored <- ignoredSubmodules how directory status
-      return ((\same skip -> commitChanges same skip status listing) <$> unchanged <*> ignored)
+    Right (raw, listing) -> do
+      let open = openQuestions status listing
+      unchanged <- sameContent open
+      (further, ignored) <- ignoredSubmodules how directory status
+      -- What was asked since then took time. The comparison has to be the last look at the files.
+      latest <- if null open && not further then return (Right raw) else fmap fst <$> comparison
+      return $ do
+        again <- latest
+        if again == raw then Right () else Left "the working tree changed while it was being read"
+        (\same skip -> commitChanges same skip status listing) <$> unchanged <*> ignored
   where
+    comparison = askingValidatedAs PathReadback how directory
+      [ "-c", "diff.autoRefreshIndex=false", "diff", "--raw", "--numstat", "-z", "--no-abbrev", "--no-renames"
+      , "--no-ext-diff", "--no-textconv", "--no-color", "--ignore-submodules=dirty", "HEAD", "--" ]
+      (\raw -> (,) raw <$> parseChanges raw)
     sameContent [] = return (Right Set.empty)
     sameContent open = do
       result <- runGit how directory ["hash-object", "--stdin-paths"]
@@ -466,10 +474,10 @@ readChanges how directory status = do
 
 -- | The changed submodules whose new commits @git commit -a@ passes over: those with @ignore = all@ in
 -- @.gitmodules@, and all of them with @diff.ignoreSubmodules = all@. The same setting for a submodule in the
--- repository's own configuration does not have that effect.
-ignoredSubmodules :: Git -> FilePath -> Status -> IO (Either Trouble (Set.Set Path))
+-- repository's own configuration does not have that effect. Says first whether Git had to be asked.
+ignoredSubmodules :: Git -> FilePath -> Status -> IO (Bool, Either Trouble (Set.Set Path))
 ignoredSubmodules how directory status
-  | null moved = return (Right Set.empty)
+  | null moved = return (False, Right Set.empty)
   | otherwise = do
       everywhere <- askingConfig how directory ["--get", "diff.ignoreSubmodules"]
       described <- doesFileExist (directory </> ".gitmodules")
@@ -477,7 +485,7 @@ ignoredSubmodules how directory status
         then askingConfigValidated ConfigRecords how directory
           ["-z", "--file", ".gitmodules", "--get-regexp", "^submodule\\..*\\.(path|ignore)$"] [] parseConfigRecords
         else return (Right [])
-      return $ do
+      return $ (,) True $ do
         setting <- everywhere
         modules <- perModule
         return . Set.fromList $ if isAll (line setting) then moved else filter (`elem` ignoredIn modules) moved

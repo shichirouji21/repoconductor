@@ -30,12 +30,94 @@ publicationJobs = testGroup "publication jobs" $
   ] ++ [testCase ("late receiver " ++ show change) (withSandbox (lateRoute change))
        | change <- [Stable,Redirect,NewAddress]]
     ++ [testCase ("stale answer: " ++ describe change) (withSandbox (staleAnswer change)) | change <- [minBound ..]]
+    ++ [testCase ("late edit: " ++ label) (withSandbox (lateEdit edit)) | (edit, label) <-
+           [ (Before, "a clean file changed while the destination is read stops the commit")
+           , (Between, "a clean file changed while contents are compared stops the commit")
+           , (After, "a clean file changed after the last look stays in a local commit that is not pushed")
+           , (Kind, "a confirmed file removed after the last look is not pushed as a change")
+           , (Same, "a confirmed file changed again after the last look is published as it is")
+           , (Unnamed, "an untracked file that nobody confirmed stays out")
+           , (Vanished, "a confirmed untracked file that is gone stops the commit") ]]
     ++ [testCase ("failed index " ++ label) (withSandbox (indexFailure command effect readable))
        | (label, command, effect, readable) <-
            [ ("add without an effect", "--add", Nothing', True), ("add after one of two paths", "--add", Prefix, True)
            , ("add after both paths", "--add", Whole, True), ("add with an unreadable index", "--add", Whole, False)
            , ("cleanup without an effect", "--force-remove", Nothing', True), ("cleanup after both paths", "--force-remove", Whole, True)
            , ("cleanup with an unreadable index", "--force-remove", Whole, False) ]]
+
+data Edit = Before | Between | After | Kind | Same | Unnamed | Vanished deriving Eq
+
+-- | The last look at the files is the last question before the first write. A change that it can see stops the job. One
+-- that comes after it can get into the commit, as Git collects the tracked files itself, but not to the receiver.
+lateEdit :: Edit -> Sandbox -> Assertion
+lateEdit edit box = do
+  repo <- newRepo box "source"
+  let path = repoPath repo
+      root = sandboxRoot box
+      git = fixtureGit box path
+      looks = "[ \"$3\" = diff ]"
+      (query, change) = case edit of
+        Before -> ("[ \"$1 $2 $3\" = 'remote get-url --push' ]", "echo late > clean")
+        Between -> ("[ \"$1\" = hash-object ]", "echo late > clean")
+        After -> (looks, "echo late > clean")
+        Kind -> (looks, "rm a")
+        Same -> (looks, "echo later > a")
+        Unnamed -> (looks, "echo late > stranger")
+        Vanished -> (looks, "rm wanted")
+      untracked = edit `elem` [Unnamed, Vanished]
+      stopped = edit `elem` [Before, Between, Vanished]
+      published = edit `elem` [Same, Unnamed]
+  write path "clean" "as committed\n"
+  write path "picture" "\0one"
+  commitAll box path "both"
+  void $ git ["push","-q"]
+  before <- git ["rev-parse","HEAD"]
+  write path "a" "edit\n"
+  when untracked $ write path "wanted" "new\n"
+  -- Line counts say nothing about a binary file, so Git is asked for its object after the comparison.
+  when (edit == Between) $ write path "picture" "\0two"
+  installGitWrapper box
+    [ "if [ -f \"$root/armed\" ]; then echo \"$*\" >> \"$root/order\"; fi"
+    , "if [ -f \"$root/armed\" ] && [ ! -f \"$root/made\" ] && " ++ query ++ "; then"
+    , "  \"$root/bin/git-recorder\" \"$@\" || exit $?"
+    , "  " ++ change ++ " || exit 92; : > \"$root/made\"; exit 0; fi" ]
+  withProductWindow 40 130 box ["--no-startup-refresh"] $ \t -> do
+    menu t
+    void $ ask t "late"
+    when untracked $ do
+      send t "u" >> waitFor t "untracked files included? y = yes"
+      when (os == "linux") (waitAnswered t)
+      waitKeyRead t
+    writeFile (root </> "armed") ""
+    forgetCalls box
+    send t "y" >> menu t
+    doesFileExist (root </> "made") >>= (@?= True)
+    calls <- recordedCalls box
+    let made op = length [() | Call _ (word:_) <- calls, word == op]
+    (made "commit", made "push") @?= (if stopped then 0 else 1, if published then 1 else 0)
+    -- No question may come between the comparison and the first write.
+    unless stopped $ do
+      order <- C.lines <$> B.readFile (root </> "order")
+      let (questions, writes) = break (\call -> any (`B.isPrefixOf` call) ["update-index --add","commit "]) order
+      assertBool (C.unpack (C.unlines order)) (not (null writes) && " diff --raw " `B.isInfixOf` B.concat (take 1 (reverse questions)))
+    now <- git ["rev-parse","HEAD"]
+    remote <- fixtureGit box (repoRemote repo) ["rev-parse","main"]
+    remote @?= (if published then now else before)
+    if stopped then now @?= before else git ["rev-parse","HEAD~1"] >>= (@?= before)
+    unless stopped $ do
+      names <- C.lines <$> git ["diff-tree","-r","--name-status","--no-commit-id","HEAD"]
+      names @?= case edit of
+        After -> ["M\ta","M\tclean"]
+        Kind -> ["D\ta"]
+        Unnamed -> ["M\ta","A\twanted"]
+        _ -> ["M\ta"]
+    git ["diff","--cached","--name-only"] >>= (@?= "")
+    case edit of
+      Same -> git ["show","HEAD:a"] >>= (@?= "later")
+      After -> readDetails t ["NOT pushed","not confirmed:","modified      clean","a later Commit & Push would offer this commit as an existing one"]
+      Kind -> readDetails t ["NOT pushed","not confirmed:","deleted       a"]
+      _ | published -> settled t ["and pushed to origin/main"]
+        | otherwise -> settled t ["Commit & Push | err"]
 
 data IndexEffect = Nothing' | Prefix | Whole deriving Eq
 
@@ -439,8 +521,8 @@ staleAnswer change box = do
       -- Where it happens, whether Git answers first, and what happens.
       (query, answered, action) = case change of
         Untouched -> (afterCommit lastQuery, True, ":")
-        BranchBeforeCommit -> ("[ \"$1\" = for-each-ref ]", True, real "symbolic-ref HEAD refs/heads/side")
-        TipBeforeCommit -> ("[ \"$1\" = for-each-ref ]", True, moved silent)
+        BranchBeforeCommit -> ("[ \"$3\" = diff ]", True, real "symbolic-ref HEAD refs/heads/side")
+        TipBeforeCommit -> ("[ \"$3\" = diff ]", True, moved silent)
         CommitReplaced -> (afterCommit "[ \"$4\" = 'HEAD^{commit}' ]", False, moved outside)
         TipBeforePush -> (afterCommit lastQuery, True, moved initial)
         IncludedAddress -> (afterCommit lastQuery, True, "cp \"$root/changed\" .git/more || exit 93")

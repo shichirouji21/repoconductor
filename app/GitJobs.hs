@@ -95,10 +95,14 @@ authorizeWhile selected condition acquired scope path = do
 
 -- | Permission for the writes of one job that has been admitted. The evidence
 -- is taken before the first question and stays the measure for the whole job.
--- Asking again adds an answer, but it never replaces what went before.
+-- Git is asked about the owner and the policy once, before the job looks at
+-- anything else. What it answered stays true for as long as the evidence
+-- holds, so nothing has to be asked between the last look at the working tree
+-- and the first write.
 authority :: Targets -> Git -> Scope -> FilePath -> [Ref] -> IO Authority
 authority selected how scope path references = do
   slot <- newIORef Nothing
+  granted <- newIORef Nothing
   let evidence :: Check Evidence
       evidence = liftIO (readIORef slot) >>= maybe begin return
       begin = do
@@ -116,7 +120,16 @@ authority selected how scope path references = do
         return result
       held parts = runExceptT (evidence >>= ExceptT . holds parts) >>= sticky
       -- Only an own write to the index depends on the index.
-      permit = runExceptT (evidence >> authorizeWhile selected (held [Settings, Checkout, References]) how scope path)
+      permit = runExceptT $ do
+        _ <- evidence
+        before <- liftIO (readIORef granted)
+        case before of
+          Just acting -> current selected path >> ExceptT (held always) >> return acting
+          Nothing -> do
+            acting <- authorizeWhile selected (held always) how scope path
+            liftIO (writeIORef granted (Just acting))
+            return acting
+      always = [Settings, Checkout, References]
       written write = case write of
         IndexWrite -> [Index]
         CommitWrite -> [Index, References]
