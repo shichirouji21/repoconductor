@@ -27,6 +27,7 @@ authTests = testGroup "Git credentials" $
   | linked <- [False, True], single <- [False, True], debug <- [False, True] ] ++
   [ testCase "explicit prompt off preserves a helper and an agent" (pair False False True Helper Agent)
   , testCase "a working helper does not supply the other repository" (pair False False False Helper Missing)
+  , testCase "an available SSH askpass program is neither used nor in the way" available
   , testCase "explicit prompting is refused before transport" refused
   , testCase "URL secrets never reach either stream's retained edges or middle" cuts
   ]
@@ -136,8 +137,9 @@ pair linked single debug left right = withSandbox $ \box -> do
   let entries = [("alpha",a,left), ("beta",b,right)]
       overlap = not (single || linked)
       args = ["--debug" | debug] ++ (if single then ["--jobs","1"] else [])
-      extra = if left /= Helper then [] else
-        [("GIT_TERMINAL_PROMPT","off"),("GIT_ASKPASS",""),("SSH_ASKPASS_REQUIRE","never"),("SSH_ASKPASS","PRIVATE-ASK")]
+      -- The program is there in every case, and only sometimes forbidden.
+      extra = ("SSH_ASKPASS","PRIVATE-ASK") : if left /= Helper then [] else
+        [("GIT_TERMINAL_PROMPT","off"),("GIT_ASKPASS","")] ++ [("SSH_ASKPASS_REQUIRE","never") | right == Agent]
       agent = if right /= Agent then [] else
         [("AGENT_ROW","beta"),("SSH_AUTH_SOCK",sandboxRoot box </> "standin"),("GIT_SSH_COMMAND","rc-agent -oBatchMode=yes")]
       ref repo = fixtureGit box (repoPath repo) ["rev-parse","origin/main"]
@@ -196,6 +198,20 @@ pair linked single debug left right = withSandbox $ \box -> do
     send t "printf fresh > \"$AUTH_ROOT/fresh-${PWD##*/}\"\r" >> menu t
     forM_ ["alpha","beta"] $ \name -> B.readFile (sandboxRoot box </> ("fresh-" ++ name)) >>= (@?= "fresh")
 
+available :: Assertion
+available = withSandbox $ \box -> do
+  repo <- newRepo box "solo"
+  tool <- return (sandboxRoot box </> "bin" </> "PRIVATE-ASK")
+  writeProgram tool ["#!/bin/sh", ": > \"$AUTH_ROOT/asked\"","exit 96"]
+  advanceRemote box repo "new on remote\n"
+  dashboard box [("SSH_ASKPASS",tool)] [] $ \t -> do
+    act t "f"
+    rowOf t "solo" >>= assertBool "a Fetch without authentication failed" . notElem "err"
+    new <- fixtureGit box (repoRemote repo) ["rev-parse","main"]
+    fixtureGit box (repoPath repo) ["rev-parse","origin/main"] >>= (@?= new)
+    old <- fixtureGit box (repoPath repo) ["rev-parse","HEAD"]
+    assertBool "the origin has new work" (new /= old)
+
 refused :: Assertion
 refused = withSandbox $ \box -> do
   repo <- newRepo box "solo"
@@ -214,7 +230,7 @@ refused = withSandbox $ \box -> do
           events box >>= (@?= [])
   before <- ref
   forM_ [("GIT_TERMINAL_PROMPT","1","GIT_TERMINAL_PROMPT"),("GIT_ASKPASS","PRIVATE-ASK","Git askpass"),
-         ("SSH_ASKPASS","PRIVATE-ASK","SSH askpass"),("SSH_ASKPASS_REQUIRE","force","SSH askpass"),
+         ("SSH_ASKPASS_REQUIRE","prefer","SSH askpass"),("SSH_ASKPASS_REQUIRE","force","SSH askpass"),
          ("GIT_SSH_COMMAND","PRIVATE-CMD -o BatchMode=no","The SSH command"),
          ("GCM_INTERACTIVE","always","The credential helper configuration")] $ \(key,value,label) ->
     blocked [(key,value)] label

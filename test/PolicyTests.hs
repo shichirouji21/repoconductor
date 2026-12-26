@@ -32,6 +32,10 @@ policyTests = testGroup "Git input policy"
       policy [] (Just "core.sshcommand\nssh -i private-setting\0") @?= Right (False,[])
       policy [] (Just "core.askpass\nprivate-setting\0core.askpass\n\0") @?= Right (True,[])
       lookup "GIT_SSH_COMMAND" (acting True []) @?= Just "ssh -oBatchMode=yes"
+      forM_ [[],[("SSH_ASKPASS_REQUIRE","never")]] $ \require ->
+        policy (("SSH_ASKPASS","private-setting") : require) Nothing @?= Right (True,[])
+      forM_ ["force","prefer","PREFER","unknown"] $ \require ->
+        refuses (policy [("SSH_ASKPASS_REQUIRE",require)] Nothing)
       forM_ ["0","off","false","NO"] $ \off -> policy [("GIT_TERMINAL_PROMPT",off)] Nothing @?= Right (True,[])
   , testCase "incompatible overrides and unframed settings are not silently accepted" $ do
       forM_ ["-tt","-o BatchMode=no","-o 'BatchMode no'","-oRequestTTY=force"] $ \option ->

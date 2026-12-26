@@ -51,7 +51,6 @@ policy inherited raw = do
   let value key = lookup key (reverse settings) >>= id
       config key = C.unpack <$> value key
       env key = lookup key inherited
-      present key = maybe False (not . null) (env key)
       conflict label = Left (label <> " requests interactive input. " <> advice)
       disabled text = lower text `elem` ["","0","false","no","off","never"]
       asks key = maybe False (not . disabled) (env key)
@@ -69,9 +68,9 @@ policy inherited raw = do
     (Left "Git tracing may expose credentials. Turn tracing off or run Git outside RepoConductor.")
   when (asks "GIT_TERMINAL_PROMPT") (conflict "GIT_TERMINAL_PROMPT")
   when askpass (conflict "Git askpass")
-  when (asks "SSH_ASKPASS_REQUIRE" ||
-        (present "SSH_ASKPASS" && fmap lower (env "SSH_ASKPASS_REQUIRE") /= Just "never"))
-    (conflict "SSH askpass")
+  -- SSH_ASKPASS alone names a program that is there, as some logins do for
+  -- every session. 'protected' keeps it from being used.
+  when (asks "SSH_ASKPASS_REQUIRE") (conflict "SSH askpass")
   when (asks "GCM_INTERACTIVE" || maybe False (not . disabled) (config "credential.interactive"))
     (conflict "The credential helper configuration")
   when (maybe False requestsPrompt command) (conflict "The SSH command")
