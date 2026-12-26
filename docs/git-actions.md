@@ -10,7 +10,7 @@ RepoConductor runs Git without a terminal for Fetch, Pull, Switch, Commit & Push
 - For SSH, load the key into an agent and connect to the host once in a shell, so that its key is known.
 - For signed commits, see [Signing commits](#signing-commits).
 
-Git keeps using your settings, including `core.sshCommand`, `GIT_SSH_COMMAND` and your credential helpers. RepoConductor adds `BatchMode=yes` only where Git would run the plain `ssh`, so that it fails instead of asking. It leaves an SSH command or variant of your own as it is. Helpers and agents are programs of their own and can still open a window.
+Git keeps using your settings, including `core.sshCommand`, `GIT_SSH_COMMAND` and your credential helpers. Where Git would run the plain `ssh`, RepoConductor adds `BatchMode=yes`, so that it fails instead of asking. It leaves an SSH command or variant of your own as it is. Helpers and agents are programs of their own and can still open a window.
 
 A shell can give you a hint whether a repository works without prompts. Leave out the SSH part if you use a command of your own:
 
@@ -21,6 +21,12 @@ GIT_TERMINAL_PROMPT=0 GIT_ASKPASS= GIT_SSH_COMMAND='ssh -oBatchMode=yes' git fet
 This is not the same test, because a helper or a hook still has a terminal in your shell. The command also fetches, which updates your local copies of the remote branches.
 
 Where you do have to type something, run Git in a shell or use the lazygit action.
+
+### Submodules and hooks
+
+A Fetch or Pull can go on to submodules, even without a setting that says so. That includes submodules inside others and those you have deinitialized. Git gives them the same environment, so an SSH command in it would replace their own. RepoConductor therefore looks at the settings of every submodule that Git can contact. If one of them has an SSH command or variant of its own, nothing is added for the whole job. The other repositories in it then use `ssh` without `BatchMode`, but still without a terminal. With `submodule.recurse=true` the same applies if the working tree contains a repository that is not a submodule yet, because a new commit could make it one.
+
+Hooks get this environment too. If RepoConductor has added `BatchMode=yes`, `GIT_SSH_COMMAND` is set, and a hook that runs Git in another repository uses it there instead of that repository's own command. A hook that needs something else can unset the variable.
 
 ### Signing commits
 
@@ -44,6 +50,11 @@ Some settings tell Git to ask. An action then does not start. The report says wh
 | `The credential helper configuration` | `GCM_INTERACTIVE` or `credential.interactive` turns prompts on. |
 | `The SSH command` | It contains `BatchMode=no`, `-t` or `RequestTTY=yes`. |
 
+If the report says `A submodule:` first, the setting belongs to a submodule that Git could contact. RepoConductor cannot tell before a Fetch whether Git will do so. These settings of the selected repository keep Git away:
+
+- `fetch.recurseSubmodules=false` for all submodules. With `submodule.recurse=true` a Pull updates them anyway.
+- `submodule.<name>.fetchRecurseSubmodules=false` for one of them, if neither of the other two is set. In `.gitmodules` it does not help, because Git goes by the file in the commit that it fetches.
+
 Some editors set `GIT_ASKPASS` in their terminals. An empty value switches it off for one run, and `core.askPass` with it:
 
 ```bash
@@ -64,7 +75,7 @@ In Git's output RepoConductor hides the passwords, queries and fragments of addr
 
 A row that has to wait shows `wait` and does not count as one of the jobs, so other repositories go on. Worktrees of one repository keep the order of the list. Otherwise a later row can start first: a job that needs two repositories waits until both are free. Two clones of the same project are independent, even if they have the same name and remote.
 
-If RepoConductor cannot tell what a job could write to, it does not start that job.
+If RepoConductor cannot tell what a job could write to, it does not start that job. A link or an unfinished submodule directory in `.git/modules` is such a case. Ordinary files that other programs leave there, such as `.DS_Store`, are not.
 
 This holds within one action in one window. A second RepoConductor, an editor, Git in a shell and other people who push to the same server are not taken into account. A repository that receives a push can also continue its own maintenance in the background.
 
@@ -74,7 +85,7 @@ This holds within one action in one window. A second RepoConductor, an editor, G
 
 An action keeps to the directories that were selected when it began. Before it writes, RepoConductor compares what Git's answers were based on:
 
-- Every action checks the directory, its `.git`, which branch is checked out, operations in progress, the Git settings and the files in which Git packs branches and tags. Fetch, Pull and Switch also check again which submodules they could write to.
+- Every action checks the directory, its `.git`, which branch is checked out, operations in progress, the Git settings and the files in which Git packs branches and tags. Fetch, Pull and Switch also check again which submodules they could write to, and the settings of those that Git can contact.
 - Commit & Push also checks where the branch and its upstream point and which addresses the push goes to. Before it adds files or commits, it checks the index as well. The push itself does not depend on the index.
 
 If something has changed, that job stops and the report says why. Start the action again to look afresh. The settings include files that your Git configuration includes and those of your account and system, so an unrelated edit of one of them at that moment can stop a job too.
@@ -91,7 +102,7 @@ The report says how far each repository got:
 
 | Report | What you know |
 |---|---|
-| `Not started` | This job changed nothing. Another job or program may have. |
+| `Not started`, `Could not start` | This job changed nothing. Another job or program may have. |
 | `commit not created` | This job made no commit. Files it had added and that are still staged are listed. |
 | `committed …, but NOT pushed` | The commit is in your local repository, and this run did not push it. |
 | `push failed, remote state unknown` | The remote may have been updated, or some of several addresses. |

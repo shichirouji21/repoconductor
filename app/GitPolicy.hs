@@ -3,7 +3,7 @@
 -- | Terminal and trace policy is in effect even for the first inventory
 -- query. Only an action needs to decide whether the user's transport can
 -- run with this policy. Status stays local regardless of that decision.
-module GitPolicy (Environment, protected, acting, settingPattern, policy, advice) where
+module GitPolicy (Environment, protected, acting, settingPattern, policy, judge, concerns, advice) where
 
 import Control.Monad (unless, when)
 import qualified Data.ByteString as B
@@ -60,6 +60,14 @@ advice = "Git runs without prompts. For authentication, use a credential helper 
 policy :: Environment -> Maybe B.ByteString -> Either Trouble (Bool, [Address])
 policy inherited raw = do
   settings <- maybe (Right []) parseConfigRecords raw
+  when (raw /= Nothing && null settings || any (not . concerns . fst) settings)
+    (Left "Git returned invalid transport settings")
+  judge inherited settings
+
+-- | The same for settings that have been read already, with none that does not
+-- concern a transport.
+judge :: Environment -> [(B.ByteString, Maybe B.ByteString)] -> Either Trouble (Bool, [Address])
+judge inherited settings = do
   let value key = lookup key (reverse settings) >>= id
       config key = C.unpack <$> value key
       env key = lookup key inherited
@@ -75,7 +83,7 @@ policy inherited raw = do
       variant = maybe (config "ssh.variant") Just (env "GIT_SSH_VARIANT")
       defaultSSH = command == Nothing && env "GIT_SSH" == Nothing &&
                    maybe True ((`elem` ["auto","ssh"]) . lower) variant
-  when (raw /= Nothing && null settings || any (\(k,v) -> not (valid k) || v == Nothing) settings)
+  when (any ((== Nothing) . snd) settings)
     (Left "Git returned invalid transport settings")
   when (any (\(name,v) -> trace name && not (disabled v)) inherited || any traceEnabled targets)
     (Left "Git tracing may expose credentials. Turn tracing off or run Git outside RepoConductor.")
@@ -94,12 +102,16 @@ policy inherited raw = do
   return (defaultSSH, addresses)
   where
     lower = map toLower
-    targets = [("trace2.eventtarget","GIT_TRACE2_EVENT"),("trace2.normaltarget","GIT_TRACE2"),("trace2.perftarget","GIT_TRACE2_PERF")]
-    target k = k `elem` map fst targets
-    remote k = "remote." `B.isPrefixOf` k && any (`B.isSuffixOf` k) [".url",".pushurl"]
-    rewrite k = "url." `B.isPrefixOf` k && any (`B.isSuffixOf` k) [".insteadof",".pushinsteadof"]
-    valid k = target k || remote k || rewrite k ||
-      k `elem` ["core.askpass","core.sshcommand","credential.interactive","ssh.variant"]
+
+targets :: [(B.ByteString, String)]
+targets = [("trace2.eventtarget","GIT_TRACE2_EVENT"),("trace2.normaltarget","GIT_TRACE2"),("trace2.perftarget","GIT_TRACE2_PERF")]
+
+remote, rewrite, concerns :: B.ByteString -> Bool
+remote k = "remote." `B.isPrefixOf` k && any (`B.isSuffixOf` k) [".url",".pushurl"]
+rewrite k = "url." `B.isPrefixOf` k && any (`B.isSuffixOf` k) [".insteadof",".pushinsteadof"]
+-- | Whether this is one of the settings that 'settingPattern' asks for.
+concerns k = k `elem` map fst targets || remote k || rewrite k ||
+  k `elem` ["core.askpass","core.sshcommand","credential.interactive","ssh.variant"]
 
 -- Leave compatible commands (including custom wrappers and agent use) intact.
 -- Session and descriptor isolation do not depend on recognizing a command.

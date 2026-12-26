@@ -5,6 +5,7 @@ import DashboardTests (dashboardTests)
 import GHC.IO.Encoding (mkTextEncoding, setFileSystemEncoding, setForeignEncoding, setLocaleEncoding)
 import BindingTests (bindingTests)
 import AuthTests (authTests)
+import TransportTests (transportTests)
 import InterruptTests (interruptTests)
 import PublicationJobs (publicationJobs)
 import ParallelTests (parallelTests)
@@ -46,4 +47,4 @@ main = do
     ["--capture-isolation-worker", mode, descriptor, terminal] ->
       isolationWorker mode (Fd (read descriptor)) terminal
     _ -> withSharedTools $ defaultMain (testGroup "repoconductor"
-      [unitTests, dashboardTests, statusTests, sandboxTests, captureTests, terminalTests [jobTests, bindingTests, authTests, parallelTests, publicationJobs, interruptTests, statusTerminalTests, tagDashboardTests, tagReadTests, tagEditorTests]])
+      [unitTests, dashboardTests, statusTests, sandboxTests, captureTests, terminalTests [jobTests, bindingTests, authTests, transportTests, parallelTests, publicationJobs, interruptTests, statusTerminalTests, tagDashboardTests, tagReadTests, tagEditorTests]])

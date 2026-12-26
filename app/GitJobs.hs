@@ -9,16 +9,18 @@ import Control.Monad.Except (ExceptT(..), runExceptT, throwError)
 import Control.Monad.IO.Class (liftIO)
 import qualified Data.ByteString.Char8 as C
 import Data.IORef (IORef, newIORef, readIORef, writeIORef)
+import Data.List (nub)
 import qualified Data.Map.Strict as Map
 import qualified Data.Set as Set
 import Capture (CommandResult)
 import Concurrency (Job(..), tryJob)
 import Dashboard (RepoAction(..), switchArguments)
-import GitBinding (Binding, snapshot, store, validateFor)
-import GitEvidence (Evidence, Part(..), gather, holds, wrote)
-import GitOverlap (Overlap, keys, recursive)
+import GitBinding (Binding, adminPath, commonPath, snapshot, store, validateFor)
+import GitEvidence (Evidence, Part(..), elsewhere, gather, holds, wrote)
+import GitOverlap (Overlap, Reached(..), keys, recursive, recursiveWith)
+import GitReach (Store(..), reached)
 import Measure (Scope(..))
-import Publish.Git (Git, asBytes, beforeMutation, forAction, forObservation, gitAction, guardedBy)
+import Publish.Git (Git, asBytes, beforeMutation, contacting, forAction, forObservation, forStore, gitAction, guardedBy)
 import Publish.Model (Ref, Trouble)
 import Publish.Run (Authority(..), Write(..))
 import Tags.Format (Stamp)
@@ -162,7 +164,7 @@ execute selected how action path expected = do
   permitted <- liftIO (authority selected how (scopeFor action) path [])
   acting <- ExceptT (observing permitted)
   local <- liftIO (forObservation acting)
-  now <- ExceptT (recursive local path action)
+  (now, ready) <- ExceptT (recursiveWith (transports local acting action path) local path action)
   unless (expected == now) (throwError "The repositories this action can change have changed")
   arguments <- case action of
     Fetch -> return ["fetch"]
@@ -170,7 +172,27 @@ execute selected how action path expected = do
     Switch branch -> liftIO (mapM asBytes (switchArguments branch))
     _ -> throwError "Not a built-in Git action"
   current selected path
-  liftIO (gitAction acting path arguments "")
+  liftIO (gitAction ready path arguments "")
+
+-- | The permission for a job in which Git can go on to submodules by itself. Each of those that it can contact is asked
+-- what the selected repository was asked: whether its settings want a prompt, and whether they allow the SSH command that
+-- we supply. That one would replace theirs, for it goes to all of them. Their settings are compared again right before
+-- the launch, as those of the selected repository are.
+transports :: Git -> Git -> RepoAction -> FilePath -> Reached -> Check Git
+transports local acting action path found
+  | null (submodules found) && not (strangers found) = return acting
+  | otherwise = do
+      top <- ExceptT (snapshot path)
+      (selected, still) <- known top
+      others <- mapM known (Map.elems (Map.fromList [(adminPath binding, binding) | binding <- submodules found]))
+      judged <- either (throwError . ("A submodule: " <>)) return
+        (mapM (forStore acting . effective) (reached action selected (map fst others)))
+      let unchanged = runExceptT (mapM_ ExceptT (still : map snd others))
+      beforeMutation unchanged <$> liftIO (contacting (all fst judged && not (strangers found)) (concatMap snd judged) acting)
+  where
+    known binding = do
+      (values, same) <- ExceptT (elsewhere local path binding)
+      return (Store (nub [adminPath binding, commonPath binding]) values, same)
 
 -- Include recursive stores even if the child has no row of its own.
 -- A receiver alone does not group unrelated publishers.

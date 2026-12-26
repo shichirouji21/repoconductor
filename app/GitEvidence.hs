@@ -7,7 +7,7 @@
 -- been answered. A new question never renews them. Only what the job itself has just written is looked at again.
 --
 -- A change after the last comparison is not seen, nor one that is undone between two of them.
-module GitEvidence (Evidence, Part(..), gather, holds, wrote) where
+module GitEvidence (Evidence, Part(..), gather, holds, wrote, elsewhere) where
 
 import Control.Exception (IOException, try)
 import Control.Monad (forM, unless)
@@ -40,7 +40,7 @@ gather how directory binding references = runExceptT $ do
   bytewise <- liftIO (inByteLocale how)
   names <- mapM exact references
   system <- systemSettings bytewise
-  let configured = (system ++) <$> settings bytewise
+  let configured = (\(files, _) -> sort (nub (system ++ files ++ personal))) <$> settings how directory bytewise
   before <- configured
   let look part = case part of
         Settings -> versions (before ++ [own </> "config.worktree", common </> "config"])
@@ -80,31 +80,6 @@ gather how directory binding references = runExceptT $ do
             Nothing -> return Nothing
         _ -> return Nothing
 
-    -- Every file that Git has read settings from, and every one that it would include. Those that do not exist yet
-    -- belong to them, and so do the ones whose condition does not hold now. The values stay in here.
-    settings bytewise = do
-      records <- ExceptT (withheld <$> askingConfigValidated OpaqueFacts bytewise directory
-        ["--list", "--show-origin", "--null"] [] originRecords)
-      files <- forM records $ \(origin, key, value) -> do
-        file <- traverse (fmap (directory </>) . exact) origin
-        included <- if includes key then maybe (return []) (target bytewise file) value else return []
-        return (maybe id (:) file included)
-      return (sort (nub (concat files ++ personal)))
-
-    includes key = key == "include.path" || ("includeif." `B.isPrefixOf` key && ".path" `B.isSuffixOf` key)
-
-    target bytewise file value = concat <$> mapM expanded (nub [value, maybe value id (B.stripPrefix ":(optional)" value)])
-      where
-        expanded path
-          | B.null path = return []
-          | Just rest <- B.stripPrefix "~/" path, Just home <- environmentOf how "HOME" = (\name -> [home </> name]) <$> exact rest
-          | "~" `B.isPrefixOf` path || "%(prefix)/" `B.isPrefixOf` path = do
-              answer <- ExceptT (withheld <$> askingConfigValidated OpaqueFacts bytewise directory
-                -- Read from no file, so that only the default can be the answer.
-                ["--file", "/dev/null", "--type=path", "--default", path, "--get", "repoconductor.path"] "" Right)
-              (: []) <$> (either throwError exact (pathReply answer))
-          | otherwise = (\name -> [maybe directory takeDirectory file </> name]) <$> exact path
-
     -- Git does not name a file of the user or the system that is missing or empty.
     personal = case (environmentOf how "GIT_CONFIG_GLOBAL", environmentOf how "XDG_CONFIG_HOME") of
       (Just file, _) -> [directory </> file | not (null file)]
@@ -130,6 +105,52 @@ gather how directory binding references = runExceptT $ do
         named = either (const unknown) (fmap (\path -> [directory </> path]) . exact) . pathReply
         unknown = throwError "Cannot tell where Git reads its system-wide settings from"
 
+-- | The settings that are effective in a repository which Git reaches on its own, without being started there, and a
+-- comparison of their files that runs no Git. The files of the user and the system belong to the job's own evidence.
+elsewhere :: Git -> FilePath -> Binding -> IO (Either Trouble ([(ByteString, Maybe ByteString)], IO (Either Trouble ())))
+elsewhere how directory binding = runExceptT $ do
+  bytewise <- withVariable "GIT_DIR" (adminPath binding) <$> liftIO (inByteLocale how)
+  let ask = settings how directory bytewise
+      own = [commonPath binding </> "config", adminPath binding </> "config.worktree", adminPath binding </> "HEAD"]
+  before@(files, values) <- ask
+  let look = readable (mapM (\path -> (,) path <$> versionOf path) (nub (own ++ files)))
+      compared seen = look >>= \now -> unless (seen == now) (throwError (changed Settings))
+  seen <- look
+  after <- ask
+  unless (before == after) (throwError (changed Settings))
+  compared seen
+  -- Where Git finds no repository it answers from the other files alone, and says nothing about it.
+  mine <- readable (versionOf (commonPath binding </> "config"))
+  read' <- readable (mapM versionOf files)
+  unless (mine `elem` read') (throwError "Cannot verify the settings of a submodule")
+  return (values, runExceptT (compared seen))
+
+-- Every file that Git has read settings from, and every one that it would include. Those that do not exist yet belong to
+-- them, and so do the ones whose condition does not hold now. The values are for decisions only.
+settings :: Git -> FilePath -> Git -> Check ([FilePath], [(ByteString, Maybe ByteString)])
+settings how directory bytewise = do
+  records <- ExceptT (withheld <$> askingConfigValidated OpaqueFacts bytewise directory
+    ["--list", "--show-origin", "--null"] [] originRecords)
+  files <- forM records $ \(origin, key, value) -> do
+    file <- traverse (fmap (directory </>) . exact) origin
+    included <- if includes key then maybe (return []) (target file) value else return []
+    return (maybe id (:) file included)
+  return (sort (nub (concat files)), [(key, value) | (_, key, value) <- records])
+  where
+    includes key = key == "include.path" || ("includeif." `B.isPrefixOf` key && ".path" `B.isSuffixOf` key)
+
+    target file value = concat <$> mapM expanded (nub [value, maybe value id (B.stripPrefix ":(optional)" value)])
+      where
+        expanded path
+          | B.null path = return []
+          | Just rest <- B.stripPrefix "~/" path, Just home <- environmentOf how "HOME" = (\name -> [home </> name]) <$> exact rest
+          | "~" `B.isPrefixOf` path || "%(prefix)/" `B.isPrefixOf` path = do
+              answer <- ExceptT (withheld <$> askingConfigValidated OpaqueFacts bytewise directory
+                -- Read from no file, so that only the default can be the answer.
+                ["--file", "/dev/null", "--type=path", "--default", path, "--get", "repoconductor.path"] "" Right)
+              (: []) <$> (either throwError exact (pathReply answer))
+          | otherwise = (\name -> [maybe directory takeDirectory file </> name]) <$> exact path
+
 withheld :: Either Trouble a -> Either Trouble a
 withheld = either (const (Left "Cannot verify the files with Git's settings")) Right
 
@@ -152,9 +173,9 @@ originRecords reply
           | otherwise -> invalid
       let (key, value) = C.break (== '\n') setting
       unless (C.elem '.' key) invalid
-      ((file, C.map lower key, if B.null value then Nothing else Just (B.drop 1 value)) :) <$> pairs rest
+      -- Git writes the outer parts of a name in lower case. The name of a submodule in between keeps its own.
+      ((file, key, if B.null value then Nothing else Just (B.drop 1 value)) :) <$> pairs rest
     pairs _ = invalid
-    lower char = if char >= 'A' && char <= 'Z' then toEnum (fromEnum char + 32) else char
 
 -- | Whether these parts are still as they were. No Git runs here.
 holds :: [Part] -> Evidence -> IO (Either Trouble ())

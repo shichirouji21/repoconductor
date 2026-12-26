@@ -2,7 +2,7 @@
 
 -- | The Git calls of Commit & Push.
 module Publish.Git
-  ( Git, openGit, openGitIn, forAction, guardedBy, beforeMutation, forPlan, forObservation, inByteLocale, gitCommand
+  ( Git, openGit, openGitIn, forAction, forStore, contacting, guardedBy, beforeMutation, forPlan, forObservation, inByteLocale, gitCommand
   , succeeded, complaint, readbackComplaint, git, gitAction, machineResponse, silentReply
   , asking, askingAs, askingValidatedAs, askingIfAnyAs, askingConfig, askingConfigValidated, validationContext, line, asBytes
   , observe, readAddresses
@@ -16,7 +16,7 @@ import qualified Data.ByteString as B
 import qualified Data.ByteString.Char8 as C
 import Data.Char (toLower)
 import qualified Data.Map.Strict as Map
-import Data.Maybe (fromMaybe)
+import Data.Maybe (fromMaybe, isJust)
 import qualified Data.Set as Set
 import GHC.Foreign (peekCStringLen, withCStringLen)
 import GHC.IO.Encoding (TextEncoding, getFileSystemEncoding, getForeignEncoding)
@@ -64,6 +64,17 @@ forAction how directory = do
     Right (useSSH, addresses) -> do
       ready <- materialized (Policy.acting useSSH (variables how))
       return (Right how { variables = ready, protectedAddresses = protectedAddresses how ++ addresses })
+
+-- | The question of 'forAction' about another repository that the job makes Git contact, answered from its settings.
+forStore :: Git -> [(ByteString, Maybe ByteString)] -> Either Trouble (Bool, [Address])
+forStore how = Policy.judge (original how) . filter (Policy.concerns . fst)
+
+-- | The same permission for a job in which Git contacts further repositories. What 'forAction' put into the environment
+-- would replace a command that one of them has in its settings. So it stays only if it suits all of them.
+contacting :: Bool -> [Address] -> Git -> IO Git
+contacting suitsAll addresses how = do
+  ready <- materialized [variable | variable@(name, _) <- variables how, suitsAll || name /= "GIT_SSH_COMMAND" || isJust (lookup name (original how))]
+  return how { variables = ready, protectedAddresses = addresses ++ protectedAddresses how }
 
 forPlan :: Git -> Plan -> Git
 forPlan how plan = how { protectedAddresses = planAddresses plan ++ protectedAddresses how }

@@ -2,7 +2,7 @@
 
 -- | Git's real credential reader between a Fetch and a local upload-pack.
 -- No transport can leave the sandbox. Helper replies go only to Git.
-module AuthTests (authTests) where
+module AuthTests (authTests, dashboard) where
 
 import Control.Exception (finally)
 import Control.Monad (forM_, unless, void, when)

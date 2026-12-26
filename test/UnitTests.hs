@@ -9,6 +9,7 @@ import qualified Data.ByteString as B
 import qualified Data.Map.Strict as Map
 import qualified Data.Set as Set
 import PolicyTests (policyTests)
+import TransportTests (reachTests)
 import Publish.Decide
 import Publish.Diagnostic (redact, redactor)
 import Publish.Model
@@ -26,7 +27,7 @@ import Test.Tasty.HUnit
 
 unitTests :: TestTree
 unitTests = testGroup "unit"
-  [ admissionTests, policyTests, modeTests, tagFormatTests, decisionTests, precedenceTests, contentTests, untrackedTests, parserTests, nameTests, terminalReportTests, maskingTests
+  [ admissionTests, policyTests, reachTests, modeTests, tagFormatTests, decisionTests, precedenceTests, contentTests, untrackedTests, parserTests, nameTests, terminalReportTests, maskingTests
   , messageTests, answerTests, comparisonTests, commitResultTests, obstacleTests, previewTests, reportTests ]
 
 -- | What is left of an action when the terminal cannot be put back after it.

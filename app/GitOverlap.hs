@@ -2,7 +2,7 @@
 
 -- | Additional local stores a Git job can write. Keep the evidence for
 -- revalidation even when two spellings lead to the same scheduling key.
-module GitOverlap (Overlap, keys, recursive, receivers) where
+module GitOverlap (Overlap, Reached(..), keys, recursive, recursiveWith, receivers) where
 
 import Control.Exception (IOException, bracket, catch)
 import Control.Monad (forM, unless, when)
@@ -39,10 +39,10 @@ keys (Overlap _ evidence) = Set.fromList [store binding | Repository _ binding <
 type Check = ExceptT Trouble IO
 
 -- Filesystem errors can contain the address, even in an exception message.
-checked :: Check Overlap -> IO (Either Trouble Overlap)
+checked :: Check a -> IO (Either Trouble a)
 checked action = runExceptT action `catch` failed
   where
-    failed :: IOException -> IO (Either Trouble Overlap)
+    failed :: IOException -> IO (Either Trouble a)
     failed _ = return (Left "Cannot verify the local Git directories this action may change")
 
 present :: FilePath -> Check Bool
@@ -63,7 +63,16 @@ collect items visit = concat <$> mapM visit items
 -- also check out a new tree, as can Switch when submodule.recurse is on.
 -- Do not infer the contents of the incoming tree from the current index.
 recursive :: Git -> FilePath -> RepoAction -> IO (Either Trouble Overlap)
-recursive how top action = checked $ do
+recursive how top action = fmap fst <$> recursiveWith (const (return ())) how top action
+
+-- | What a job can make Git contact besides the selected repository: the stores of its submodules, and whether there
+-- are repositories in the working tree that a new commit could turn into submodules. Those are strangers until then, and
+-- no Git is started for them.
+data Reached = Reached { submodules :: [Binding], strangers :: Bool }
+
+-- | The caller can ask Git about these stores. Everything found before is compared once more after that.
+recursiveWith :: (Reached -> Check a) -> Git -> FilePath -> RepoAction -> IO (Either Trouble (Overlap, a))
+recursiveWith consult how top action = checked $ do
   checkout <- case action of
     Fetch -> return False
     _ -> ExceptT (askingConfigValidated OpaqueFacts how top ["--type=bool", "--get", "submodule.recurse"] False boolean)
@@ -73,12 +82,13 @@ recursive how top action = checked $ do
         _ -> False
   if fetch || checkout then do
     binding <- ExceptT (snapshot top)
-    (observed, recheck) <- inspect checkout Set.empty top binding
+    (observed, found, recheck) <- inspect checkout Set.empty top binding
+    answer <- consult found
     -- Revalidate every earlier member after the last child's Git queries.
     -- No further Git command runs between this check and dispatch.
     recheck
-    return (Overlap checkout observed)
-  else return (Overlap False [])
+    return (Overlap checkout observed, answer)
+  else (,) (Overlap False []) <$> consult (Reached [] False)
   where
     boolean "true\n" = Right True
     boolean "false\n" = Right False
@@ -95,7 +105,7 @@ recursive how top action = checked $ do
             unless (beforeInputs == afterInputs && dormant == actual) (throwError "Git submodule membership changed")
       bare <- ExceptT (asking how directory ["rev-parse", "--is-bare-repository"])
       case bare of
-        "true\n" -> return (dormant,verify)
+        "true\n" -> return (dormant, Reached (bindings dormant) False, verify)
         "false\n" -> do
           -- Fetch is also allowed when core.worktree is elsewhere.
           root <- ExceptT (asking how directory ["rev-parse", "--show-toplevel"])
@@ -111,12 +121,12 @@ recursive how top action = checked $ do
                   actual <- below work (splitDirectories link)
                   there <- present (actual </> ".git")
                   unless (there == populated) (throwError "A submodule changed during discovery")
-            if not populated then return ([],sameEntry) else do
+            if not populated then return ([],[],sameEntry) else do
               nested <- ExceptT (snapshot child)
               ExceptT (validate how child nested)
-              (rest,revisit) <- inspect False path child nested
+              (rest,below',revisit) <- inspect False path child nested
               checkAgain child nested
-              return (Repository child nested : rest, sameEntry >> revisit)
+              return (Repository child nested : rest, nested : submodules below', sameEntry >> revisit)
           extra <- if checkout then incoming path work else return []
           let revisit = do
                 after <- liftIO (Native.fingerprint work)
@@ -124,10 +134,13 @@ recursive how top action = checked $ do
                 when checkout $ do
                   now <- incoming path work
                   unless (extra == now) (throwError "Incoming submodule targets changed")
-                mapM_ snd children
+                mapM_ (\(_,_,again) -> again) children
                 verify
-          return (Tree work before links : dormant ++ concatMap fst children ++ extra, revisit)
+          return ( Tree work before links : dormant ++ concat [evidence | (evidence,_,_) <- children] ++ extra
+                 , Reached (bindings dormant ++ concat [nested | (_,nested,_) <- children]) (not (null extra)), revisit )
         _ -> throwError "Git did not say whether this repository has a working tree"
+
+    bindings evidence = [binding | Repository _ binding <- evidence]
 
     checkAgain directory expected = do
       current <- ExceptT (snapshot directory)
@@ -185,6 +198,8 @@ enter ancestors binding = do
 
 -- Git can still reach a deinitialized module. A name can span several
 -- directories. Stop walking at a repository and inspect only its modules.
+-- Other programs leave files of their own in between, which hold no store.
+-- A store that is unfinished or damaged is not taken for one of these.
 modules :: Set.Set Stamp -> Binding -> Check [Evidence]
 modules ancestors binding = collect (nub [adminPath binding, commonPath binding]) $ \base -> do
   let directory = base </> "modules"
@@ -193,26 +208,39 @@ modules ancestors binding = collect (nub [adminPath binding, commonPath binding]
   where
     walk directory = do
       names <- liftIO (sort <$> listDirectory directory)
-      collect names $ \name -> do
+      entries <- forM names $ \name -> do
+        noLink (directory </> name)
+        (,) name <$> kindOf (directory </> name)
+      when (unfinished entries) (throwError "Cannot use an unfinished submodule directory")
+      collect entries $ \(name,kind) -> do
         let child = directory </> name
-        noLink child
-        admin <- isAdmin child
-        if not admin then walk child else do
-          nested <- ExceptT (gitDirectory child)
-          path <- enter ancestors nested
-          rest <- modules path nested
-          return (Repository child nested : rest)
+        case kind of
+          File -> return []
+          Folder -> walk child
+          Admin -> do
+            nested <- ExceptT (gitDirectory child)
+            path <- enter ancestors nested
+            rest <- modules path nested
+            return (Repository child nested : rest)
+    unfinished entries = any (`elem` entries) [(name,File) | name <- ["config","description","packed-refs","HEAD.lock"]] ||
+      all (`elem` entries) [("objects",Folder),("refs",Folder)]
+
+data Entry = Admin | Folder | File deriving Eq
+
+isAdmin :: FilePath -> Check Bool
+isAdmin path = (== Admin) <$> kindOf path
 
 -- A possible bare Git directory or a gitfile. A working tree is tested
 -- separately by its own .git entry.
-isAdmin :: FilePath -> Check Bool
-isAdmin path = do
+kindOf :: FilePath -> Check Entry
+kindOf path = do
   status <- liftIO (getFileStatus path)
   if isDirectory status then do
     let headPath = path </> "HEAD"
     found <- present headPath
-    if found then liftIO (not . isDirectory <$> getSymbolicLinkStatus headPath) else return False
-  else if isRegularFile status then liftIO $ do
+    admin <- if found then liftIO (not . isDirectory <$> getSymbolicLinkStatus headPath) else return False
+    return (if admin then Admin else Folder)
+  else if isRegularFile status then liftIO $ fmap (\gitfile -> if gitfile then Admin else File) $ do
     -- A plain file beside a repository named NAME.git does not make
     -- NAME an alternative receiver. Inspect just the gitfile prefix.
     resolved <- Native.realPath path

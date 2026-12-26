@@ -6,9 +6,10 @@ import Control.Monad (forM_, void)
 import qualified Data.ByteString as B
 import qualified Data.ByteString.Char8 as C
 import qualified Data.Set as Set
-import System.Directory (copyFile, createDirectoryIfMissing, doesPathExist, removeFile)
+import Data.Either (isLeft)
+import System.Directory (copyFile, createDirectoryIfMissing, doesPathExist, removeFile, removePathForcibly)
 import System.FilePath ((</>))
-import System.Posix.Files (createSymbolicLink)
+import System.Posix.Files (createNamedPipe, createSymbolicLink, setFileMode)
 import Test.Tasty (TestTree, testGroup)
 import Test.Tasty.HUnit
 import Dashboard (RepoAction(..))
@@ -101,6 +102,40 @@ tests = testGroup "local Git overlaps"
       keys <$> success (recursive how linked Fetch) >>= (@?= Set.singleton expected)
       createSymbolicLink (parent </> ".git") (directory </> "ambiguous")
       refuses (recursive how linked Fetch)
+  , testCase "files of other programs beside the stores hold none, and anything unclear is refused" $ withSandbox $ \box -> do
+      parent <- repoPath <$> newRepo box "parent"
+      withSubmodule box parent
+      how <- observer box
+      let modules = parent </> ".git/modules"
+          group' = modules </> "group"
+          look = recursive how parent Fetch
+          within path make = make path >> look >>= \answer -> answer <$ (setFileMode path 0o700 >> removePathForcibly path)
+          refusedWith why path make = within path make >>= either (@?= why) (const (assertFailure ("admitted " ++ path)))
+          unfinished = "Cannot use an unfinished submodule directory"
+          unverified = "Cannot verify the local Git directories this action may change"
+      child <- Binding.store <$> success (Binding.snapshot (parent </> "sub"))
+      plain <- success look
+      let unchangedBy name found = assertBool ("changed by " ++ name) (found == plain)
+      keys plain @?= Set.singleton child
+      createDirectoryIfMissing True group'
+      forM_ [".DS_Store", "empty", "group/notes", "gitdi"] $ \name -> forM_ ["", "ordinary\n", "gitdir:", "gitdir:/nowhere\n", "GITDIR: x\n"] $ \content ->
+        within (modules </> name) (`B.writeFile` content) >>= success . return >>= unchangedBy name
+      -- A file that names a repository is one, and what it names is claimed.
+      other <- repoPath <$> newRepo box "other"
+      named <- Binding.store <$> success (Binding.snapshot other)
+      claimed <- within (modules </> "file") (`B.writeFile` ("gitdir: " <> C.pack (other </> ".git") <> "\n")) >>= success . return
+      keys claimed @?= Set.fromList [child, named]
+      assertBool "a file that becomes a store went unnoticed" (claimed /= plain)
+      within (modules </> "file") (`B.writeFile` "gitdir: /nowhere\n") >>= assertBool "a pointer to nothing was admitted" . isLeft
+      refusedWith "Cannot safely follow a link in submodule storage" (modules </> "link") (createSymbolicLink (parent </> "a"))
+      refusedWith unverified (modules </> "closed") (\path -> B.writeFile path "unreadable\n" >> setFileMode path 0)
+      refusedWith "Unexpected entry in local Git storage" (modules </> "pipe") (`createNamedPipe` 0o600)
+      forM_ ["config", "description", "packed-refs", "HEAD.lock"] $ \name ->
+        refusedWith unfinished (group' </> "broken") (\path -> createDirectoryIfMissing True path >> B.writeFile (path </> name) "")
+      refusedWith unfinished (group' </> "broken") (\path -> mapM_ (createDirectoryIfMissing True . (path </>)) ["objects", "refs"])
+      -- Names that only look like it are part of a submodule's name.
+      forM_ ["objects/x", "config/x"] $ \name ->
+        within (modules </> takeWhile (/= '/') name) (const (createDirectoryIfMissing True (modules </> name))) >>= success . return >>= unchangedBy name
   , testCase "truncated, malformed and escaping index replies never authorize a fetch" $ withSandbox $ \box -> do
       parent <- repoPath <$> newRepo box "parent"
       installGitWrapper box
