@@ -11,6 +11,7 @@ import qualified Data.ByteString as B
 import qualified Data.ByteString.Char8 as C
 import Data.Either (isLeft)
 import Data.IORef
+import Data.List (sort)
 import qualified Data.Set as Set
 import System.Directory
 import System.FilePath ((</>))
@@ -70,7 +71,8 @@ admissionTests = testGroup "Git admission"
           (runBatch 2 jobs (\key -> atomicModifyIORef' begun (\keys -> (key:keys,()))) (\_ _ -> return ()))
         outcomes @?= [('a',Right "done"),('b',Right (if thrown then "stopped" else "lost")),('c',Right "never"),('d',Right "stopped"),('e',Right "never")]
         reasons @?= ["is unsure"]
-        reverse <$> readIORef begun >>= (@?= "abd")
+        -- Each job reports its own start, and b runs beside a and d, so its place is open.
+        sort <$> readIORef begun >>= (@?= "abd")
   , testCase "a job that ends while the batch is being stopped keeps its outcome" $ do
       -- The second one waits until the first has ended, and gives its reason while the end of the first is still being
       -- shown. That takes a while here, and an interruption could come at any point of it.
