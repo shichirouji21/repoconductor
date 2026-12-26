@@ -3,6 +3,7 @@
 module BindingTests (bindingTests, admissionTests) where
 
 import Control.Concurrent.Async (cancel, wait, waitCatch, withAsync)
+import Control.Concurrent (yield)
 import Control.Concurrent.MVar
 import Control.Exception (finally, throwIO)
 import Control.Monad (forM, forM_, void, when)
@@ -13,6 +14,7 @@ import Data.IORef
 import qualified Data.Set as Set
 import System.Directory
 import System.FilePath ((</>))
+import GHC.Clock (getMonotonicTime)
 import System.Info (os)
 import System.Timeout (timeout)
 import Test.Tasty
@@ -70,13 +72,15 @@ admissionTests = testGroup "Git admission"
         reasons @?= ["is unsure"]
         reverse <$> readIORef begun >>= (@?= "abd")
   , testCase "a job that ends while the batch is being stopped keeps its outcome" $ do
-      -- The second one waits until the first has ended, and gives its reason at that very moment.
-      results <- forM [1..200::Int] $ \_ -> do
+      -- The second one waits until the first has ended, and gives its reason while the end of the first is still being
+      -- shown. That takes a while here, and an interruption could come at any point of it.
+      results <- forM [1..5::Int] $ \_ -> do
         ended <- newEmptyMVar
         let job key work = Job key (Just key) (Set.singleton key) work (const (return "stopped"))
+            working begun = yield >> getMonotonicTime >>= \now -> when (now - begun < 0.05) (working begun)
         fst <$> runBatch 2 [ job 'a' (return ("done" :: String,Nothing)), job 'b' (takeMVar ended >> return ("lost",Just "is unsure"))
                            , job 'c' (return ("never started",Nothing)) ]
-          (const (return ())) (\key _ -> if key == 'a' then putMVar ended () else return ())
+          (const (return ())) (\key _ -> when (key == 'a') $ putMVar ended () >> getMonotonicTime >>= working)
       forM_ results $ \outcomes -> take 2 outcomes @?= [('a',Right "done"),('b',Right "lost")]
   , testCase "interrupting a batch stops admission before cleanup and permits fresh work" $ do
       ready <- newEmptyMVar

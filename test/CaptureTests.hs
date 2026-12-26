@@ -6,7 +6,7 @@ import Capture
 import Control.Concurrent (threadDelay)
 import Control.Concurrent.Async (AsyncCancelled(..), cancel, mapConcurrently, mapConcurrently_, wait, waitCatch, withAsync)
 import Control.Exception (ErrorCall, IOException, bracket, finally, fromException, try)
-import Control.Monad (filterM, forM_, unless, void, when)
+import Control.Monad (forM_, unless, void, when)
 import qualified Data.ByteString as B
 import qualified Data.ByteString.Char8 as C
 import qualified Dashboard as Dashboard
@@ -17,7 +17,7 @@ import GHC.Clock (getMonotonicTime)
 import Publish.Git (complaint, readbackComplaint)
 import Publish.Text (Charset(Utf8))
 import Sandbox (Sandbox(..), eventually, productEnvironment, withSandbox)
-import System.Directory (doesFileExist)
+import System.Directory (doesFileExist, listDirectory)
 import System.Environment (getExecutablePath)
 import System.Exit (ExitCode(..))
 import System.FilePath ((</>))
@@ -488,27 +488,32 @@ writerAfterExit ending sandbox = do
     settledResult :: Either LostChild CommandResult -> IO CommandResult
     settledResult = either (assertFailure . show) return
 
--- | The moments go from before the launch, over the interval between the launch and the record of it, to a child that
--- is at work. Whatever was started has written its number, and has to be gone when the cancellation returns.
+-- | Each lane looks for the moment at which the launch happens: a little earlier after a child that had started, later
+-- after one that had not. So most of the cancellations fall around the launch and the record of it. Whatever was
+-- started has written its number, and has to be gone when the cancellation returns.
 cancelledLaunches :: Sandbox -> Assertion
 cancelledLaunches sandbox = do
-  let moments = [0, 200 .. 9800] ++ [12000, 16000 .. 40000] :: [Int]
-      root = sandboxRoot sandbox
-      one (index, moment) = do
-        let record = root </> "started-" ++ show index
-            late = root </> "late-" ++ show index
+  let root = sandboxRoot sandbox
+      lanes = [1 .. 8 :: Int]
+      rounds = 5 :: Int
+      search _ 0 _ _ = return []
+      search lane left moment step = do
+        started <- one (show lane ++ "-" ++ show left) moment
+        (started :) <$> search lane (left - 1) (max 0 (if started then moment - step else moment + 2 * step)) (max 500 (step `div` 2))
+      one name moment = do
+        let record = root </> "started-" ++ name
+            late = root </> "late-" ++ name
             script = "trap '' TERM; echo $$ > " ++ record ++ "; ( trap '' TERM; sleep 4; : > " ++ late ++ " ) & sleep 4; : > " ++ late
         withAsync (capture (Feed "") Diagnostics (fixtureCommand sandbox "/bin/sh" ["-c", script])) $ \job -> do
           threadDelay moment
           within "cancel a launch" (cancel job)
-          started <- doesFileExist record
-          return (index, started)
-  outcomes <- mapConcurrently one (zip [0 :: Int ..] moments)
-  let ran = [index | (index, True) <- outcomes]
-  assertBool ("the moments miss one side: " ++ show (length ran)) (not (null ran) && length ran < length moments)
+          doesFileExist record
+  outcomes <- concat <$> mapConcurrently (\lane -> search lane rounds (3000 * lane) 4000) lanes
+  let ran = length (filter id outcomes)
+  assertBool ("the moments miss one side: " ++ show ran ++ " of " ++ show (length outcomes)) (ran >= 5 && ran < length outcomes)
   -- Their own time to write is over by now if one had been missed.
   threadDelay 3000000
-  written <- filterM (\index -> doesFileExist (root </> "late-" ++ show index)) [0 .. length moments - 1]
+  written <- filter ("late-" `isInfixOf`) <$> listDirectory root
   written @?= []
 
 foreign import ccall "repoconductor_group_others" groupOthers :: CInt -> IO CInt
