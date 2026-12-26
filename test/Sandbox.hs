@@ -1,4 +1,5 @@
 {-# LANGUAGE OverloadedStrings #-}
+{-# LANGUAGE ScopedTypeVariables #-}
 
 -- | Disposable places for tests: an environment built from nothing, repositories with local bare remotes, a record of
 -- the Git commands the product runs, and snapshots to compare a repository with itself.
@@ -17,7 +18,7 @@ module Sandbox
   ) where
 
 import Control.Concurrent (threadDelay)
-import Control.Exception (Exception, IOException, bracket, mask_, throwIO, try)
+import Control.Exception (Exception, IOException, SomeException, bracket, mask, mask_, throwIO, try)
 import Control.Monad (filterM, forM, forM_, unless, when)
 import Data.ByteString (ByteString)
 import qualified Data.ByteString as B
@@ -52,11 +53,18 @@ records sandbox   = sandboxRoot sandbox </> "calls"
 holds sandbox     = sandboxRoot sandbox </> "holds"
 scanRoot sandbox = sandboxRoot sandbox </> "work"
 
-withSandbox :: (Sandbox -> IO a) -> IO a
+withSandbox :: forall a. (Sandbox -> IO a) -> IO a
 withSandbox action = do
   temporary <- canonicalizePath =<< getTemporaryDirectory
-  bracket (mkdtemp (temporary </> "repoconductor-suite-")) removePathForcibly $ \root ->
-    furnish root >>= action
+  -- A program that a failed case leaves at work can still write in here. That must not replace the reason of the
+  -- failure, so an error of the removal counts only after a success.
+  mask $ \restore -> do
+    root <- mkdtemp (temporary </> "repoconductor-suite-")
+    result <- try (restore (furnish root >>= action))
+    removed <- try (removePathForcibly root)
+    case result of
+      Left problem -> throwIO (problem :: SomeException)
+      Right value -> either (throwIO :: IOException -> IO a) (const (return value)) removed
 
 -- | Makes an empty directory a sandbox.
 furnish :: FilePath -> IO Sandbox

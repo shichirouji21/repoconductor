@@ -53,8 +53,15 @@ data Terminal = Terminal
 -- this suite and becomes the program in @launch.c@.
 onTerminal :: [(String, String)] -> FilePath -> FilePath -> [String] -> (Terminal -> IO a) -> IO a
 onTerminal environment directory executable arguments action =
-  bracket start stop $ \terminal -> started terminal >> action terminal
+  bracket start stop $ \terminal -> started terminal >> action terminal `onException` settle terminal
   where
+    -- After a failure the program may still have Git at work. Interrupted, it retires that itself. Killed, it could not.
+    settle terminal = do
+      running <- ownedProgram terminal
+      when (isJust running) $ do
+        _ <- try (interrupt terminal) :: IO (Either IOException ())
+        _ <- timeout 6000000 (try (waitExit terminal) :: IO (Either HUnitFailure ExitCode))
+        return ()
     -- Nothing in here waits. What was opened and started belongs to 'stop' from then on, also when the program never
     -- gets as far as its terminal.
     start = do
