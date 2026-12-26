@@ -59,16 +59,17 @@ runBatch
   -> (k -> IO ()) -> (k -> Either String a -> IO ()) -> IO ([(k, Either String a)], [String])
 runBatch limit jobs onStart onFinish = mask $ \restore -> do
   running <- newIORef []
+  -- A job that has ended keeps its outcome, also when the batch is stopped at
+  -- that moment.
   let run job = do
-        onStart (jobKey job)
-        answer <- tryJob (jobWork job)
+        answer <- restore (onStart (jobKey job) >> tryJob (jobWork job))
         onFinish (jobKey job) (fst <$> answer)
         return answer
       pump pending active busy results = do
         writeIORef running (map fst active)
         case if length active < max 1 limit then ready busy pending else Nothing of
           Just (item@(_,job),rest) -> do
-            worker <- async (restore (run job))
+            worker <- async (run job)
             pump rest ((worker,item):active) (Set.union (jobClaims job) busy) results
           Nothing | null active -> finished results []
           Nothing -> do

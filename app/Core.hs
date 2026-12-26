@@ -189,14 +189,17 @@ runBuiltIn charset selected action paths =
         preflight path result = case outcome result of
           Left why -> finish path (Right (refused why))
           Right _ -> return ()
-        ready path how overlap = Jobs.scheduled selected False path overlap
-          (reportingLoss charset (actionName action) $ do
-            resultOfGit <- runExceptT (Jobs.execute selected how action path overlap)
-            return (either refused (credentialAdvice . commandReport charset (actionName action)) resultOfGit))
-          (return . stoppedReport charset (actionName action))
+        ready (path, how, overlap) = do
+          known <- newIORef Nothing
+          return $ Jobs.scheduled selected False path overlap
+            (do ended <- reportingLoss charset (actionName action) $ do
+                  resultOfGit <- runExceptT (Jobs.execute selected how action path overlap)
+                  return (either refused (credentialAdvice . commandReport charset (actionName action)) resultOfGit)
+                ended <$ writeIORef known (Just (fst ended)))
+            (\started -> maybe (stoppedReport charset (actionName action) started) id <$> readIORef known)
     prepared <- runBounded limit [(p,prepare p) | p <- paths] (const (return ())) preflight
     let failures = [(p,Right (refused why)) | (p,result) <- prepared, Left why <- [outcome result]]
-        admitted = [ready p how overlap | (p,result) <- prepared, Right (how,overlap) <- [outcome result]]
+    admitted <- mapM ready [(p,how,overlap) | (p,result) <- prepared, Right (how,overlap) <- [outcome result]]
     (finished, reasons) <- runBatch limit admitted start finish
     -- Both lists use the original Map keys. Preflight failures are already
     -- settled and never consume an execution slot.

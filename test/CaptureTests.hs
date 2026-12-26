@@ -452,7 +452,7 @@ writerAfterExit ending sandbox = do
         begun <- getMonotonicTime
         outcome <- within "an unsettled exit" (wait job)
         ended <- getMonotonicTime
-        assertBool "gave up early" (ended - begun >= 2)
+        assertBool ("not the agreed time: " ++ show (ended - begun)) (ended - begun >= 2 && ended - begun < 4)
         case outcome of
           Left (LostChild _ (Just result)) -> void (expectExit (ExitFailure 67) result)
           other -> assertFailure ("taken for settled: " ++ show other)

@@ -23,6 +23,7 @@ import qualified Data.Map.Strict as Map
 import DiagnosticEvidence (SamplePriority(DiagnosticSample), conventionalCue, diagnosticCue, evidenceText, explicitDiagnostic,
                            samplePriority, standaloneConventional, toolDiagnosticContext)
 import Foreign.C.Types (CInt(..))
+import GHC.Clock (getMonotonicTime)
 import GHC.IO.Exception (IOException(ioe_errno))
 import GHC.IO.Handle.FD (fdToHandle')
 import System.Exit (ExitCode(..))
@@ -193,6 +194,11 @@ drainGrace = 125000
 -- This does not apply to a command that is still running normally.
 cancellationGrace :: Int
 cancellationGrace = 2000000
+
+-- | How long a process that a failed Git has left behind can take to end,
+-- in seconds.
+settlingTime :: Double
+settlingTime = 2
 
 prefixBytes, suffixBytes, lineBytes, importantLines :: Int
 prefixBytes = 4096
@@ -393,22 +399,21 @@ directExit acting child@(Child input handle finished) check = do
   let disown = writeIORef finished True
   pid <- getPid handle >>= maybe (disown >> throwIO (lost "no child during observation")) return
   let git = case input of Feed _ -> True; _ -> False
-      collected left stop = (\code -> Just (code, left)) <$> finish child stop
-      observe looks = do
+      collected left stop = (\code -> Right (code, left)) <$> finish child stop
+      observe deadline = do
         status <- ownedExit pid `onException` disown
+        now <- getMonotonicTime
         others <- if status == 3 && git && acting then groupOthers (fromIntegral pid) else return 0
         case status of
-          0 -> return Nothing
+          0 -> return (Left Nothing)
           2 -> collected False git
           _ | others == 0 -> collected False False
-            | looks == 0 -> collected True False
-            | otherwise -> return Nothing
-      loop looks = uninterruptibleMask_ (observe looks) >>= maybe (check >> threadDelay 5000 >> again looks) return
-      -- The time only runs once the child has ended.
-      again looks = do
-        ended <- ownedExit pid
-        loop (if ended == 0 then looks else looks - 1)
-  loop (cancellationGrace `div` 5000)
+            | maybe False (now >=) deadline -> collected True False
+            | otherwise -> return (Left (Just (maybe (now + settlingTime) id deadline)))
+      -- The time runs from the first look that found the child ended.
+      loop deadline = uninterruptibleMask_ (observe deadline) >>=
+        either (\next -> check >> threadDelay 5000 >> loop next) return
+  loop Nothing
 
 -- The new session's group belongs to the unreaped child. Keep that
 -- reservation through escalation even if TERM makes the leader exit first.

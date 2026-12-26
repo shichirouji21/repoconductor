@@ -132,7 +132,9 @@ static int of_another_user(const char *name)
 }
 
 /* The name in the second field can contain anything, so the fields are read
- * from behind its last parenthesis. 0 is a process that is gone. */
+ * from behind its last parenthesis. 0 is a process that is gone. A record
+ * counts only if it was read to its end, belongs to this number and goes on
+ * after the group, or a part of a number could pass for all of it. */
 static int process_state(const char *name, char *state, int *group)
 {
     char path[64], text[1024];
@@ -142,16 +144,31 @@ static int process_state(const char *name, char *state, int *group)
     if (fd < 0)
         return errno == ENOENT || errno == ESRCH ||
                ((errno == EACCES || errno == EPERM) && of_another_user(name)) ? 0 : -1;
-    ssize_t count;
-    do count = read(fd, text, sizeof text - 1); while (count < 0 && errno == EINTR);
-    int problem = errno;
+    size_t have = 0;
+    ssize_t count = 1;
+    int problem = 0;
+    while (count != 0 && have < sizeof text) {
+        count = read(fd, text + have, sizeof text - have);
+        if (count > 0)
+            have += (size_t)count;
+        else if (count < 0 && errno != EINTR) {
+            problem = errno;
+            break;
+        }
+    }
     close(fd);
-    if (count <= 0)
-        return count < 0 && problem == ESRCH ? 0 : -1;
-    text[count] = 0;
+    if (problem)
+        return problem == ESRCH ? 0 : -1;
+    if (have == 0 || have == sizeof text || memchr(text, 0, have))
+        return -1;
+    text[have] = 0;
     char *rest = strrchr(text, ')');
-    int parent;
-    return rest && sscanf(rest + 1, " %c %d %d", state, &parent, group) == 3 ? 1 : -1;
+    int number, parent;
+    char after;
+    if (!rest || sscanf(text, "%d (", &number) != 1 || number != atoi(name) ||
+        sscanf(rest + 1, " %c %d %d%c", state, &parent, group, &after) != 4 || after != ' ')
+        return -1;
+    return strchr("RSDTtZXxKWPI", *state) ? 1 : -1;
 }
 
 static int living_members(int pid)
@@ -188,8 +205,11 @@ static int living_members(int pid)
 }
 #endif
 
-/* A list that is read piece by piece can miss a process that is started
- * meanwhile, so nobody has to be found twice. */
+/* A list that is read piece by piece can miss a process that a member starts
+ * just before it ends itself. Numbers are given out and listed in ascending
+ * order, so the new one usually still comes. After the highest number they
+ * begin again, and then only the next reading finds it. So the group has to
+ * be empty twice. */
 int repoconductor_group_others(int pid)
 {
     if (pid <= 1 || repoconductor_child_exit(pid) <= 0)

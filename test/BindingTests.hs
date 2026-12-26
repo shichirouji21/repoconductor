@@ -5,7 +5,7 @@ module BindingTests (bindingTests, admissionTests) where
 import Control.Concurrent.Async (cancel, wait, waitCatch, withAsync)
 import Control.Concurrent.MVar
 import Control.Exception (finally, throwIO)
-import Control.Monad (forM_, void, when)
+import Control.Monad (forM, forM_, void, when)
 import qualified Data.ByteString as B
 import qualified Data.ByteString.Char8 as C
 import Data.Either (isLeft)
@@ -69,6 +69,15 @@ admissionTests = testGroup "Git admission"
         outcomes @?= [('a',Right "done"),('b',Right (if thrown then "stopped" else "lost")),('c',Right "never"),('d',Right "stopped"),('e',Right "never")]
         reasons @?= ["is unsure"]
         reverse <$> readIORef begun >>= (@?= "abd")
+  , testCase "a job that ends while the batch is being stopped keeps its outcome" $ do
+      -- The second one waits until the first has ended, and gives its reason at that very moment.
+      results <- forM [1..200::Int] $ \_ -> do
+        ended <- newEmptyMVar
+        let job key work = Job key (Just key) (Set.singleton key) work (const (return "stopped"))
+        fst <$> runBatch 2 [ job 'a' (return ("done" :: String,Nothing)), job 'b' (takeMVar ended >> return ("lost",Just "is unsure"))
+                           , job 'c' (return ("never started",Nothing)) ]
+          (const (return ())) (\key _ -> if key == 'a' then putMVar ended () else return ())
+      forM_ results $ \outcomes -> take 2 outcomes @?= [('a',Right "done"),('b',Right "lost")]
   , testCase "interrupting a batch stops admission before cleanup and permits fresh work" $ do
       ready <- newEmptyMVar
       gate <- newEmptyMVar :: IO (MVar ())
