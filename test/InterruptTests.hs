@@ -67,7 +67,7 @@ leftBehind settles box = do
   -- The independent commit is held as well, and has to be stopped if the batch cannot go on.
   unless settles $ writeHook (far </> ".git") "pre-commit" ["root=$HOME/..", ": > \"$root/far\"", waiting "never"]
   installGitWrapper box
-    [ "case \"$1\" in update-index|commit|push) echo \"${PWD##*/} $1\" >> \"$root/order\";; esac"
+    [ "if [ -f \"$root/armed\" ]; then echo \"${PWD##*/} $1\" >> \"$root/order\"; fi"
     , "if [ \"$1\" = push ] && [ \"${PWD##*/}\" = a ]; then"
     , "  \"$root/bin/git-recorder\" \"$@\"; status=$?; : > \"$root/failed\"; exit \"$status\"; fi" ]
   forM_ [src,dst,far] $ \path -> write path "a" "changed\n"
@@ -79,12 +79,13 @@ leftBehind settles box = do
       menu terminal
       preview <- ask terminal "held"
       assertBool (show preview) ("Will be changed (3):" `elem` preview)
+      writeFile (root </> "armed") ""
       send terminal "y"
       marker terminal (root </> "failed")
       topic >>= (@?= before)
       if settles then do
         -- Longer than the pipes are waited for, and well within the time for the receiver.
-        quietFor terminal 500
+        quietFor terminal 700
         release
         menu terminal
         moved <- topic
@@ -92,7 +93,10 @@ leftBehind settles box = do
         settled terminal ["a | Commit & Push | err"]
         order <- C.lines <$> B.readFile (root </> "order")
         let steps = dropWhile (/= "a push") order
-        filter (\step -> step == "receiver done" || "b " `B.isPrefixOf` step) steps @?= ["receiver done","b commit","b push"]
+            others = filter (\step -> step == "receiver done" || "b " `B.isPrefixOf` step) steps
+        -- Not even a question may be asked there before. A commit alone would come too late to show an early start.
+        take 1 others @?= ["receiver done"]
+        filter (`elem` ["b commit","b push"]) others @?= ["b commit","b push"]
         forM_ [dst,far] $ \path -> do
           new <- git path ["rev-parse","HEAD"]
           git path ["rev-parse","origin/main"] >>= (@?= new)

@@ -92,8 +92,9 @@ install box = do
     , "fi" ]
   tool "PRIVATE-ASK" ["#!/bin/sh", ": > \"$AUTH_ROOT/asked\"","exit 96"]
   tool "rc-upload" $ ["#!/bin/sh", "set -eu"] ++ recorder ++
-    [ "test \"$GIT_TERMINAL_PROMPT\" = 0 && test -z \"$GIT_ASKPASS\" && test -z \"$SSH_ASKPASS\" &&"
-    , "  test \"$SSH_ASKPASS_REQUIRE\" = never && test \"$GCM_INTERACTIVE\" = never || unsafe environment"
+    -- Empty and missing are different here: without GIT_ASKPASS Git goes on to the next program.
+    [ "test \"${GIT_TERMINAL_PROMPT-}\" = 0 && test \"${GIT_ASKPASS-missing}\" = '' && test \"${SSH_ASKPASS-missing}\" = '' &&"
+    , "  test \"${SSH_ASKPASS_REQUIRE-}\" = never && test \"${GCM_INTERACTIVE-}\" = never || unsafe environment"
     , "event transport"
     , "\"$AUTH_ROOT/bin/hold-manual\""
     , "if [ \"$AUTH_ROW\" = \"${AGENT_ROW-}\" ]; then"
@@ -170,6 +171,12 @@ pair linked single debug left right = withSandbox $ \box -> do
         when ("(Q)uit" `B.isInfixOf` frame && not ("(C)ommit & Push" `B.isInfixOf` frame))
           (assertFailure ("Fetch settled before the transport hold\n" ++ C.unpack frame))
         return (if marked "alpha" "run" && marked "beta" (if overlap then "run" else "wait") then Just () else Nothing)
+      -- An unsafe environment ends the transport before it is held. Say that, and do not wait for the hold.
+      eventually "the transports" $ do
+        quietFor t 5
+        untouched box
+        begun <- length . filter ((== "transport") . snd) <$> events box
+        return (if begun == (if overlap then 2 else 1) then Just () else Nothing)
       void (waitHeld box "manual" (if overlap then 2 else 1))
       echoing t >>= (@?= False)
       before <- events box

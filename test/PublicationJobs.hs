@@ -266,8 +266,13 @@ chain box = do
       c = repoPath last'
       git = fixtureGit box
       latch name = root </> "wait-" ++ name
+      -- Holds for as long as one of the two owners is at work.
+      alone = do
+        order <- C.lines <$> B.readFile (root </> "order")
+        order <$ assertBool ("started beside an owner of its stores: " ++ show order) ("in a2" `notElem` order)
       rowsAre t wanted = eventually ("rows " ++ show wanted) $ do
         quietFor t 5
+        _ <- alone
         rows <- map C.words . C.lines <$> screen t
         return (if and [any (\row -> take 1 row == [name] && take 1 (reverse row) == [mark]) rows | (name,mark) <- wanted] then Just () else Nothing)
   void $ git a1 ["worktree","add","-q","-b","side",a2,"main"]
@@ -294,7 +299,7 @@ chain box = do
       -- The third slot is free the whole time.
       eventually "both owners inside" $ do
         quietFor t 5
-        order <- C.lines <$> B.readFile (root </> "order")
+        order <- alone
         return (if sort order == ["in a1","in c"] then Just () else Nothing)
       rowsAre t [("a1","run"),("a2","wait"),("c","run")]
       removePathForcibly (latch "a1")
