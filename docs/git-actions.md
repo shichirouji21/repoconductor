@@ -8,7 +8,7 @@ RepoConductor runs Git without a terminal for Fetch, Pull, Switch, Commit & Push
 
 - For HTTPS, use a Git credential helper that already has the credentials or can get them by itself.
 - For SSH, load the key into an agent and connect to the host once in a shell, so that its key is known.
-- For signed commits, let the signing program use its own agent.
+- For signed commits, see [Signing commits](#signing-commits).
 
 Git keeps using your settings, including `core.sshCommand`, `GIT_SSH_COMMAND` and your credential helpers. RepoConductor adds `BatchMode=yes` only where Git would run the plain `ssh`, so that it fails instead of asking. It leaves an SSH command or variant of your own as it is. Helpers and agents are programs of their own and can still open a window.
 
@@ -21,6 +21,14 @@ GIT_TERMINAL_PROMPT=0 GIT_ASKPASS= GIT_SSH_COMMAND='ssh -oBatchMode=yes' git fet
 This is not the same test, because a helper or a hook still has a terminal in your shell. The command also fetches, which updates your local copies of the remote branches.
 
 Where you do have to type something, run Git in a shell or use the lazygit action.
+
+### Signing commits
+
+If you have set up Git to sign commits, Commit & Push signs them too. RepoConductor does not pass on `GPG_TTY`, `SSH_TTY` or `TTY`, nor any other variable whose whole value is the name of a terminal, such as `/dev/ttys001`. Only Git's own variables are left alone. So `gpg` is not told to ask on the screen of the dashboard. Unlock the key in your agent beforehand, or use a `pinentry` that opens a window of its own. If the key cannot be used, there is no commit and the report shows what the signing program said.
+
+RepoConductor has no say in what an agent already knows. `gpg-agent` can remember a terminal from earlier and ask there, even if you are now using it for the dashboard. A program can also look for a terminal by itself. If a question for a passphrase appears on the dashboard, do not answer it there. Leave RepoConductor and make the commit in a shell.
+
+Manual and lazygit still get these variables.
 
 ### Settings that are refused
 
@@ -40,7 +48,7 @@ Some editors set `GIT_ASKPASS` in their terminals. An empty value switches it of
 GIT_ASKPASS= repoconductor
 ```
 
-Actions are also refused while Git tracing is on, for example through `GIT_TRACE`, `GIT_CURL_VERBOSE` or `trace2.eventTarget`, because a trace can contain credentials. The report then says that tracing is on, but not which setting does it. A status still runs, with tracing off.
+Actions are also refused while Git tracing is on, for example through `GIT_TRACE`, `GIT_CURL_VERBOSE` or `trace2.eventTarget`, because a trace can contain credentials. The report then says that tracing is on, but not which setting does it. Settings that only shape a trace, such as `GIT_TRACE2_BRIEF`, do not count. A status still runs, with tracing off.
 
 In Git's output RepoConductor hides the passwords, queries and fragments of addresses. It cannot recognize every secret that a hook or another program writes, so read a report before you share it.
 
@@ -120,4 +128,4 @@ RepoConductor gives Git two seconds to clean up, then stops it. There is no repo
 
 ## What has not been tested
 
-The tests use local repositories, made-up credentials and stand-ins for a helper and an agent. Real HTTPS and SSH servers, their limits on connections, and connections that hang have not been tested with this version. The checks described here assume an ordinary local file system.
+The tests use local repositories, made-up credentials and stand-ins for a helper, an agent and a signing program. The real `gpg` and its agent, real HTTPS and SSH servers, their limits on connections, and connections that hang have not been tested with this version. The checks described here assume an ordinary local file system.

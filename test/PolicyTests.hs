@@ -21,7 +21,28 @@ policyTests = testGroup "Git input policy"
         refuses (policy vars Nothing)
       refuses (policy [] (Just "trace2.eventtarget\nprivate-setting\0"))
       policy [("GIT_TRACE2_EVENT","0")] (Just "trace2.eventtarget\nprivate-setting\0") @?= Right (True,[])
-      policy [("GIT_TRACE_REDACT","1"),("GIT_TRACE_CURL_NO_DATA","1")] Nothing @?= Right (True,[])
+  , testCase "only a trace target is a trace, and an unknown variable of that family counts as one" $ do
+      let shaping = ["GIT_TRACE_REDACT","GIT_TRACE_CURL_NO_DATA","GIT_TRACE_CURL_COMPONENTS"] ++ map ("GIT_TRACE2_" ++)
+            ["BRIEF","EVENT_BRIEF","PERF_BRIEF","EVENT_NESTING","MAX_FILES","CONFIG_PARAMS","ENV_VARS","DST_DEBUG","REDACT","PARENT_SID","PARENT_NAME"]
+          target = Just "trace2.eventtarget\nprivate-setting\0"
+      forM_ shaping $ \name -> do
+        policy [(name,"1")] Nothing @?= Right (True,[])
+        refuses (policy [(name,"1"),("GIT_TRACE2_PERF","private-setting")] Nothing)
+        refuses (policy [(name,"1")] target)
+      forM_ ["GIT_TRACE","GIT_TRACE2","GIT_TRACE2_EVENT","GIT_TRACE2_PERF","GIT_TRACE_SETUP","GIT_TRACE_PACKFILE","GIT_TRACE_BARE"
+            ,"GIT_TRACE_NEW","GIT_TRACE2_NEW","GIT_TRACE2_BRIEFLY"] $ \name -> do
+        refuses (policy [(name,"private-setting")] Nothing)
+        lookup name (protected [(name,"private-setting")]) `elem` [Nothing,Just "0"] @?= True
+      -- As in Git: an empty variable leaves the setting in force, any other value takes its place.
+      refuses (policy [("GIT_TRACE2_EVENT","")] target)
+      policy [("GIT_TRACE2_EVENT","off")] target @?= Right (True,[])
+  , testCase "the name of a terminal is taken out, and nothing else that looks like it" $ do
+      let kept = [("GNUPGHOME","/home/keys"),("TERM","xterm"),("SERIAL","/dev/ttyUSB0"),("MODEM","/dev/tty.usbserial-1"),("ANY","/dev/tty")
+                 ,("NOTE","see /dev/pts/3"),("GIT_CONFIG_VALUE_0","/dev/pts/3"),("SSH_AUTH_SOCK","/tmp/agent")]
+          named = [(name,value) | name <- ["GPG_TTY","SSH_TTY","TTY"], value <- ["/dev/ttys001","not a tty",""]] ++
+                  [("OTHER",value) | value <- ["/dev/ttys001","/dev/pts/3","/dev/tty2"]]
+      forM_ named $ \variable@(name,_) -> lookup name (protected (variable : kept)) @?= Nothing
+      forM_ kept $ \(name,value) -> lookup name (protected (named ++ kept)) @?= Just value
   , testCase "explicit disabling and the effective command take precedence" $ do
       let configured = Just "core.askpass\nprivate-setting\0core.sshcommand\nssh -t\0"
           vars = [("GIT_ASKPASS",""),("GIT_SSH_COMMAND","ssh -i private-setting -oBatchMode=yes")]

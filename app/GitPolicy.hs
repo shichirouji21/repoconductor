@@ -8,8 +8,8 @@ module GitPolicy (Environment, protected, acting, settingPattern, policy, advice
 import Control.Monad (unless, when)
 import qualified Data.ByteString as B
 import qualified Data.ByteString.Char8 as C
-import Data.Char (isSpace, toLower)
-import Data.List (isInfixOf, isPrefixOf)
+import Data.Char (isDigit, isSpace, toLower)
+import Data.List (isInfixOf, isPrefixOf, stripPrefix)
 import Publish.Model (Address, Trouble)
 import Publish.Parse (parseConfigRecords)
 
@@ -18,15 +18,27 @@ type Environment = [(String,String)]
 replace :: Environment -> Environment -> Environment
 replace supplied rest = supplied ++ filter ((`notElem` map fst supplied) . fst) rest
 
+-- Whether this variable can name a place that a trace goes to. The ones that
+-- only shape a trace are listed. Whatever else Git adds counts as a target.
 trace :: String -> Bool
-trace name = ("GIT_TRACE" `isPrefixOf` name && name `notElem` harmless) || name == "GIT_CURL_VERBOSE"
-  where harmless = ["GIT_TRACE_REDACT","GIT_TRACE_CURL_NO_DATA","GIT_TRACE2_PARENT_SID","GIT_TRACE2_PARENT_NAME"]
+trace name = ("GIT_TRACE" `isPrefixOf` name && name `notElem` shaping) || name == "GIT_CURL_VERBOSE"
+  where
+    shaping = ["GIT_TRACE_REDACT","GIT_TRACE_CURL_NO_DATA","GIT_TRACE_CURL_COMPONENTS"] ++ map ("GIT_TRACE2_" ++)
+      ["BRIEF","EVENT_BRIEF","PERF_BRIEF","EVENT_NESTING","MAX_FILES","CONFIG_PARAMS","ENV_VARS","DST_DEBUG","REDACT","PARENT_SID","PARENT_NAME"]
+
+-- A session of its own does not keep a program from opening the dashboard's
+-- terminal if it is told the name. Signing programs look for it in GPG_TTY.
+-- Git's own variables stay, because one that is missing can change the others.
+namesTerminal :: (String,String) -> Bool
+namesTerminal (name,value) = name `elem` ["GPG_TTY","SSH_TTY","TTY"] ||
+  not ("GIT_" `isPrefixOf` name) && any (maybe False numbered . (`stripPrefix` value)) ["/dev/pts/","/dev/ttys","/dev/tty"]
+  where numbered rest = not (null rest) && all isDigit rest
 
 protected :: Environment -> Environment
 protected = replace [("GIT_TERMINAL_PROMPT","0"),("GIT_ASKPASS",""),("SSH_ASKPASS",""),
                      ("SSH_ASKPASS_REQUIRE","never"),("GCM_INTERACTIVE","never"),
                      ("GIT_TRACE2","0"),("GIT_TRACE2_EVENT","0"),("GIT_TRACE2_PERF","0")]
-            . filter (not . trace . fst)
+            . filter (\variable -> not (trace (fst variable) || namesTerminal variable))
 
 -- Preserve the existing command settings and keep automatic foreground
 -- maintenance inside the job. A receiver owns its own configuration.
@@ -55,7 +67,8 @@ policy inherited raw = do
       disabled text = lower text `elem` ["","0","false","no","off","never"]
       asks key = maybe False (not . disabled) (env key)
       askpass = maybe (maybe False (not . null) (config "core.askpass")) (not . null) (env "GIT_ASKPASS")
-      traceEnabled (key,name) = env name == Nothing && maybe False (not . disabled) (config key)
+      -- An empty variable leaves the setting in force. Any other value replaces it.
+      traceEnabled (key,name) = maybe True null (env name) && maybe False (not . disabled) (config key)
       command = case env "GIT_SSH_COMMAND" of
         Just explicit -> Just explicit
         Nothing -> config "core.sshcommand"

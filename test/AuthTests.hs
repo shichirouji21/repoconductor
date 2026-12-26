@@ -30,7 +30,11 @@ authTests = testGroup "Git credentials" $
   , testCase "an available SSH askpass program is neither used nor in the way" available
   , testCase "explicit prompting is refused before transport" refused
   , testCase "URL secrets never reach either stream's retained edges or middle" cuts
-  ]
+  , testCase "a trace needs a target: what only shapes one does not stop a Fetch" traces
+  , testCase "no built-in Git is told the name of the terminal, and Manual still is" unnamed
+  ] ++
+  [ testCase ("a signing program that looks for the terminal by name finds none, and " ++ end) (signing arm)
+  | (arm, end) <- [(Fails,"its failure is reported"), (Signs,"a signed commit is published"), (Off,"is not started when signing is off")] ]
 
 -- Give the product an extra open terminal descriptor deliberately. Check
 -- that the shell actually has all three routes before testing isolation.
@@ -40,6 +44,7 @@ dashboard box extra args check = do
   let environment = ("AUTH_ROOT", sandboxRoot box) : extra ++ productEnvironment box
       launch = unlines
         [ "stty rows 54 cols 160 || exit 91"
+        , "if [ -f \"$AUTH_ROOT/setup\" ]; then . \"$AUTH_ROOT/setup\" || exit 90; fi"
         , "exec 9<&0"
         , "[ -t 0 ] && [ -t 9 ] && ( : </dev/tty ) || exit 92"
         , "saved=$(stty -g) || exit 93", "\"$@\" || exit $?"
@@ -246,6 +251,137 @@ refused = withSandbox $ \box -> do
   configure box repo "core.sshCommand" "PRIVATE-CMD -tt"
   blocked [("GIT_ASKPASS","")] "The SSH command"
   ref >>= (@?= before)
+
+-- What the shell sets here is not seen by the fixtures' own Git, so nothing is ever traced.
+traces :: Assertion
+traces = withSandbox $ \box -> do
+  repo <- newRepo box "solo"
+  installGitWrapper box []
+  let ref = fixtureGit box (repoPath repo) ["rev-parse","origin/main"]
+      sink = sandboxRoot box </> "sink"
+      fetching variables check = do
+        forgetCalls box
+        writeFile (sandboxRoot box </> "setup") (unlines ["export " ++ name ++ "='" ++ value ++ "'" | (name,value) <- variables])
+        dashboard box [] ["--debug"] $ \t -> do
+          act t "f"
+          calls <- recordedCalls box
+          check t (length [() | Call _ ("fetch":_) <- calls])
+        doesFileExist sink >>= assertEqual "something was traced" False
+      goes variables = do
+        advanceRemote box repo (C.pack (show (length variables) ++ " more\n"))
+        fetching variables $ \t fetches -> do
+          rowOf t "solo" >>= assertBool (show variables) . notElem "err"
+          fetches @?= 1
+        new <- fixtureGit box (repoRemote repo) ["rev-parse","main"]
+        ref >>= (@?= new)
+      stays variables = do
+        before <- ref
+        fetching variables $ \t fetches -> do
+          fetches @?= 0
+          settled t ["solo | Fetch | err","Not started","Git tracing"]
+          raw <- transcript t
+          assertBool "a trace target was shown" (not (C.pack sink `B.isInfixOf` raw))
+        ref >>= (@?= before)
+  goes [("GIT_TRACE2_BRIEF","1")]
+  goes [("GIT_TRACE_REDACT","0"),("GIT_TRACE2_PERF_BRIEF","true"),("GIT_TRACE2_EVENT_NESTING","9"),("GIT_TRACE2_MAX_FILES","5"),("GIT_TRACE2_DST_DEBUG","1")]
+  advanceRemote box repo "not to be fetched\n"
+  stays [("GIT_TRACE2_BRIEF","1"),("GIT_TRACE2",sink)]
+  -- Git takes a target from its settings unless the variable has a value.
+  configure box repo "trace2.eventTarget" sink
+  stays []
+  stays [("GIT_TRACE2_EVENT","")]
+  goes [("GIT_TRACE2_EVENT","0")]
+
+-- | Lines for the shell that owns the terminal. It exports the name of the terminal as signing programs, remote logins
+-- and private scripts expect it, and as one variable nobody has heard of.
+nameTerminal :: [String]
+nameTerminal =
+  [ "tty > \"$AUTH_ROOT/terminal\" || exit 89", "name=$(cat \"$AUTH_ROOT/terminal\")", "case $name in /dev/*[0-9]) ;; *) exit 88 ;; esac"
+  , "export GPG_TTY=\"$name\" SSH_TTY=\"$name\" TTY=\"$name\" UNKNOWN_SCREEN=\"$name\"" ]
+
+-- | Shell code that says which variables of this process hold exactly the name of the terminal.
+named :: String
+named = "names=$(env | grep \"=$(cat \"$AUTH_ROOT/terminal\")\\$\" | sed 's/=.*//' | sort | tr '\\n' ' ')"
+
+everyName :: ByteString
+everyName = "GPG_TTY SSH_TTY TTY UNKNOWN_SCREEN "
+
+unnamed :: Assertion
+unnamed = withSandbox $ \box -> do
+  repo <- newRepo box "solo"
+  void (fixtureGit box (repoPath repo) ["branch","other"])
+  advanceRemote box repo "new on remote\n"
+  installGitWrapper box [named, "printf '%s: %s\\n' \"$1\" \"$names\" >> \"$root/named\""]
+  -- The first call comes from the shell and shows that the wrapper would see the name.
+  writeFile (sandboxRoot box </> "setup") (unlines (nameTerminal ++ ["git detector >/dev/null 2>&1 || :"]))
+  dashboard box [] [] $ \t -> do
+    act t "f" >> act t "p"
+    write (repoPath repo) "a" "changed here\n"
+    _ <- ask t "message"
+    report <- confirmed t
+    take 1 (map (B.take 10) (about "solo" report)) @?= ["committed "]
+    promptBy t [("a","(S)witch"),("s","Branch:")]
+    send t "other\r" >> menu t
+    send t "u" >> menu t
+    promptBy t [("a","(M)anual"),("m","Command:")]
+    send t "printf '%s' \"$GPG_TTY\" > \"$AUTH_ROOT/manual\"\r" >> menu t
+  seen <- C.lines <$> B.readFile (sandboxRoot box </> "named")
+  take 1 seen @?= ["detector: " <> everyName]
+  let calls = drop 1 seen
+      command = C.takeWhile (/= ':')
+  filter (not . (": " `B.isSuffixOf`)) calls @?= []
+  forM_ ["rev-parse","config","fetch","pull","commit","push","switch","status"] $ \wanted ->
+    assertBool ("not seen: " ++ C.unpack wanted) (wanted `elem` map command calls)
+  terminal <- C.takeWhile (/= '\n') <$> B.readFile (sandboxRoot box </> "terminal")
+  B.readFile (sandboxRoot box </> "manual") >>= (@?= terminal)
+
+occurrences :: ByteString -> ByteString -> Int
+occurrences part text = case B.breakSubstring part text of
+  (_,"") -> 0
+  (_,rest) -> 1 + occurrences part (B.drop (B.length part) rest)
+
+data Signing = Fails | Signs | Off deriving Eq
+
+-- | Git's real commit with a stand-in for the signing program. It has no key and asks nothing. If it knows the name of
+-- the terminal it writes there, which a session of its own does not prevent. The shell that owns the terminal starts it
+-- first, to show that this would be seen.
+signing :: Signing -> Assertion
+signing arm = withSandbox $ \box -> do
+  repo <- newRepo box "solo"
+  let program = sandboxRoot box </> "bin" </> "rc-sign"
+      marker = "SIGNER-ON-TERMINAL"
+      headOf path = fixtureGit box path ["rev-parse","main"]
+  writeProgram program $
+    [ "#!/bin/sh", named, "printf '%s: %s\\n' \"${SIGNER_OF-product}\" \"$names\" >> \"$AUTH_ROOT/signers\""
+    , "if [ -n \"$names\" ]; then echo " ++ marker ++ " > \"$(cat \"$AUTH_ROOT/terminal\")\"; fi"
+    , "if ( : </dev/tty ) 2>/dev/null; then echo terminal >> \"$AUTH_ROOT/unsafe\"; fi" ] ++
+    (if arm == Fails then ["echo 'stand-in: signing failed, no way to ask' >&2", "exit 2"] else
+      [ "cat > /dev/null", "printf '\\n[GNUPG:] SIG_CREATED \\n' >&2"
+      , "printf '%s\\n' '-----BEGIN PGP SIGNATURE-----' '' stand-in '-----END PGP SIGNATURE-----'" ])
+  writeFile (sandboxRoot box </> "setup") (unlines (nameTerminal ++ ["SIGNER_OF=shell rc-sign </dev/null >/dev/null 2>&1; rm -f \"$AUTH_ROOT/unsafe\""]))
+  old <- headOf (repoPath repo)
+  write (repoPath repo) "a" "two\n"
+  configure box repo "gpg.program" program
+  configure box repo "commit.gpgSign" (if arm == Off then "false" else "true")
+  before <- snapshot box (repoPath repo)
+  dashboard box [] [] $ \t -> do
+    _ <- ask t "message"
+    report <- confirmed t
+    if arm == Fails
+      then do
+        assertBool (show report) (any ("commit not created" `B.isInfixOf`) (about "solo" report) &&
+                                  any ("stand-in: signing failed, no way to ask" `B.isInfixOf`) (about "solo" report))
+        snapshot box (repoPath repo) >>= assertUnchanged "the repository" before
+      else take 1 (map (B.take 10) (about "solo" report)) @?= ["committed "]
+    raw <- transcript t
+    occurrences (C.pack marker) raw @?= 1
+  new <- headOf (repoPath repo)
+  headOf (repoRemote repo) >>= (@?= new)
+  (new /= old) @?= (arm /= Fails)
+  content <- fixtureGit box (repoPath repo) ["cat-file","commit","main"]
+  ("gpgsig -----BEGIN PGP SIGNATURE-----" `B.isInfixOf` content) @?= (arm == Signs)
+  signers <- C.lines <$> B.readFile (sandboxRoot box </> "signers")
+  signers @?= ("shell: " <> everyName) : ["product: " | arm /= Off]
 
 cuts :: Assertion
 cuts = forM_ [False,True] $ \debug -> withSandbox $ \box -> do

@@ -48,7 +48,7 @@ The suite and the program under test get an environment made from nothing: a tem
 
 The [local tag tests](tags.md) use private stores. They make two editors contend for the same lock and stop a writer just before or after it replaces the file. They then check which labels survived. They need a local filesystem with directory birth times and a user subject to ordinary file permissions.
 
-The tests of [parallel actions](git-actions.md) hold a real Git at a known point. They check what the other repositories do in the meantime, the refs afterwards and the report. The sign-in tests run Git's own credential code with made-up data and stand-ins for a helper and an agent, and check that nothing could read from the terminal. Other tests change a file before Git's answer to a question has arrived, or leave the receiver of a push running after the push has failed.
+The tests of [parallel actions](git-actions.md) hold a real Git at a known point. They check what the other repositories do in the meantime, the refs afterwards and the report. The sign-in tests run Git's own credential code with made-up data and stand-ins for a helper and an agent, and check that nothing could read from the terminal. A stand-in for the signing program looks for the name of the terminal and would write there if it found one. Other tests change a file before Git's answer to a question has arrived, or leave the receiver of a push running after the push has failed.
 
 ### The question before a publication
 
