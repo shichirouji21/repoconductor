@@ -2,7 +2,7 @@
 
 -- | The target of a menu action is fixed before the first Git lookup.
 -- Filesystem checks can subsequently veto that target, never replace it.
-module GitJobs (Targets, freeze, authorize, authority, current, discover, execute, scheduled, Check) where
+module GitJobs (Targets, freeze, authorize, authority, current, unmoved, discover, execute, scheduled, Check) where
 
 import Control.Monad (unless)
 import Control.Monad.Except (ExceptT(..), runExceptT, throwError)
@@ -25,7 +25,9 @@ import Tags.Format (Stamp)
 import qualified Taggy
 
 type Check = ExceptT Trouble IO
-data Target = Target Binding (IO (Either Trouble ())) (IORef (Maybe Trouble))
+-- What was chosen, the check that keeps its first refusal, that refusal, and
+-- the bare comparison with the directory as it is.
+data Target = Target Binding (IO (Either Trouble ())) (IORef (Maybe Trouble)) (IO (Either Trouble ()))
 newtype Targets = Targets (Map.Map FilePath (Either Trouble Target))
 
 freeze :: Taggy.Scan -> (FilePath -> IO (Either String ())) -> [FilePath] -> IO Targets
@@ -55,7 +57,7 @@ freeze scan permit paths = Targets . Map.fromList <$> mapM bind paths
                       result <- runExceptT inspect
                       either (writeIORef refusal . Just) (const (return ())) result
                       return result
-            return (Target original check refusal)
+            return (Target original check refusal (runExceptT inspect))
       result <- tryJob (runExceptT begin)
       return (path, either (Left . C.pack) id result)
 
@@ -63,7 +65,12 @@ target :: Targets -> FilePath -> Either Trouble Target
 target (Targets selected) path = Map.findWithDefault (Left "No such selection") path selected
 
 current :: Targets -> FilePath -> Check ()
-current selected path = ExceptT $ either (return . Left) (\(Target _ check _) -> check) (target selected path)
+current selected path = ExceptT $ either (return . Left) (\(Target _ check _ _) -> check) (target selected path)
+
+-- | Whether this is the directory that was chosen. It allows nothing, because
+-- the action can have been refused for another reason or before.
+unmoved :: Targets -> FilePath -> Check ()
+unmoved selected path = ExceptT $ either (return . Left) (\(Target _ _ _ inspect) -> inspect) (target selected path)
 
 -- | Permission to look, and to take part in the plan for a batch. It does not
 -- cover a write: see 'authority'.
@@ -73,7 +80,7 @@ authorize selected = authorizeWhile selected (return (Right ()))
 -- The condition holds around every Git call that is made with the result.
 authorizeWhile :: Targets -> IO (Either Trouble ()) -> Git -> Scope -> FilePath -> Check Git
 authorizeWhile selected condition acquired scope path = do
-  Target binding owner refusal <- ExceptT (return (target selected path))
+  Target binding owner refusal _ <- ExceptT (return (target selected path))
   let check = owner >>= either (return . Left) (const condition)
   ExceptT check
   let guarded = guardedBy check acquired
@@ -95,7 +102,7 @@ authority selected how scope path references = do
   let evidence :: Check Evidence
       evidence = liftIO (readIORef slot) >>= maybe begin return
       begin = do
-        Target binding owner _ <- ExceptT (return (target selected path))
+        Target binding owner _ _ <- ExceptT (return (target selected path))
         ExceptT owner
         looking <- liftIO (forObservation (guardedBy owner how))
         first <- ExceptT (gather looking path binding references)
@@ -104,7 +111,7 @@ authority selected how scope path references = do
       -- A mismatch stays, even if the files return to what they were.
       sticky result = do
         case (result, target selected path) of
-          (Left why, Right (Target _ _ refusal)) -> writeIORef refusal (Just why)
+          (Left why, Right (Target _ _ refusal _)) -> writeIORef refusal (Just why)
           _ -> return ()
         return result
       held parts = runExceptT (evidence >>= ExceptT . holds parts) >>= sticky
@@ -157,9 +164,9 @@ execute selected how action path expected = do
 scheduled :: Targets -> Bool -> FilePath -> Overlap -> IO (a, Maybe String) -> (Bool -> IO a) -> Job FilePath Stamp a
 scheduled selected@(Targets allTargets) publication path overlap = case target selected path of
   Left _ -> Job path Nothing Set.empty
-  Right (Target binding _ _) ->
+  Right (Target binding _ _ _) ->
     let primary = store binding
-        selectedKeys = Set.fromList [store value | Right (Target value _ _) <- Map.elems allTargets]
+        selectedKeys = Set.fromList [store value | Right (Target value _ _ _) <- Map.elems allTargets]
         additional | publication = Set.intersection selectedKeys (keys overlap)
                    | otherwise = keys overlap
     in Job path (Just primary) (Set.insert primary additional)

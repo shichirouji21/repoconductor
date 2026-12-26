@@ -3,10 +3,10 @@ module Publish.Confirm (Confirmed(..), confirm, terminalCharset) where
 
 import Control.Exception (throwIO)
 import Control.Monad (forM_)
-import Control.Monad.Except (ExceptT(..), runExceptT)
+import Control.Monad.Except (ExceptT(..), catchError, runExceptT, throwError)
 import Control.Monad.IO.Class (liftIO)
 import qualified Data.Map.Strict as Map
-import GitJobs (Targets, authorize, current)
+import GitJobs (Targets, authorize, current, unmoved)
 import GitOverlap (Overlap, receivers)
 import Measure (Scope(OwnWorktree))
 import Data.ByteString (ByteString)
@@ -33,7 +33,14 @@ confirm targets how limit charset repositories message = ask TrackedOnly
     ask inclusion = do
       putStrLn "\nReading the repositories ..."
       hFlush stdout
-      let inspect directory = runExceptT $ do
+      let inspect directory = runExceptT (examine directory `catchError` elsewhere directory)
+          -- The refusal stands. Only a look at the same directory can say which repository Git found instead.
+          elsewhere directory why = do
+            facts <- liftIO (observe (guardedBy (runExceptT (unmoved targets directory)) how) directory)
+            case decide inclusion facts of
+              decision@(Refused [NotItsOwnRepository _]) -> return (decision, Nothing)
+              _ -> throwError why
+          examine directory = do
             acting <- authorize targets how OwnWorktree directory
             decision <- liftIO (decide inclusion <$> observe acting directory)
             routes <- case decision of
