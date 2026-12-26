@@ -15,6 +15,9 @@ import qualified Dashboard as Dashboard
 import Data.Either (isLeft)
 import Data.List (isInfixOf, isPrefixOf, nub)
 import Foreign.C.Types (CInt(..))
+import Foreign.Marshal.Array (allocaArray)
+import Foreign.Ptr (Ptr)
+import Foreign.Storable (peekElemOff)
 import GHC.Clock (getMonotonicTime)
 import Publish.Git (beforeMutation, complaint, gitAction, guardedBy, openGitIn, readbackComplaint)
 import Publish.Text (Charset(Utf8))
@@ -24,7 +27,7 @@ import System.Environment (getExecutablePath)
 import System.Exit (ExitCode(..))
 import System.FilePath ((</>))
 import System.IO (hFlush, stdin, stderr, stdout)
-import System.Posix.IO (FdOption(CloseOnExec), OpenMode(ReadWrite), closeFd, createPipe, defaultFileFlags, dupTo, openFd, queryFdOption, setFdOption, stdInput)
+import System.Posix.IO (FdOption(CloseOnExec), OpenMode(ReadOnly, ReadWrite), closeFd, createPipe, defaultFileFlags, dupTo, openFd, queryFdOption, setFdOption, stdInput)
 import System.Posix.Resource
 import System.Posix.Process (getParentProcessID)
 import System.Posix.Files (createSymbolicLink)
@@ -691,6 +694,9 @@ onCaptureTerminal sandbox mode action = do
   self <- getExecutablePath
   onTerminal (productEnvironment sandbox) (sandboxRoot sandbox) self ["--capture-host", mode] action
 
+foreign import ccall unsafe "socketpair" socketPair :: CInt -> CInt -> CInt -> Ptr CInt -> IO CInt
+foreign import ccall unsafe "socket" socketAlone :: CInt -> CInt -> CInt -> IO CInt
+
 captureHost :: String -> IO ()
 captureHost "isolation" = do
   self <- getExecutablePath
@@ -769,13 +775,29 @@ captureHost "limits" = do
       check name value cutoff = do
         -- High numbers have to be taken before the limit falls below them.
         file <- openFd "/dev/null" ReadWrite defaultFileFlags
+        plain <- openFd "/bin/sh" ReadOnly defaultFileFlags
+        folder <- openFd "/" ReadOnly defaultFileFlags
+        (reader, writer) <- createPipe
+        (one, two) <- allocaArray 2 $ \pair -> do
+          made <- socketPair 1 1 0 pair
+          unless (made == 0) (fail "no pair of sockets")
+          (,) . Fd <$> peekElemOff pair 0 <*> (Fd <$> peekElemOff pair 1)
+        -- It answers the question for a terminal with an error of its own.
+        alone <- Fd <$> socketAlone 2 1 0
+        -- Only the copies made below can be inherited, so that each result belongs to one of them.
+        forM_ [file,plain,folder,reader,writer,one,two,alone] $ \fd -> setFdOption fd CloseOnExec True
+        let others = [("a device",file),("a plain file",plain),("a directory",folder),("a pipe",reader),("a socket",one),("an unconnected socket",alone)]
         both ("limit " ++ name) clear
         forM_ spots $ \n -> do
           let label what = "limit " ++ name ++ " with " ++ what ++ " at " ++ show n
           with stdInput False n $ set value >> both (label "a terminal") (if n < cutoff then clear else Nothing) `finally` set (softLimit before)
           with stdInput True n $ set value >> both (label "a marked terminal") clear `finally` set (softLimit before)
-          with file False n $ set value >> both (label "a file") clear `finally` set (softLimit before)
-        closeFd file
+          -- What is no terminal is nobody's concern here. It stays open and as it was.
+          forM_ (if n < 160 then [] else others) $ \(what,other) -> with other False n $ do
+            set value >> both (label what) clear `finally` set (softLimit before)
+            marked <- queryFdOption (Fd n) CloseOnExec
+            when marked (putStrLn ("wrong " ++ label what ++ ": changed"))
+        mapM_ closeFd [file,plain,folder,reader,writer,one,two,alone]
         putStrLn ("limit " ++ name ++ ": checked")
       try' name value = do
         accepted <- tryIO (set value)

@@ -83,6 +83,7 @@ int repoconductor_group_stopped(int pid, int error)
 #include <fcntl.h>
 #include <limits.h>
 #include <stdlib.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 /* Whether the group of a child that has ended, and has not been waited for,
@@ -118,7 +119,6 @@ static int living_members(int pid)
 #else
 #include <stdio.h>
 #include <string.h>
-#include <sys/stat.h>
 
 /* Some systems keep the records of other users closed. The group is made of
  * our own processes, so one of another user does not belong to it. */
@@ -264,11 +264,21 @@ int repoconductor_can_isolate(void)
             continue;
         if (flags == -1)
             break;
-        if (!(flags & FD_CLOEXEC)) {
-            errno = 0;
-            if (isatty((int)fd) || (errno != ENOTTY && errno != EBADF))
-                break;
+        if (flags & FD_CLOEXEC)
+            continue;
+        /* Only a character device can be a terminal. Others, such as sockets,
+         * answer isatty with errors of their own, which say nothing here. */
+        struct stat kind;
+        if (fstat((int)fd, &kind) != 0) {
+            if (errno == EBADF)
+                continue;
+            break;
         }
+        if (!S_ISCHR(kind.st_mode))
+            continue;
+        errno = 0;
+        if (isatty((int)fd) || (errno != ENOTTY && errno != EBADF))
+            break;
     }
     return closedir(fds) == 0 && complete && sysconf(_SC_OPEN_MAX) == limit;
 }
