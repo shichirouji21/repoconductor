@@ -51,6 +51,7 @@ AGAIN = [
     ("terminal", "Git jobs"),
     ("terminal", "selected Git owner"),
     ("terminal", "Git credentials"),
+    ("terminal", "submodule transports"),
     ("terminal", "parallel Git actions"),
     ("terminal", "publication jobs"),
     ("terminal", "Git interruption"),
