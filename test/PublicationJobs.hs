@@ -7,7 +7,7 @@ import Control.Monad (forM_, unless, void, when)
 import qualified Data.ByteString as B
 import qualified Data.ByteString.Char8 as C
 import Data.List (sort)
-import System.Directory (createDirectoryLink, doesFileExist)
+import System.Directory (createDirectoryLink, doesFileExist, removePathForcibly)
 import System.Exit (ExitCode(..))
 import System.FilePath ((</>))
 import System.Info (os)
@@ -22,6 +22,7 @@ publicationJobs = testGroup "publication jobs" $
   [ testCase "one of two receivers advances before rejection" (withSandbox (twoReceivers False))
   , testCase "both receivers advance before a late command failure" (withSandbox (twoReceivers True))
   , testCase "selected receiver remains pending until the local push settles" (withSandbox selectedReceiver)
+  , testCase "a job that needs two stores waits for both, and their owners run together" (withSandbox chain)
   , testCase "authentication failure after a commit keeps the commit and the reason" (withSandbox authFailure)
   , testCase "a partial clone cannot fetch during preview, toggle or cancellation" (withSandbox partial)
   , testCase "secret query values stay private across changed push destinations" (withSandbox changedURL)
@@ -170,6 +171,63 @@ selectedReceiver box = do
       headAt (repoRemote repo) >>= (@?= new)
     settled t ["a | Commit & Push | err","push failed"]
     readDetails t ["remote state unknown","late local receiver error"]
+
+-- | a1 and a2 are worktrees of one store, and a2 publishes into c. So a2 conflicts with both of the others, which have
+-- nothing to do with each other. Joining all three into one group would be safe and would make c wait for a1.
+chain :: Sandbox -> Assertion
+chain box = do
+  first <- newRepo box "a1"
+  last' <- newRepo box "c"
+  let root = sandboxRoot box
+      a1 = repoPath first
+      a2 = scanRoot box </> "a2"
+      c = repoPath last'
+      git = fixtureGit box
+      latch name = root </> "wait-" ++ name
+      rowsAre t wanted = eventually ("rows " ++ show wanted) $ do
+        quietFor t 5
+        rows <- map C.words . C.lines <$> screen t
+        return (if and [any (\row -> take 1 row == [name] && take 1 (reverse row) == [mark]) rows | (name,mark) <- wanted] then Just () else Nothing)
+  void $ git a1 ["worktree","add","-q","-b","side",a2,"main"]
+  void $ git a1 ["remote","add","peer",c]
+  void $ git a1 ["config","push.default","upstream"]
+  void $ git a2 ["push","-q","--set-upstream","peer","side:refs/heads/topic"]
+  forM_ [a1,a2,c] $ \path -> write path "a" "changed\n"
+  topic <- git c ["rev-parse","topic"]
+  B.writeFile (root </> "order") ""
+  installGitWrapper box
+    [ "name=${PWD##*/}"
+    , "if [ \"$1\" = commit ]; then"
+    , "  echo \"in $name\" >> \"$root/order\""
+    , "  n=0; while [ -f \"$root/wait-$name\" ]; do n=$((n+1)); [ $n -lt 1000 ] || exit 98; sleep .02; done"
+    , "fi"
+    , "if [ \"$1\" = push ]; then \"$root/bin/git-recorder\" \"$@\"; status=$?; echo \"out $name\" >> \"$root/order\"; exit $status; fi" ]
+  forM_ ["a1","c"] $ \name -> writeFile (latch name) ""
+  withProductWindow 40 130 box ["--jobs","3","--no-startup-refresh"] $ \t -> do
+    menu t
+    preview <- ask t "chain"
+    assertBool (show preview) ("Will be changed (3):" `elem` preview)
+    flip finally (mapM_ (removePathForcibly . latch) ["a1","c"]) $ do
+      send t "y"
+      -- The third slot is free the whole time.
+      eventually "both owners inside" $ do
+        quietFor t 5
+        order <- C.lines <$> B.readFile (root </> "order")
+        return (if sort order == ["in a1","in c"] then Just () else Nothing)
+      rowsAre t [("a1","run"),("a2","wait"),("c","run")]
+      removePathForcibly (latch "a1")
+      rowsAre t [("a1","ok"),("a2","wait"),("c","run")]
+      git c ["rev-parse","topic"] >>= (@?= topic)
+      removePathForcibly (latch "c")
+      menu t
+    order <- C.lines <$> B.readFile (root </> "order")
+    drop 2 order @?= ["out a1","out c","in a2","out a2"]
+    settled t ["(Q)uit"]
+    forM_ [(a1,repoRemote first,"main"),(c,repoRemote last',"main"),(a2,c,"topic")] $ \(path,receiver,branch) -> do
+      new <- git path ["rev-parse","HEAD"]
+      git receiver ["rev-parse",branch] >>= (@?= new)
+      git path ["log","-1","--format=%s"] >>= (@?= "chain")
+    git c ["rev-parse","topic"] >>= assertBool "the receiver's branch did not move" . (/= topic)
 
 authFailure :: Sandbox -> Assertion
 authFailure box = do

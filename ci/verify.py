@@ -33,8 +33,8 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 
 # The groups of the suite and the least number of cases in each. Raise a number when cases are added; lowering one
 # means that coverage was given up. Two cases are about a question that the program asks the terminal on Linux only.
-LEAST_CASES = {"unit": 111, "dashboard decisions": 14, "status": 43, "sandbox": 202, "capture": 28,
-               "terminal": 283 if sys.platform.startswith("linux") else 281}
+LEAST_CASES = {"unit": 115, "dashboard decisions": 14, "status": 43, "sandbox": 212, "capture": 35,
+               "terminal": 306 if sys.platform.startswith("linux") else 304}
 
 # What runs a second time, on its own: the cases whose result depends most on who is first, and the one about two
 # addresses, which failed once for a reason that is not known.
@@ -43,6 +43,11 @@ AGAIN = [
     ("terminal", "driver"),
     ("unit", "Git admission"),
     ("sandbox", "local Git overlaps"),
+    ("sandbox", "local Git evidence"),
+    ("capture", "a failed exit waits for the writer it left behind"),
+    ("capture", "a failed exit with a writer that stays is not settled, and the writer is left alone"),
+    ("capture", "cancelled at any moment, a launch leaves nobody behind"),
+    ("capture", "the group of an ended child is listed by state, whatever its members are called"),
     ("terminal", "Git jobs"),
     ("terminal", "selected Git owner"),
     ("terminal", "Git credentials"),

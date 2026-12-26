@@ -4,9 +4,9 @@ module CaptureTests (captureTests, captureHost, isolationWorker) where
 
 import Capture
 import Control.Concurrent (threadDelay)
-import Control.Concurrent.Async (AsyncCancelled(..), cancel, mapConcurrently_, wait, waitCatch, withAsync)
+import Control.Concurrent.Async (AsyncCancelled(..), cancel, mapConcurrently, mapConcurrently_, wait, waitCatch, withAsync)
 import Control.Exception (ErrorCall, IOException, bracket, finally, fromException, try)
-import Control.Monad (forM_, unless, void, when)
+import Control.Monad (filterM, forM_, unless, void, when)
 import qualified Data.ByteString as B
 import qualified Data.ByteString.Char8 as C
 import qualified Dashboard as Dashboard
@@ -276,6 +276,8 @@ captureTests = testGroup "capture"
       withSandbox (writerAfterExit FailedSilent)
   , testCase "cancelling while a failed exit is observed retires the writer" $
       withSandbox (writerAfterExit CancelLook)
+  , testCase "cancelled at any moment, a launch leaves nobody behind" $
+      withSandbox cancelledLaunches
   , testCase "a failed query waits for nobody" $
       withSandbox (writerAfterExit FailedQuery)
   , testCase "the group of an ended child is listed by state, whatever its members are called" $
@@ -485,6 +487,29 @@ writerAfterExit ending sandbox = do
   where
     settledResult :: Either LostChild CommandResult -> IO CommandResult
     settledResult = either (assertFailure . show) return
+
+-- | The moments go from before the launch, over the interval between the launch and the record of it, to a child that
+-- is at work. Whatever was started has written its number, and has to be gone when the cancellation returns.
+cancelledLaunches :: Sandbox -> Assertion
+cancelledLaunches sandbox = do
+  let moments = [0, 200 .. 9800] ++ [12000, 16000 .. 40000] :: [Int]
+      root = sandboxRoot sandbox
+      one (index, moment) = do
+        let record = root </> "started-" ++ show index
+            late = root </> "late-" ++ show index
+            script = "trap '' TERM; echo $$ > " ++ record ++ "; ( trap '' TERM; sleep 4; : > " ++ late ++ " ) & sleep 4; : > " ++ late
+        withAsync (capture (Feed "") Diagnostics (fixtureCommand sandbox "/bin/sh" ["-c", script])) $ \job -> do
+          threadDelay moment
+          within "cancel a launch" (cancel job)
+          started <- doesFileExist record
+          return (index, started)
+  outcomes <- mapConcurrently one (zip [0 :: Int ..] moments)
+  let ran = [index | (index, True) <- outcomes]
+  assertBool ("the moments miss one side: " ++ show (length ran)) (not (null ran) && length ran < length moments)
+  -- Their own time to write is over by now if one had been missed.
+  threadDelay 3000000
+  written <- filterM (\index -> doesFileExist (root </> "late-" ++ show index)) [0 .. length moments - 1]
+  written @?= []
 
 foreign import ccall "repoconductor_group_others" groupOthers :: CInt -> IO CInt
 

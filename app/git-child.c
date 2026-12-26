@@ -118,6 +118,18 @@ static int living_members(int pid)
 #else
 #include <stdio.h>
 #include <string.h>
+#include <sys/stat.h>
+
+/* Some systems keep the records of other users closed. The group is made of
+ * our own processes, so one of another user does not belong to it. */
+static int of_another_user(const char *name)
+{
+    char path[64];
+    struct stat owner;
+    if (snprintf(path, sizeof path, "/proc/%s", name) >= (int)sizeof path || stat(path, &owner) != 0)
+        return 0;
+    return owner.st_uid != geteuid();
+}
 
 /* The name in the second field can contain anything, so the fields are read
  * from behind its last parenthesis. 0 is a process that is gone. */
@@ -128,7 +140,8 @@ static int process_state(const char *name, char *state, int *group)
         return -1;
     int fd = open(path, O_RDONLY | O_CLOEXEC);
     if (fd < 0)
-        return errno == ENOENT || errno == ESRCH ? 0 : -1;
+        return errno == ENOENT || errno == ESRCH ||
+               ((errno == EACCES || errno == EPERM) && of_another_user(name)) ? 0 : -1;
     ssize_t count;
     do count = read(fd, text, sizeof text - 1); while (count < 0 && errno == EINTR);
     int problem = errno;
