@@ -10,7 +10,7 @@ From the root of a checkout:
 python3 ci/verify.py
 ```
 
-It takes a few minutes and goes through these steps:
+It can take ten minutes or more and goes through these steps:
 
 1. Build the program and the test suite from scratch in a temporary directory. The log must show GHC compiling both entry points. Project warnings fail the build.
 2. Check `--version`, `--help` and the refusal of an unknown option.
@@ -47,6 +47,8 @@ One of them applies to macOS only and is skipped on Linux.
 The suite and the program under test get an environment made from nothing: a temporary home, their own Git configuration, and remotes that are local directories. Git may use the file protocol only. A test fails before it starts the program if it cannot establish that every repository and remote lies inside the temporary directory.
 
 The [local tag tests](tags.md) use private stores. They make two editors contend for the same lock and stop a writer just before or after it replaces the file. They then check which labels survived. They need a local filesystem with directory birth times and a user subject to ordinary file permissions.
+
+The tests of [parallel actions](git-actions.md) hold a real Git at a known point. They check what the other repositories do in the meantime, the refs afterwards and the report. The sign-in tests run Git's own credential code with made-up data and stand-ins for a helper and an agent, and check that nothing could read from the terminal. Other tests change a file before Git's answer to a question has arrived, or leave the receiver of a push running after the push has failed.
 
 ### The question before a publication
 
@@ -99,7 +101,7 @@ Near the end of the step **Build and test** there is a JSON block, `Verification
 - The flake supports `x86_64-darwin`, but no CI job tests it.
 - CI builds with Cabal. The Nix package is a separate build that skips the tests on purpose, and CI does not build it. After a change to `flake.nix` or `completions/`, build the package yourself and check that the installed program starts and that the completion files for bash, zsh and fish are in place.
 - Nothing checks that the completion files still match the program's options, or how completion behaves in a shell.
-- No test uses a real remote, a password prompt or the real `lazygit`.
+- No test uses a real server, a real password or the real `lazygit`. Limits on connections and connections that hang are not tested either.
 
 ## When you change something
 

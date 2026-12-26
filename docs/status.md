@@ -88,6 +88,6 @@ If the `.git` directory of a selected directory is not a repository, Git can go 
 - Git's own checks apply first, including `safe.directory`. If Git refuses a repository, so does RepoConductor.
 - A status, Pull and Switch also need the directory to be the repository's working tree. They are refused in a directory that only holds a bare `.git`, and where `core.worktree` names another place. Fetch works in both.
 
-If the check fails, a status fails, and the report of an action says `Not started`. Nothing in the repository has changed at that point. Linked worktrees, submodules and separate Git directories pass the check.
+If the check fails, a status fails, and the report of an action says `Not started`. Nothing in the repository has changed at that point. Linked worktrees, submodules and separate Git directories pass the check. An action looks again before each write. [When something changes meanwhile](git-actions.md#when-something-changes-meanwhile) lists what it compares.
 
-Manual and lazygit start in the selected directory with your environment as it is. What they do there is up to the command. The check does not cover hooks, or another program that changes the repository at the same moment.
+Manual and lazygit start in the selected directory with your environment as it is. What they do there is up to the command. The check does not cover hooks, or another program that changes the repository right after the last look.
