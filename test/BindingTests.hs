@@ -76,12 +76,12 @@ admissionTests = testGroup "Git admission"
       -- shown. That takes a while here, and an interruption could come at any point of it.
       results <- forM [1..5::Int] $ \_ -> do
         ended <- newEmptyMVar
-        let job key work = Job key (Just key) (Set.singleton key) work (const (return "stopped"))
+        let job key work = Job key (Just key) (Set.singleton key) work (\started -> return (if started then "stopped" else "never"))
             working begun = yield >> getMonotonicTime >>= \now -> when (now - begun < 0.05) (working begun)
         fst <$> runBatch 2 [ job 'a' (return ("done" :: String,Nothing)), job 'b' (takeMVar ended >> return ("lost",Just "is unsure"))
                            , job 'c' (return ("never started",Nothing)) ]
           (const (return ())) (\key _ -> when (key == 'a') $ putMVar ended () >> getMonotonicTime >>= working)
-      forM_ results $ \outcomes -> take 2 outcomes @?= [('a',Right "done"),('b',Right "lost")]
+      forM_ results (@?= [('a',Right "done"),('b',Right "lost"),('c',Right "never")])
   , testCase "interrupting a batch stops admission before cleanup and permits fresh work" $ do
       ready <- newEmptyMVar
       gate <- newEmptyMVar :: IO (MVar ())

@@ -45,7 +45,8 @@ modeTests = testGroup "terminal modes"
         (steps, modes) <- recorded False failing failing
         result <- try (keepingModes modes (note steps "action" >> throwIO (ErrorCall "primary")))
         either (\(ErrorCall why) -> why) (const "no exception") (result :: Either ErrorCall ((), Maybe String)) @?= "primary"
-        readIORef steps >>= (@?= ["restore","discard","action","enter","look"])
+        readIORef steps >>= (@?= ["could not discard (user error (no discard)), could not restore (user error (no restore))" | failing]
+          ++ ["restore","discard","action","enter","look"])
   , testCase "an interval that cannot begin runs no action and still puts the modes back" $ do
       (steps, modes) <- recorded True False False
       result <- try (keepingModes modes (note steps "action"))
@@ -58,7 +59,8 @@ modeTests = testGroup "terminal modes"
       steps <- newIORef []
       let step broken what = note steps what >> when broken (ioError (userError ("no " ++ what)))
       return (steps, Modes { current = step False "look", enter = const (step noEntry "enter")
-                           , leaving = [("discard", const (step noDiscard "discard")), ("restore", const (step noRestore "restore"))] })
+                           , leaving = [("discard", const (step noDiscard "discard")), ("restore", const (step noRestore "restore"))]
+                           , complain = note steps })
 
 -- | A repository with one changed file, one untracked file and nothing in the way.
 ready :: Facts

@@ -262,6 +262,7 @@ data Modes attrs = Modes
   { current :: IO attrs
   , enter   :: attrs -> IO ()
   , leaving :: [(String, attrs -> IO ())]   -- ^ every one of these is tried, in this order
+  , complain :: String -> IO ()             -- ^ for the failures of these when an exception is on its way
   }
 
 -- | Runs an action and puts the terminal back. If that fails the action has still done what it did, so its result is
@@ -276,7 +277,7 @@ keepingModes modes action = mask $ \restore -> do
   case result of
     Right value -> return (value, trouble)
     Left primary -> do
-      forM_ trouble $ \why -> try (hPutStrLn stderr ("RepoConductor " ++ why)) :: IO (Either IOException ())
+      forM_ trouble $ \why -> try (complain modes why) :: IO (Either IOException ())
       throwIO (primary :: SomeException)
   where
     attempt attrs (what, step) = either (failed what) (const []) <$> try (step attrs)
@@ -293,7 +294,11 @@ whileBusy = keepingModes Modes
   { current = getTerminalAttributes stdInput
   , enter = \attrs -> setTerminalAttributes stdInput (withoutMode attrs EnableEcho) Immediately
   , leaving = [ ("discard the keys typed in the meantime", const (discardData stdInput InputQueue))
-              , ("restore the terminal", \attrs -> setTerminalAttributes stdInput attrs Immediately) ] }
+              , ("restore the terminal", \attrs -> setTerminalAttributes stdInput attrs Immediately) ]
+  , complain = onStderr }
+
+onStderr :: String -> IO ()
+onStderr why = hPutStrLn stderr ("RepoConductor " ++ why)
 #endif
 
 -- | An interactive child owns its terminal while it runs, but cannot leave its
@@ -305,7 +310,8 @@ withTerminalModes action = (\result -> (result, Nothing)) <$> action
 withTerminalModes = keepingModes Modes
   { current = try (getTerminalAttributes stdInput) :: IO (Either IOException TerminalAttributes)
   , enter = const (return ())
-  , leaving = [("restore the terminal", either (const (return ())) (\attrs -> setTerminalAttributes stdInput attrs Immediately))] }
+  , leaving = [("restore the terminal", either (const (return ())) (\attrs -> setTerminalAttributes stdInput attrs Immediately))]
+  , complain = onStderr }
 #endif
 
 getConfigPath :: String -> IO FilePath

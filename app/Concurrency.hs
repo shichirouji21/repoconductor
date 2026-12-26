@@ -3,7 +3,7 @@
 module Concurrency (jobLimit, Job(..), runBatch, runBounded, runExclusive, tryJob) where
 
 import Control.Concurrent (getNumCapabilities)
-import Control.Concurrent.Async (async, cancel, mapConcurrently_, waitAnyCatch, waitCatch)
+import Control.Concurrent.Async (async, cancel, mapConcurrently_, poll, waitAnyCatch, waitCatch)
 import Control.Exception (SomeAsyncException, SomeException, fromException, mask, onException, throwIO, tryJust, uninterruptibleMask_)
 import Data.IORef (newIORef, readIORef, writeIORef)
 import Data.List (sortOn)
@@ -73,9 +73,11 @@ runBatch limit jobs onStart onFinish = mask $ \restore -> do
             pump rest ((worker,item):active) (Set.union (jobClaims job) busy) results
           Nothing | null active -> finished results []
           Nothing -> do
-            (worker,outcome) <- restore (waitAnyCatch (map fst active))
-            let remaining = filter ((/= worker) . fst) active
-            ended <- concat <$> mapM (settle outcome . snd) (filter ((== worker) . fst) active)
+            _ <- restore (waitAnyCatch (map fst active))
+            -- Several can have ended by now. All of them count before the next one is started.
+            looked <- mapM (\entry -> (,) entry <$> poll (fst entry)) active
+            let remaining = [entry | (entry,Nothing) <- looked]
+            ended <- concat <$> sequence [settle outcome item | ((_,item),Just outcome) <- looked]
             case catMaybes [why | (_,why) <- ended] of
               [] -> pump pending remaining (Set.unions (map (jobClaims . snd . snd) remaining)) (map fst ended ++ results)
               reasons -> halt pending remaining (map fst ended ++ results) reasons
