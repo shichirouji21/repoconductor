@@ -164,7 +164,8 @@ execute selected how action path expected = do
   permitted <- liftIO (authority selected how (scopeFor action) path [])
   acting <- ExceptT (observing permitted)
   local <- liftIO (forObservation acting)
-  (now, ready) <- ExceptT (recursiveWith (transports local acting action path) local path action)
+  let same = () <$ ExceptT (observing permitted)
+  (now, ready) <- ExceptT (recursiveWith (transports same local acting action path) local path action)
   unless (expected == now) (throwError "The repositories this action can change have changed")
   arguments <- case action of
     Fetch -> return ["fetch"]
@@ -178,21 +179,29 @@ execute selected how action path expected = do
 -- what the selected repository was asked: whether its settings want a prompt, and whether they allow the SSH command that
 -- we supply. That one would replace theirs, for it goes to all of them. Their settings are compared again right before
 -- the launch, as those of the selected repository are.
-transports :: Git -> Git -> RepoAction -> FilePath -> Reached -> Check Git
-transports local acting action path found
-  | null (submodules found) && not (strangers found) = return acting
+--
+-- Settings that cannot be read stop the job only if Git can go there. The check that is passed in comes first then: if the
+-- job's own evidence does not hold any more, that is the reason.
+transports :: Check () -> Git -> Git -> RepoAction -> FilePath -> Reached -> Check Git
+transports same local acting action path found
+  | null (submodules found) && null (possible found) = return acting
   | otherwise = do
       top <- ExceptT (snapshot path)
-      (selected, still) <- known top
+      selected <- known top
       others <- mapM known (Map.elems (Map.fromList [(adminPath binding, binding) | binding <- submodules found]))
-      judged <- either (throwError . ("A submodule: " <>)) return
-        (mapM (forStore acting . effective) (reached action selected (map fst others)))
-      let unchanged = runExceptT (mapM_ ExceptT (still : map snd others))
-      beforeMutation unchanged <$> liftIO (contacting (all fst judged && not (strangers found)) (concatMap snd judged) acting)
+      let judge = either Left (forStore acting . fst) . snd
+          contacted = reached action (fst selected) (map fst others)
+      _ <- either throwError return (snd selected)
+      judged <- either (throwError . ("A submodule: " <>)) return (mapM judge (filter ((`elem` contacted) . fst) others))
+      -- One that has not been asked is not known, even if it shares its data with one that has.
+      let strangers = [binding | binding <- possible found, adminPath binding `notElem` map adminPath (submodules found)]
+          unchanged = runExceptT (sequence_ [ExceptT still | (_, Right (_, still)) <- selected : others])
+      beforeMutation unchanged <$> liftIO (contacting (all fst judged && null strangers) (concatMap snd judged) acting)
   where
     known binding = do
-      (values, same) <- ExceptT (elsewhere local path binding)
-      return (Store (nub [adminPath binding, commonPath binding]) values, same)
+      answer <- ExceptT (elsewhere local path binding)
+      either (const same) (const (return ())) answer
+      return (Store (nub [adminPath binding, commonPath binding]) (either (const Nothing) (Just . fst) answer), answer)
 
 -- Include recursive stores even if the child has no row of its own.
 -- A receiver alone does not group unrelated publishers.

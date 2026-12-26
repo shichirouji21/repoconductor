@@ -221,15 +221,19 @@ int repoconductor_group_others(int pid)
     return repoconductor_child_exit(pid) > 0 ? second : -1;
 }
 
-/* process closes descriptors up to the open-file limit. A launcher may
- * have lowered that limit after inheriting a tty above it. With a stable
- * limit ordinary concurrent opens can only occupy slots below the cutoff.
- * Never close or change descriptors owned by another thread. */
+/* What a child must not get: a terminal that is not closed on its way. The
+ * process library closes the numbers below the open-file limit in the child.
+ * It keeps that limit in an int. So nothing is known to be closed if there is
+ * no limit or if no int holds it, and then every number from three on counts.
+ * A launcher can also have lowered the limit below a terminal it had open.
+ *
+ * Other threads open and close descriptors of ours meanwhile. None of them is
+ * a terminal, and one that is gone reaches nobody. They are never changed
+ * here, nor are those that somebody else has left to us. */
 int repoconductor_can_isolate(void)
 {
-    long cutoff = sysconf(_SC_OPEN_MAX);
-    if (cutoff <= 0)
-        return 0;
+    long limit = sysconf(_SC_OPEN_MAX);
+    int closed = limit > 3 && limit <= INT_MAX ? (int)limit : 3;
 #ifdef __APPLE__
     DIR *fds = opendir("/dev/fd");
 #else
@@ -253,16 +257,18 @@ int repoconductor_can_isolate(void)
         long fd = strtol(name, &end, 10);
         if (errno || *end || end == name || fd < 0 || fd > INT_MAX)
             break;
-        if (fd < cutoff)
+        if (fd < closed)
             continue;
         int flags = fcntl((int)fd, F_GETFD);
+        if (flags == -1 && errno == EBADF)
+            continue;
         if (flags == -1)
             break;
         if (!(flags & FD_CLOEXEC)) {
             errno = 0;
-            if (isatty((int)fd) || errno != ENOTTY)
+            if (isatty((int)fd) || (errno != ENOTTY && errno != EBADF))
                 break;
         }
     }
-    return closedir(fds) == 0 && complete && sysconf(_SC_OPEN_MAX) == cutoff;
+    return closedir(fds) == 0 && complete && sysconf(_SC_OPEN_MAX) == limit;
 }

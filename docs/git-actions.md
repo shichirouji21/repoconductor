@@ -55,6 +55,8 @@ If the report says `A submodule:` first, the setting belongs to a submodule that
 - `fetch.recurseSubmodules=false` for all submodules. With `submodule.recurse=true` a Pull updates them anyway.
 - `submodule.<name>.fetchRecurseSubmodules=false` for one of them, if neither of the other two is set. In `.gitmodules` it does not help, because Git goes by the file in the commit that it fetches.
 
+The same goes for a submodule whose settings Git cannot read. It stops the job only if Git could go there.
+
 Some editors set `GIT_ASKPASS` in their terminals. An empty value switches it off for one run, and `core.askPass` with it:
 
 ```bash
@@ -64,6 +66,12 @@ GIT_ASKPASS= repoconductor
 Actions are also refused while Git tracing is on, for example through `GIT_TRACE`, `GIT_CURL_VERBOSE` or `trace2.eventTarget`, because a trace can contain credentials. The report then says that tracing is on, but not which setting does it. Settings that only shape a trace, such as `GIT_TRACE2_BRIEF`, do not count. A status still runs, with tracing off.
 
 In Git's output RepoConductor hides the passwords, queries and fragments of addresses. It cannot recognize every secret that a hook or another program writes, so read a report before you share it.
+
+### Cannot isolate inherited terminal descriptors
+
+A program hands its open files on to the programs that it starts, and one of them can be another copy of your terminal. RepoConductor closes these copies for Git and for Manual, but only up to the limit for open files that `ulimit -Sn` shows. If there is no limit, or one above 2147483647, it does not count on that. As long as there is no such copy, everything works as usual. If there is one that Git or Manual could get, nothing is started and the report shows this message. Close the copy in the shell from which you start RepoConductor, or give that shell a finite soft limit above the number of the copy.
+
+A high limit takes time, because the numbers below it are closed one by one whenever Git is started. On one Mac a refresh needed about 50 ms for each Git command with a limit of 1024 or 65536, about 150 ms with 1048576 and about 430 ms with 4194304. Higher limits have not been measured.
 
 ## What runs at the same time
 

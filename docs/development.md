@@ -56,7 +56,7 @@ Commit & Push and the review of old tags both require a fresh key at the questio
 
 ### Open files and leftover processes
 
-The suite runs with at most 1024 open files. The build and your shell keep their own limit. Many tests start a program that must not inherit any open file, and for that every possible file number is closed first. With a limit of about a million, such starts took about a tenth of a second when they were measured on one Mac.
+The suite runs with at most 1024 open files. The build and your shell keep their own limit. The cases about other limits, or about none, set them in a process of their own and say which ones the system accepted. Many tests start a program that must not inherit any open file, and for that every possible file number is closed first. With a limit of about a million, such starts took about a tenth of a second when they were measured on one Mac.
 
 After each run of the suite the check looks for processes that still work in the temporary directory. It gives them about three minutes to end; a look that has begun by then is finished first. If it still finds one, the run fails, and the message names the directory and the process numbers. It does not kill them, because a number can belong to another program by then. A process that has moved to another directory is not found.
 

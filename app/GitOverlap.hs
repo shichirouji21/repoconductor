@@ -65,10 +65,9 @@ collect items visit = concat <$> mapM visit items
 recursive :: Git -> FilePath -> RepoAction -> IO (Either Trouble Overlap)
 recursive how top action = fmap fst <$> recursiveWith (const (return ())) how top action
 
--- | What a job can make Git contact besides the selected repository: the stores of its submodules, and whether there
--- are repositories in the working tree that a new commit could turn into submodules. Those are strangers until then, and
--- no Git is started for them.
-data Reached = Reached { submodules :: [Binding], strangers :: Bool }
+-- | What a job can make Git contact besides the selected repository: the stores of its submodules, and the repositories
+-- in the working tree that a new commit could turn into submodules. No Git is started for one that is not a submodule yet.
+data Reached = Reached { submodules :: [Binding], possible :: [Binding] }
 
 -- | The caller can ask Git about these stores. Everything found before is compared once more after that.
 recursiveWith :: (Reached -> Check a) -> Git -> FilePath -> RepoAction -> IO (Either Trouble (Overlap, a))
@@ -88,7 +87,7 @@ recursiveWith consult how top action = checked $ do
     -- No further Git command runs between this check and dispatch.
     recheck
     return (Overlap checkout observed, answer)
-  else (,) (Overlap False []) <$> consult (Reached [] False)
+  else (,) (Overlap False []) <$> consult (Reached [] [])
   where
     boolean "true\n" = Right True
     boolean "false\n" = Right False
@@ -105,7 +104,7 @@ recursiveWith consult how top action = checked $ do
             unless (beforeInputs == afterInputs && dormant == actual) (throwError "Git submodule membership changed")
       bare <- ExceptT (asking how directory ["rev-parse", "--is-bare-repository"])
       case bare of
-        "true\n" -> return (dormant, Reached (bindings dormant) False, verify)
+        "true\n" -> return (dormant, Reached (bindings dormant) [], verify)
         "false\n" -> do
           -- Fetch is also allowed when core.worktree is elsewhere.
           root <- ExceptT (asking how directory ["rev-parse", "--show-toplevel"])
@@ -137,7 +136,7 @@ recursiveWith consult how top action = checked $ do
                 mapM_ (\(_,_,again) -> again) children
                 verify
           return ( Tree work before links : dormant ++ concat [evidence | (evidence,_,_) <- children] ++ extra
-                 , Reached (bindings dormant ++ concat [nested | (_,nested,_) <- children]) (not (null extra)), revisit )
+                 , Reached (bindings dormant ++ concat [nested | (_,nested,_) <- children]) (bindings extra), revisit )
         _ -> throwError "Git did not say whether this repository has a working tree"
 
     bindings evidence = [binding | Repository _ binding <- evidence]

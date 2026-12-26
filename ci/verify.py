@@ -33,8 +33,8 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 
 # The groups of the suite and the least number of cases in each. Raise a number when cases are added; lowering one
 # means that coverage was given up. Two cases are about a question that the program asks the terminal on Linux only.
-LEAST_CASES = {"unit": 121, "dashboard decisions": 14, "status": 43, "sandbox": 213, "capture": 35,
-               "terminal": 343 if sys.platform.startswith("linux") else 341}
+LEAST_CASES = {"unit": 122, "dashboard decisions": 14, "status": 43, "sandbox": 213, "capture": 39,
+               "terminal": 350 if sys.platform.startswith("linux") else 348}
 
 # What runs a second time, on its own: the cases whose result depends most on who is first, and the one about two
 # addresses, which failed once for a reason that is not known.

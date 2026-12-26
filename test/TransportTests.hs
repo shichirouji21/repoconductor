@@ -42,12 +42,22 @@ reachTests = testGroup "submodules that Git contacts"
         (top, sub, contacted Action.Fetch top sub) @?= (top, sub, fetched)
         (top, sub, contacted Action.Pull top sub) @?= (top, sub, pulled)
   , testCase "a checkout contacts nobody but the remote of a partial clone" $ do
-      let there extra = concatMap places (reached (Action.Switch "x") (Store ["/t"] [(recurse, yes)]) [Store ["/t/modules/s"] extra])
-      there [("core.sshcommand", Just "own")] @?= []
-      there [("remote.origin.promisor", yes)] @?= ["/t/modules/s"]
-      there [("extensions.partialclone", Just "origin")] @?= ["/t/modules/s"]
+      let there extra = concatMap places (reached (Action.Switch "x") (Store ["/t"] (Just [(recurse, yes)])) [Store ["/t/modules/s"] extra])
+      there (Just [("core.sshcommand", Just "own")]) @?= []
+      there (Just [("remote.origin.promisor", yes)]) @?= ["/t/modules/s"]
+      there (Just [("extensions.partialclone", Just "origin")]) @?= ["/t/modules/s"]
+      -- Nobody knows what this one is.
+      there Nothing @?= ["/t/modules/s"]
+  , testCase "settings that cannot be read keep Git out of nothing" $ do
+      let at top sub = concatMap places (reached Action.Fetch (Store ["/t"] top) [Store ["/t/modules/s"] sub, Store ["/t/modules/s/modules/n"] (Just [])])
+          all' = ["/t/modules/s", "/t/modules/s/modules/n"]
+      at (Just []) Nothing @?= all'
+      at (Just []) (Just [(fetch, no)]) @?= ["/t/modules/s"]
+      at (Just [(fetch, no)]) Nothing @?= []
+      at (Just [(child, no)]) Nothing @?= []
+      at Nothing (Just []) @?= all'
   , testCase "a name or place that is not certain counts as contacted" $ do
-      let names top found = concatMap places (reached Action.Fetch (Store ["/t/worktrees/w", "/t"] top) [Store [place] [] | place <- found])
+      let names top found = concatMap places (reached Action.Fetch (Store ["/t/worktrees/w", "/t"] (Just top)) [Store [place] (Just []) | place <- found])
           off name = ("submodule." <> name <> ".fetchrecursesubmodules", no)
       names [off "a"] ["/t/modules/a", "/t/modules/A", "/t/modules/a/b", "/t/worktrees/w/modules/a", "/elsewhere/a"] @?=
         ["/t/modules/A", "/t/modules/a/b", "/elsewhere/a"]
@@ -61,7 +71,7 @@ reachTests = testGroup "submodules that Git contacts"
     fetch = "fetch.recursesubmodules"; recurse = "submodule.recurse"; child = "submodule.s.fetchrecursesubmodules"
     yes = Just "true"; no = Just "false"
     contacted action top sub = concat
-      [name | Store (place : _) _ <- reached action (Store ["/t"] top) [Store ["/t/modules/s"] sub, Store ["/t/modules/s/modules/n"] [], Store ["/t/modules/g"] []]
+      [name | Store (place : _) _ <- reached action (Store ["/t"] (Just top)) [Store ["/t/modules/s"] (Just sub), Store ["/t/modules/s/modules/n"] (Just []), Store ["/t/modules/g"] (Just [])]
             , Just name <- [lookup place [("/t/modules/s", "S"), ("/t/modules/s/modules/n", "N"), ("/t/modules/g", "G")]]] :: String
     measured =
       [ ([], [], "SNG", "SNG"), ([(fetch, no)], [], "", ""), ([(recurse, no)], [], "", ""), ([(fetch, Just "on-demand")], [], "SNG", "SNG")
@@ -105,16 +115,18 @@ arms =
       (both (command "sub" asking) (both (setting "copy" "submodule.recurse" "true") (setting "copy" "fetch.recurseSubmodules" "false"))) (Refused prompting)
   , Arm "a command that appears while the submodule is asked is not overridden" "f" (late "sub") (Refused ["Not started. Git settings changed during the check"])
   , Arm "a command that appears while the next submodule is asked is not overridden" "f" (late "deep") (Refused ["Could not start: Git settings changed during the check"])
+  , Arm "a Pull that updates its own submodules supplies the default" "p" updating (everywhere supplied)
+  , Arm "a Pull that updates submodules leaves the command of one of them alone" "p" (both updating (command "gone" own)) (everywhere "none")
   -- A new commit could turn it into a submodule, and only then would Git go by its settings.
-  , Arm "a repository of someone else in the working tree is not asked, and nothing is supplied" "p"
-      (\box tree -> do
-        let other = tops tree </> "other"
-        _ <- fixtureGit box (tops tree) ["init", "-q", other]
-        _ <- fixtureGit box other ["config", "core.sshCommand", C.unpack asking]
-        _ <- setting "copy" "submodule.recurse" "true" box tree
-        -- This Pull runs git submodule. Some Gits look for it beside the link through which the tests start them.
-        programs <- fixtureGit box (tops tree) ["--exec-path"]
-        return [("GIT_EXEC_PATH", C.unpack programs)]) (everywhere "none")
+  , Arm "a repository of someone else in the working tree is not asked, and nothing is supplied" "p" (both updating (stranger "other")) (everywhere "none")
+  , Arm "a repository of someone else inside a submodule is not asked, and nothing is supplied" "p" (both updating (stranger "sub/other")) (everywhere "none")
+  , Arm "another working tree of a submodule is not the submodule, and nothing is supplied" "p" (both updating second) (everywhere "none")
+  , Arm "a submodule that cannot be read stops a Fetch that could go there" "f" (unreadable "gone") (Refused ["Not started. A submodule: Cannot verify the files with Git's settings"])
+  , Arm "a submodule that cannot be read does not stop a Fetch that never goes there" "f"
+      (both (unreadable "gone") (setting "copy" "fetch.recurseSubmodules" "false")) (Contacted [("copy", supplied)])
+  , Arm "a submodule that cannot be read stops a Pull that updates submodules" "p"
+      (both updating (both (unreadable "gone") (setting "copy" "fetch.recurseSubmodules" "false")))
+      (Refused ["Not started. A submodule: Cannot verify the files with Git's settings"])
   , Arm "a credential helper of the submodule works" "f" (both (needs "sub") (setting "sub" "credential.helper" helper)) (everywhere supplied)
   , Arm "a submodule without credentials fails without a prompt, and the rest is kept" "f" (needs "sub")
       (Partly ["terminal prompts disabled", "credential helper"] [("copy", supplied), ("gone", supplied), ("sub", supplied)] ["copy", "gone"])
@@ -126,9 +138,29 @@ arms =
   where
     prompting = ["Not started. A submodule: The SSH command requests interactive input"]
     helper = "!printf 'username=fixture\\npassword=made-up\\n'; :"
-    both first second box tree = (++) <$> first box tree <*> second box tree
+    both one other box tree = (++) <$> one box tree <*> other box tree
     command name = setting name "core.sshCommand" . C.unpack
     needs name box _ = [] <$ writeFile (sandboxRoot box </> "needs-" ++ name) ""
+
+-- This Pull runs git submodule. Some Gits look for it beside the link through which the tests start them.
+updating :: Sandbox -> Tree -> IO [(String, String)]
+updating box tree = do
+  _ <- setting "copy" "submodule.recurse" "true" box tree
+  programs <- fixtureGit box (tops tree) ["--exec-path"]
+  return [("GIT_EXEC_PATH", C.unpack programs)]
+
+-- If anybody asked it, the job would be refused.
+stranger :: FilePath -> Sandbox -> Tree -> IO [(String, String)]
+stranger place box tree = do
+  let other = tops tree </> place
+  _ <- fixtureGit box (tops tree) ["init", "-q", other]
+  [] <$ fixtureGit box other ["config", "core.sshCommand", C.unpack asking]
+
+second, moved :: Sandbox -> Tree -> IO [(String, String)]
+second box tree = [] <$ fixtureGit box (tops tree </> "sub") ["worktree", "add", "-q", "--detach", tops tree </> "again"]
+
+unreadable :: ByteString -> Sandbox -> Tree -> IO [(String, String)]
+unreadable name _ tree = [] <$ B.appendFile (storeOf tree name </> "config") "[broken\n"
 
 setting :: ByteString -> String -> String -> Sandbox -> Tree -> IO [(String, String)]
 setting name key value box tree = [] <$ fixtureGit box (tops tree) ["config", "--file", storeOf tree name </> "config", key, value]
@@ -149,7 +181,6 @@ conditional box tree = do
 offInFile box tree = [] <$ fixtureGit box (tops tree) ["config", "--file", ".gitmodules", "submodule.sub.fetchRecurseSubmodules", "false"]
 
 -- The nested submodule keeps its data in a place of its own, and only its pointer leads there.
-moved :: Sandbox -> Tree -> IO [(String, String)]
 moved box tree = do
   let store = outside box
       work = tops tree </> "sub/deep"
@@ -220,9 +251,17 @@ plant box = do
 run :: ByteString -> (Sandbox -> Tree -> IO [(String, String)]) -> Expected -> Sandbox -> Assertion
 run key set expected box = do
   tree <- plant box
+  -- Read from the files, because Git does not answer for a store with broken settings.
   let tip place = do
         there <- doesDirectoryExist place
-        fixtureGit box (if there then place else outside box) ["rev-parse", "refs/remotes/origin/main"]
+        let store = if there then place else outside box
+            name = "refs/remotes/origin/main"
+        loose <- doesFileExist (store </> name)
+        if loose then C.takeWhile (/= '\n') <$> B.readFile (store </> name) else do
+          entries <- map C.words . C.lines <$> B.readFile (store </> "packed-refs")
+          case [value | [value, ref] <- entries, ref == C.pack name] of
+            [value] -> return value
+            _ -> assertFailure "no tracking branch in a store"
       transports = do
         let file = sandboxRoot box </> "transports"
         there <- doesFileExist file

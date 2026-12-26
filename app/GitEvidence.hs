@@ -107,23 +107,34 @@ gather how directory binding references = runExceptT $ do
 
 -- | The settings that are effective in a repository which Git reaches on its own, without being started there, and a
 -- comparison of their files that runs no Git. The files of the user and the system belong to the job's own evidence.
-elsewhere :: Git -> FilePath -> Binding -> IO (Either Trouble ([(ByteString, Maybe ByteString)], IO (Either Trouble ())))
+--
+-- The inner refusal says that Git could not read the settings. Whether that matters depends on whether it goes there.
+-- Anything else that is wrong, such as a change, is the outer one.
+elsewhere :: Git -> FilePath -> Binding -> IO (Either Trouble (Either Trouble ([(ByteString, Maybe ByteString)], IO (Either Trouble ()))))
 elsewhere how directory binding = runExceptT $ do
   bytewise <- withVariable "GIT_DIR" (adminPath binding) <$> liftIO (inByteLocale how)
-  let ask = settings how directory bytewise
-      own = [commonPath binding </> "config", adminPath binding </> "config.worktree", adminPath binding </> "HEAD"]
-  before@(files, values) <- ask
-  let look = readable (mapM (\path -> (,) path <$> versionOf path) (nub (own ++ files)))
-      compared seen = look >>= \now -> unless (seen == now) (throwError (changed Settings))
-  seen <- look
-  after <- ask
-  unless (before == after) (throwError (changed Settings))
-  compared seen
-  -- Where Git finds no repository it answers from the other files alone, and says nothing about it.
-  mine <- readable (versionOf (commonPath binding </> "config"))
-  read' <- readable (mapM versionOf files)
-  unless (mine `elem` read') (throwError "Cannot verify the settings of a submodule")
-  return (values, runExceptT (compared seen))
+  let own = [commonPath binding </> "config", adminPath binding </> "config.worktree", adminPath binding </> "HEAD"]
+      look files = readable (mapM (\path -> (,) path <$> versionOf path) (nub (own ++ files)))
+      ask = liftIO (runExceptT (settings how directory bytewise))
+  -- Also if they cannot be read, the files must be the same after the question.
+  alone <- look []
+  first' <- ask
+  case first' of
+    Left why -> do
+      again <- look []
+      unless (alone == again) (throwError (changed Settings))
+      return (Left why)
+    Right before@(files, values) -> do
+      let compared seen = look files >>= \now -> unless (seen == now) (throwError (changed Settings))
+      seen <- look files
+      after <- ask
+      unless (Right before == after) (throwError (changed Settings))
+      compared seen
+      -- Where Git finds no repository it answers from the other files alone, and says nothing about it.
+      mine <- readable (versionOf (commonPath binding </> "config"))
+      read' <- readable (mapM versionOf files)
+      unless (mine `elem` read') (throwError "Cannot verify the settings of a submodule")
+      return (Right (values, runExceptT (compared seen)))
 
 -- Every file that Git has read settings from, and every one that it would include. Those that do not exist yet belong to
 -- them, and so do the ones whose condition does not hold now. The values are for decisions only.

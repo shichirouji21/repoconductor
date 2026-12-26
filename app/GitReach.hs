@@ -13,15 +13,19 @@ import qualified Data.ByteString as B
 import qualified Data.ByteString.Char8 as C
 import Data.Char (isAscii, toLower)
 import Data.List (sortOn, stripPrefix)
-import Data.Maybe (isJust)
+import Data.Maybe (fromMaybe, isJust, isNothing)
 import Dashboard (RepoAction(..))
 
 -- | The effective settings of one repository, the last of several being the one that counts.
 type Settings = [(ByteString, Maybe ByteString)]
 
 -- | Where a repository keeps its data: its own directory first, then the one it shares with other worktrees. Its
--- submodules lie below either of them, in modules/NAME.
-data Store = Store { places :: [FilePath], effective :: Settings } deriving (Eq, Show)
+-- submodules lie below either of them, in modules/NAME. Its settings, if they can be read. Nothing follows from those
+-- that cannot, neither for it nor for the submodules in it.
+data Store = Store { places :: [FilePath], readable :: Maybe Settings } deriving (Eq, Show)
+
+effective :: Store -> Settings
+effective = fromMaybe [] . readable
 
 -- | What holds for the submodules of one repository: none is fetched, all are whatever they say themselves, or each goes
 -- by its own settings.
@@ -62,7 +66,7 @@ reached action top stores = case action of
                      | otherwise = Nothing
 
 lazily :: Store -> Bool
-lazily store = isJust (lookup "extensions.partialclone" (effective store)) ||
+lazily store = isNothing (readable store) || isJust (lookup "extensions.partialclone" (effective store)) ||
   or [True | (key, _) <- effective store, "remote." `B.isPrefixOf` key, ".promisor" `B.isSuffixOf` key]
 
 -- A value that is no clear "no" counts as a "yes", as on-demand does.

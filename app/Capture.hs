@@ -6,11 +6,12 @@
 module Capture
   ( Input(..), InputStatus(..), StdoutMode(..), CommandResult(..), Captured(..), Stream(..), StreamEnd(..)
   , LineSample(..), MachineFormat(..), streamImportant, streamDisplayPieces, streamExtraSamples, streamKnownLines
-  , capture, captureMasked, machineFailureDiagnostics, retainedBytes, drainGrace, LostChild(..)
+  , capture, captureMasked, captureStaged, Stages(..), unstaged, machineFailureDiagnostics, retainedBytes, drainGrace, LostChild(..)
   ) where
 
 import Control.Concurrent (threadDelay)
 import Control.Concurrent.Async (cancel, poll, wait, withAsync)
+import Control.Concurrent.MVar (MVar, newMVar, withMVar)
 import Control.Exception (Exception(..), asyncExceptionFromException, asyncExceptionToException,
                           bracketOnError, finally, mask, onException, throwIO, try, uninterruptibleMask_)
 import Control.Monad (unless, void, when)
@@ -36,6 +37,7 @@ import System.Posix.Types (ProcessID)
 import System.Process
   ( CreateProcess(..), ProcessHandle, StdStream(..), createProcess_, getPid, waitForProcess
   )
+import System.IO.Unsafe (unsafePerformIO)
 import System.Timeout (timeout)
 
 data Input = TerminalInput | IsolatedInput | Feed ByteString
@@ -212,26 +214,42 @@ retainedBytes = prefixBytes + suffixBytes + lineBytes * importantLines
 -- | Every Git command uses a private Feed, even for empty input. Manual
 -- gets /dev/null. Only an explicit test of terminal inheritance uses Inherit.
 capture :: Input -> StdoutMode -> CreateProcess -> IO CommandResult
-capture = captureWith Nothing
+capture = captureWith unstaged Nothing
 
 captureMasked :: [ByteString] -> Input -> StdoutMode -> CreateProcess -> IO CommandResult
-captureMasked addresses =
+captureMasked = captureStaged unstaged
+
+-- | What has to happen at a certain point of a launch.
+data Stages = Stages
+  { permission :: IO (Either String ())  -- ^ asked last, when this launch cannot have to wait any more. It starts no process
+  , unmarked   :: IO ()                  -- ^ while a pipe of ours can still be inherited, for tests only
+  }
+
+unstaged :: Stages
+unstaged = Stages (return (Right ())) (return ())
+
+captureStaged :: Stages -> [ByteString] -> Input -> StdoutMode -> CreateProcess -> IO CommandResult
+captureStaged stages addresses =
   -- The strict overlap in Redactor settles its secret list before either reader starts.
   let !projection = redactor addresses
-  in captureWith (Just projection)
+  in captureWith stages (Just projection)
 
-captureWith :: Maybe Redactor -> Input -> StdoutMode -> CreateProcess -> IO CommandResult
-captureWith projection input mode spec = mask $ \restore -> do
-  allowed <- canWait
-  safe <- if isolated then canIsolate else return 1
-  if allowed == 0 then return (LaunchFailed "Cannot keep ownership of child processes")
-  else if safe == 0 then return (LaunchFailed "Cannot isolate inherited terminal descriptors")
-  else do
-    finished <- newIORef False
-    started <- tryIO launch
+-- | Held from the last look before a launch until the child has been started.
+--
+-- A new pipe can be inherited until it has been marked. A child that another thread starts in between would keep the end
+-- of a pipe that is not its own, and somebody would wait for that end. The library has a lock of this kind for the start
+-- alone. A launch that waits here can be cancelled, and what was permitted before the wait is asked again after it.
+launching :: MVar ()
+launching = unsafePerformIO (newMVar ())
+{-# NOINLINE launching #-}
+
+captureWith :: Stages -> Maybe Redactor -> Input -> StdoutMode -> CreateProcess -> IO CommandResult
+captureWith stages projection input mode spec = mask $ \restore -> do
+    started <- withMVar launching (const (start (permission stages)))
     case started of
-      Left problem -> return (LaunchFailed (explain problem))
+      Left problem -> return (LaunchFailed problem)
       Right (child, source, out, err, copies) -> do
+        finished <- newIORef False
         let owned = Child input child finished
             release = do
               mapM_ close copies
@@ -241,6 +259,14 @@ captureWith projection input mode spec = mask $ \restore -> do
         (mapM_ hClose copies >> restore (collect projection mode explain owned out err source))
           `finally` uninterruptibleMask_ (retire owned `finally` release)
   where
+    start permitted = do
+      allowed <- canWait
+      safe <- if isolated then canIsolate else return 1
+      if allowed == 0 then return (Left "Cannot keep ownership of child processes")
+      else if safe == 0 then return (Left unsafeTerminal)
+      else permitted >>= either (return . Left) (const (either (Left . explain) Right <$> tryIO launch))
+    unsafeTerminal = "Cannot isolate inherited terminal descriptors. Close other copies of the terminal in the shell that "
+      ++ "starts RepoConductor, or give that shell a finite soft limit for open files that is above them"
     explain = case input of Feed _ -> show . ioeGetErrorType; _ -> show
     isolated = input /= TerminalInput
     prepare = case input of
@@ -249,7 +275,7 @@ captureWith projection input mode spec = mask $ \restore -> do
         file <- openBinaryFile "/dev/null" ReadMode
         return (UseHandle file, Nothing, [file])
       Feed bytes -> do
-        (reader, writer) <- privatePipe
+        (reader, writer) <- privatePipe (unmarked stages)
         return (UseHandle reader, Just (writer, bytes), [reader])
     closeInput (_, source, copies) = mapM_ (close . fst) source >> mapM_ close copies
     closePair (reader, writer) = close reader >> close writer
@@ -257,8 +283,8 @@ captureWith projection input mode spec = mask $ \restore -> do
     -- Supply all handles up front. createProcess_ leaves their closure to
     -- this owner, once the child is covered by the finalizer above.
     launch = bracketOnError prepare closeInput $ \(stdinSpec, source, copies) ->
-      bracketOnError privatePipe closePair $ \(out, stdoutCopy) ->
-        bracketOnError privatePipe closePair $ \(err, stderrCopy) -> do
+      bracketOnError (privatePipe (unmarked stages)) closePair $ \(out, stdoutCopy) ->
+        bracketOnError (privatePipe (unmarked stages)) closePair $ \(err, stderrCopy) -> do
           (_, _, _, child) <- createProcess_ "capture" spec
             { std_in = stdinSpec, std_out = UseHandle stdoutCopy, std_err = UseHandle stderrCopy
             , new_session = isolated, close_fds = isolated, delegate_ctlc = False
@@ -269,15 +295,16 @@ captureWith projection input mode spec = mask $ \restore -> do
 -- standard descriptors, including when a second launch is in progress.
 -- UseHandle restores blocking mode for the child's ends. The collector
 -- needs nonblocking handles so even a full pipe can be cancelled.
-privatePipe :: IO (Handle, Handle)
-privatePipe = do
+privatePipe :: IO () -> IO (Handle, Handle)
+privatePipe between = do
   (reader, writer) <- Posix.createPipe
   let release = void . tryIO . Posix.closeFd
       convert fd mode = do
         Posix.setFdOption fd Posix.CloseOnExec True
         fdToHandle' (fromIntegral fd) Nothing True "capture pipe" mode True
+  between `onException` (release reader >> release writer)
   if reader < 3 || writer < 3
-    then privatePipe `finally` (release reader >> release writer)
+    then privatePipe between `finally` (release reader >> release writer)
     else do
       first <- convert reader ReadMode `onException` (release reader >> release writer)
       second <- convert writer WriteMode `onException` (close first >> release writer)

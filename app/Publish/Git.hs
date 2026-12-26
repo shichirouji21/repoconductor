@@ -233,18 +233,15 @@ runGit how directory arguments input mode = do
   case sequence words' of
     Nothing -> return (LaunchFailed "a name cannot be passed to Git exactly in this locale")
     Just strings -> do
-      preflight <- case mode of
-        MachineStdout -> return (Right ())
-        Diagnostics -> checkWrite how
-      permission <- either (return . Left) (const (checkOwner how)) preflight
-      case permission of
-        Left why -> return (LaunchFailed (C.unpack why))
-        Right () -> do
-          result <- captureMasked (protectedAddresses how) (Feed input) mode (gitCommand how directory strings)
-          -- A mutation's own receipt must survive a later ownership failure.
-          case mode of
-            Diagnostics -> return result
-            MachineStdout -> either (LaunchFailed . C.unpack) (const result) <$> checkOwner how
+      let preflight = case mode of
+            MachineStdout -> return (Right ())
+            Diagnostics -> checkWrite how
+          permitted = first C.unpack <$> (preflight >>= either (return . Left) (const (checkOwner how)))
+      result <- captureStaged unstaged { permission = permitted } (protectedAddresses how) (Feed input) mode (gitCommand how directory strings)
+      -- A mutation's own receipt must survive a later ownership failure.
+      case mode of
+        Diagnostics -> return result
+        MachineStdout -> either (LaunchFailed . C.unpack) (const result) <$> checkOwner how
 
 -- | The string that becomes exactly these bytes as an argument of a process; none when there is no such string.
 -- Arguments are encoded with the foreign encoding, which leaves out what it cannot represent without a word: a branch

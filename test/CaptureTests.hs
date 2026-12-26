@@ -5,24 +5,26 @@ module CaptureTests (captureTests, captureHost, isolationWorker) where
 import Capture
 import Control.Concurrent (threadDelay)
 import Control.Concurrent.Async (AsyncCancelled(..), cancel, mapConcurrently, mapConcurrently_, wait, waitCatch, withAsync)
+import Control.Concurrent.MVar (newEmptyMVar, putMVar, readMVar, takeMVar)
 import Control.Exception (ErrorCall, IOException, bracket, finally, fromException, try)
-import Control.Monad (forM_, unless, void, when)
+import Control.Monad (filterM, forM_, unless, void, when)
+import Data.IORef (modifyIORef', newIORef, readIORef, writeIORef)
 import qualified Data.ByteString as B
 import qualified Data.ByteString.Char8 as C
 import qualified Dashboard as Dashboard
 import Data.Either (isLeft)
-import Data.List (isInfixOf)
+import Data.List (isInfixOf, isPrefixOf, nub)
 import Foreign.C.Types (CInt(..))
 import GHC.Clock (getMonotonicTime)
-import Publish.Git (complaint, readbackComplaint)
+import Publish.Git (beforeMutation, complaint, gitAction, guardedBy, openGitIn, readbackComplaint)
 import Publish.Text (Charset(Utf8))
-import Sandbox (Sandbox(..), eventually, productEnvironment, withSandbox)
+import Sandbox (Repo(..), Sandbox(..), eventually, fixtureGit, newRepo, productEnvironment, recordedCalls, withSandbox)
 import System.Directory (doesFileExist, listDirectory)
 import System.Environment (getExecutablePath)
 import System.Exit (ExitCode(..))
 import System.FilePath ((</>))
 import System.IO (hFlush, stdin, stderr, stdout)
-import System.Posix.IO (FdOption(CloseOnExec), OpenMode(ReadWrite), closeFd, defaultFileFlags, dupTo, openFd, queryFdOption, setFdOption, stdInput)
+import System.Posix.IO (FdOption(CloseOnExec), OpenMode(ReadWrite), closeFd, createPipe, defaultFileFlags, dupTo, openFd, queryFdOption, setFdOption, stdInput)
 import System.Posix.Resource
 import System.Posix.Process (getParentProcessID)
 import System.Posix.Files (createSymbolicLink)
@@ -31,7 +33,7 @@ import System.Posix.Terminal (getTerminalAttributes, getTerminalName)
 import System.Posix.Types (Fd(..), ProcessID)
 import System.Process (CreateProcess(..), ProcessHandle, createProcess, getPid, proc, waitForProcess)
 import System.Timeout (timeout)
-import Terminal (Terminal, interrupt, onTerminal, waitExit, waitFor)
+import Terminal (Terminal, interrupt, onTerminal, transcript, waitExit, waitFor)
 import Test.Tasty
 import Test.Tasty.HUnit
 
@@ -319,6 +321,76 @@ captureTests = testGroup "capture"
       withSandbox $ \sandbox -> onCaptureTerminal sandbox "high" $ \terminal -> do
         waitFor terminal "high descriptors checked"
         waitExit terminal >>= (@?= ExitSuccess)
+  , testCaseInfo "a terminal under any number is kept from a child, whatever the limit says" $
+      withSandbox $ \sandbox -> onCaptureTerminal sandbox "limits" $ \terminal -> do
+        waitFor terminal "limits checked"
+        waitExit terminal >>= (@?= ExitSuccess)
+        said <- map C.unpack . C.lines . C.filter (/= '\r') <$> transcript terminal
+        filter ("wrong " `isPrefixOf`) said @?= []
+        return (unlines (filter ("limit " `isPrefixOf`) said))
+  , testCase "no child gets the pipe of another launch, which is still being prepared" $
+      withSandbox $ \sandbox -> onCaptureTerminal sandbox "pipes" $ \terminal -> do
+        waitFor terminal "pipes checked"
+        waitExit terminal >>= (@?= ExitSuccess)
+        said <- C.lines . C.filter (/= '\r') <$> transcript terminal
+        filter ("child of the other launch" `B.isPrefixOf`) said @?= ["child of the other launch: done"]
+        filter ("child of " `B.isPrefixOf`) said @?=
+          ["child of the detector: foreign done", "child of the other launch: done", "child of the held launch: done", "child of the next launch: done"]
+  , testCase "a launch that had to wait asks for permission when its turn comes" $ withSandbox $ \sandbox -> do
+      repo <- newRepo sandbox "repo"
+      allowed <- newIORef True
+      asked <- newIORef (0 :: Int)
+      let check = modifyIORef' asked (+ 1) >> readIORef allowed >>= \now -> return (if now then Right () else Left "changed while it waited")
+      ready <- openGitIn (sandboxRoot sandbox </> "bin/git") (productEnvironment sandbox) >>= either (assertFailure . C.unpack) return
+      forM_ [guardedBy check, beforeMutation check] $ \bind -> do
+        writeIORef allowed True
+        before <- readIORef asked
+        old <- length <$> recordedCalls sandbox
+        inside <- newEmptyMVar
+        release <- newEmptyMVar
+        let holding = unstaged { permission = Right () <$ (putMVar inside () >> takeMVar release) }
+            waiting = gitAction (bind ready) (repoPath repo) ["update-ref", "refs/heads/late", "HEAD"] ""
+        withAsync (captureStaged holding [] (Feed "") Diagnostics (fixtureCommand sandbox "/bin/sh" ["-c", "exit 0"])) $ \slow -> do
+          within "the first launch" (takeMVar inside)
+          withAsync waiting $ \late -> do
+            -- Long enough for the second one to have asked already, if it did so before it waits.
+            threadDelay 300000
+            writeIORef allowed False
+            putMVar release ()
+            _ <- expectExit ExitSuccess =<< within "the first launch" (wait slow)
+            within "the second launch" (wait late) >>= (@?= LaunchFailed "changed while it waited")
+        now <- readIORef asked
+        now - before @?= 1
+        length <$> recordedCalls sandbox >>= (@?= old)
+        writeIORef allowed True
+        _ <- expectExit ExitSuccess =<< within "the next launch" waiting
+        void (fixtureGit sandbox (repoPath repo) ["update-ref", "-d", "refs/heads/late"])
+  , testCase "a cancelled or failed launch lets the next one start" $ withSandbox $ \sandbox -> do
+      let next = expectExit ExitSuccess =<< within "the next launch" (runShell sandbox Diagnostics "exit 0")
+          stuck stages = do
+            inside <- newEmptyMVar
+            withAsync (captureStaged (stages (putMVar inside () >> threadDelay 20000000)) [] (Feed "") Diagnostics
+                        (fixtureCommand sandbox "/bin/sh" ["-c", ": > started"])) $ \launch -> do
+              within "the held launch" (takeMVar inside)
+              within "the end of it" (cancel launch)
+            void next
+      stuck (\hold -> unstaged { permission = Right () <$ hold })
+      stuck (\hold -> unstaged { unmarked = hold })
+      doesFileExist (sandboxRoot sandbox </> "started") >>= (@?= False)
+      failed <- within "no program" (capture (Feed "") Diagnostics (fixtureCommand sandbox (sandboxRoot sandbox </> "missing") []))
+      case failed of { LaunchFailed _ -> return (); _ -> assertFailure (show failed) }
+      void next
+      -- One that waits can be cancelled as well, and does not take its turn later.
+      inside <- newEmptyMVar
+      release <- newEmptyMVar
+      withAsync (captureStaged unstaged { permission = Right () <$ (putMVar inside () >> takeMVar release) } [] (Feed "") Diagnostics
+                  (fixtureCommand sandbox "/bin/sh" ["-c", "exit 0"])) $ \slow -> do
+        within "the first launch" (takeMVar inside)
+        withAsync (runShell sandbox Diagnostics ": > never") $ \late -> threadDelay 100000 >> within "the end of the second" (cancel late)
+        putMVar release ()
+        void (expectExit ExitSuccess =<< within "the first launch" (wait slow))
+      void next
+      doesFileExist (sandboxRoot sandbox </> "never") >>= (@?= False)
   , testCase "an automatic child reaper prevents launch" $
       withSandbox $ \sandbox -> onCaptureTerminal sandbox "auto-reap" $ \terminal -> do
         waitFor terminal "launch refused"
@@ -659,7 +731,9 @@ captureHost "high" = do
   let descriptors = [Fd 128, Fd 180]
       run mode = capture mode Diagnostics (proc "/bin/sh" ["-c","test ! -t 128 && test ! -t 180"])
       safe mode = void (expectExit ExitSuccess =<< run mode)
-      denied mode = run mode >>= (@?= LaunchFailed "Cannot isolate inherited terminal descriptors")
+      denied mode = run mode >>= \result -> case result of
+        LaunchFailed why | "Cannot isolate inherited terminal descriptors" `isPrefixOf` why -> return ()
+        _ -> fail ("not refused: " ++ show result)
       cleanup = setResourceLimit ResourceOpenFiles limits >> mapM_ closeFd descriptors
   forM_ descriptors $ \fd -> do
     existing <- tryIO (queryFdOption fd CloseOnExec)
@@ -676,6 +750,89 @@ captureHost "high" = do
     forM_ [1..4::Int] $ \_ -> mapConcurrently_ safe [Feed "", IsolatedInput, Feed "", IsolatedInput]
   safe (Feed "")
   putStrLn "high descriptors checked"
+captureHost "limits" = do
+  -- Every limit is set in this process only. A system need not accept those that no int can hold. What was accepted is
+  -- said, because nothing has been shown for the others.
+  before <- getResourceLimit ResourceOpenFiles
+  let set value = setResourceLimit ResourceOpenFiles before { softLimit = value }
+      spots = [130,159,160,300] :: [CInt]
+      seen mode = do
+        result <- capture mode Diagnostics (proc "/bin/sh" ["-c", unwords ["test -t " ++ show n ++ " && printf '" ++ show n ++ " ';" | n <- spots] ++ " echo done"])
+        case result of
+          LaunchFailed why | "Cannot isolate inherited terminal descriptors" `isPrefixOf` why -> return Nothing
+          _ -> Just . C.words . C.concat . streamPieces . capturedOut <$> expectExit ExitSuccess result
+      both label expected = forM_ [Feed "", IsolatedInput] $ \mode -> seen mode >>= \found -> unless (found == expected) $
+        putStrLn ("wrong " ++ label ++ ": " ++ maybe "refused" (unwords . map C.unpack) found)
+      with source marked n = bracket (dupTo source (Fd n) >> setFdOption (Fd n) CloseOnExec marked) (const (closeFd (Fd n))) . const
+      clear = Just ["done"]
+      -- Numbers below a limit that holds are closed in the child. For any other limit nothing is known to be closed.
+      check name value cutoff = do
+        -- High numbers have to be taken before the limit falls below them.
+        file <- openFd "/dev/null" ReadWrite defaultFileFlags
+        both ("limit " ++ name) clear
+        forM_ spots $ \n -> do
+          let label what = "limit " ++ name ++ " with " ++ what ++ " at " ++ show n
+          with stdInput False n $ set value >> both (label "a terminal") (if n < cutoff then clear else Nothing) `finally` set (softLimit before)
+          with stdInput True n $ set value >> both (label "a marked terminal") clear `finally` set (softLimit before)
+          with file False n $ set value >> both (label "a file") clear `finally` set (softLimit before)
+        closeFd file
+        putStrLn ("limit " ++ name ++ ": checked")
+      try' name value = do
+        accepted <- tryIO (set value)
+        now <- softLimit <$> getResourceLimit ResourceOpenFiles
+        set (softLimit before)
+        if isLeft accepted || now /= value then putStrLn ("limit " ++ name ++ ": not accepted by this system") else check name value 0
+  -- The runtime has numbers of its own.
+  forM_ spots $ \n -> tryIO (queryFdOption (Fd n) CloseOnExec) >>= \used -> unless (isLeft used) (fail "test descriptor already in use")
+  -- The detector sees each of them when nothing is kept away.
+  forM_ spots $ \n -> with stdInput False n (seen TerminalInput >>= (@?= Just [C.pack (show n), "done"]))
+  check "160" (ResourceLimit 160) 160
+  check "1024" (ResourceLimit 1024) 1024
+  try' "unlimited" ResourceLimitInfinity
+  forM_ [2^(31::Int), 2^(32::Int) - 1, 2^(32::Int) + 5, 2^(32::Int) + 65, 2^(63::Int) - 2] $ \n -> try' (show n) (ResourceLimit n)
+  putStrLn "limits checked"
+captureHost "pipes" = do
+  -- Here the closing of low numbers cannot help: the pipe lies above a limit that is lowered while the pipe exists. That
+  -- is done in this process only. One launch is held there, and another one starts, if it can.
+  before <- getResourceLimit ResourceOpenFiles
+  let cutoff = 200 :: CInt
+      free = [100 .. cutoff - 1]
+      lookFor = proc "/bin/sh" ["-c", "n=" ++ show cutoff ++ "; while [ $n -lt 260 ]; do [ ! -p /dev/fd/$n ] || echo foreign; n=$((n+1)); done; echo done"]
+      tell name result = do
+        output <- expectExit ExitSuccess result
+        putStrLn ("child of the " ++ name ++ ": " ++ unwords (nub (map C.unpack (C.words (C.concat (streamPieces (capturedOut output)))))))
+      lower = setResourceLimit ResourceOpenFiles before { softLimit = ResourceLimit (fromIntegral cutoff) }
+      restore = setResourceLimit ResourceOpenFiles before
+  -- The detector sees an ordinary pipe up there.
+  (reader, writer) <- createPipe
+  bracket (dupTo reader (Fd 210)) closeFd $ \high -> do
+    setFdOption high CloseOnExec False
+    (lower >> capture IsolatedInput Diagnostics lookFor >>= tell "detector") `finally` restore
+  mapM_ closeFd [reader, writer]
+  -- Everything below is taken, so that the next pipe is a high one.
+  source <- openFd "/dev/null" ReadWrite defaultFileFlags
+  taken <- filterM (\n -> isLeft <$> tryIO (queryFdOption (Fd n) CloseOnExec)) [3 .. cutoff - 1]
+  forM_ taken $ \n -> dupTo source (Fd n) >> setFdOption (Fd n) CloseOnExec True
+  between <- newEmptyMVar
+  other <- newEmptyMVar
+  first' <- newIORef True
+  let hold = do
+        mine <- readIORef first'
+        when mine $ do
+          writeIORef first' False
+          mapM_ (closeFd . Fd) (filter (`elem` free) taken)
+          lower
+          putMVar between ()
+          -- It gets a second. If it has to wait for this launch it uses all of it.
+          void (timeout 1000000 (readMVar other))
+  flip finally restore $
+    withAsync (captureStaged unstaged { unmarked = hold } [] (Feed "") Diagnostics lookFor) $ \slow -> do
+      takeMVar between
+      capture (Feed "") Diagnostics lookFor >>= tell "other launch"
+      putMVar other ()
+      wait slow >>= tell "held launch"
+      capture IsolatedInput Diagnostics lookFor >>= tell "next launch"
+  putStrLn "pipes checked"
 captureHost "closed-input" = do
   closeFd stdInput
   let payload = "private\0bytes\n"
