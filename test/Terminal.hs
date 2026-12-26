@@ -13,18 +13,23 @@ module Terminal
   ) where
 
 import Control.Exception (IOException, bracket, onException, try)
-import Control.Monad (forM_, unless, when)
+import Control.Monad (unless, when)
 import Data.ByteString (ByteString)
 import qualified Data.ByteString as B
 import qualified Data.ByteString.Char8 as C
 import qualified Data.ByteString.Internal as B (createAndTrim)
 import Data.IORef
 import Data.Maybe (isJust)
-import Foreign.Ptr (castPtr)
+import Foreign.C.Error (Errno(..), errnoToIOError, getErrno)
+import Foreign.C.Types (CInt(..))
+import Foreign.Marshal.Alloc (alloca)
+import Foreign.Ptr (Ptr, castPtr)
+import Foreign.Storable (peek)
 import GHC.Clock (getMonotonicTime)
 import System.Environment (getExecutablePath)
 import System.Exit (ExitCode)
-import System.Posix.IO (FdOption(CloseOnExec), closeFd, fdReadBuf, fdWriteBuf, setFdOption)
+import System.IO (Handle, hClose)
+import System.Posix.IO (closeFd, fdReadBuf, fdToHandle, fdWriteBuf)
 import System.Posix.Signals (sigKILL, signalProcess)
 import System.Posix.Terminal
 import System.Posix.Types (Fd(..), ProcessID)
@@ -38,8 +43,7 @@ import Test.Tasty.HUnit
 data Terminal = Terminal
   { master  :: Fd
   , closed  :: IORef Bool
-  , slave   :: Fd                    -- ^ this end's own hold on the program's side, until the program has started
-  , letGone :: IORef Bool
+  , slave   :: Handle                -- ^ the program's side, held until the end so that its last output is not lost
   , program :: ProcessHandle
   , seen    :: IORef ByteString      -- ^ everything the program wrote
   , asked   :: IORef Int             -- ^ how much of it had been written when the last key was sent
@@ -48,6 +52,23 @@ data Terminal = Terminal
   , withheld :: IORef Bool           -- ^ requests are not answered but kept
   , unanswered :: IORef (Maybe [ByteString])  -- ^ the reports that the last request is waiting for
   }
+
+foreign import ccall unsafe "new_terminal" newTerminalPair :: Ptr CInt -> Ptr CInt -> IO CInt
+
+-- | Both ends of a new pseudo-terminal, from one call and never by name. Nobody inherits them unasked. The program's
+-- side is a handle, because that is what 'createProcess_' hands over. The handle owns its descriptor: only 'hClose'
+-- may close it, any number of times. Closed by its number, it would be closed again when the handle is collected, and
+-- the number can belong to somebody else by then.
+newTerminal :: IO (Fd, Handle)
+newTerminal = alloca $ \one -> alloca $ \other -> do
+  status <- newTerminalPair one other
+  when (status == -1) $ do
+    Errno number <- getErrno
+    ioError (errnoToIOError ("a new pseudo-terminal, error " ++ show number) (Errno number) Nothing Nothing)
+  masterEnd <- Fd <$> peek one
+  slaveEnd <- Fd <$> peek other
+  given <- fdToHandle slaveEnd `onException` (closeFd masterEnd >> closeFd slaveEnd)
+  return (masterEnd, given)
 
 -- | Runs a program with a new pseudo-terminal as its controlling terminal, ends it afterwards. The new process starts as
 -- this suite and becomes the program in @launch.c@.
@@ -65,26 +86,25 @@ onTerminal environment directory executable arguments action =
     -- Nothing in here waits. What was opened and started belongs to 'stop' from then on, also when the program never
     -- gets as far as its terminal.
     start = do
-      (masterEnd, slaveEnd) <- openPseudoTerminal
-      (do -- A program that another test starts at this moment must not keep the terminal open.
-          forM_ [masterEnd, slaveEnd] $ \end -> setFdOption end CloseOnExec True
-          name <- getSlaveTerminalName masterEnd
-          self <- getExecutablePath
-          (_, _, _, handle) <- createProcess (proc self ("--exec-on-terminal" : name : executable : arguments))
-            { cwd = Just directory, env = Just environment, close_fds = True, new_session = True }
-          Terminal masterEnd <$> newIORef False <*> pure slaveEnd <*> newIORef False <*> pure handle
+      self <- getExecutablePath
+      (masterEnd, slaveEnd) <- newTerminal
+      (do -- Unlike 'createProcess' this leaves the handle open. Once the process is there, nothing in here can fail.
+          (_, _, _, handle) <- createProcess_ "onTerminal" (proc self ("--exec-on-terminal" : executable : arguments))
+            { cwd = Just directory, env = Just environment, std_in = UseHandle slaveEnd
+            , close_fds = True, new_session = True }
+          Terminal masterEnd <$> newIORef False <*> pure slaveEnd <*> pure handle
             <*> newIORef "" <*> newIORef 0 <*> newIORef 0 <*> newIORef 0 <*> newIORef False <*> newIORef Nothing)
-        `onException` (closeFd slaveEnd >> closeFd masterEnd)
-    started terminal = do
-      -- This end stays open until the program has its own, so that the terminal does not count as closed.
+        `onException` (closeFd masterEnd >> hClose slaveEnd)
+    started terminal =
       waitOn terminal "the program to start on its terminal" (not . B.null <$> readIORef (seen terminal))
-      closeOnce (letGone terminal) (slave terminal)
     stop terminal = do
       ownedProgram terminal >>= mapM_ (\pid -> try (signalProcess sigKILL pid) :: IO (Either IOException ()))
       -- In this order: on macOS a program that leads its terminal's session does not finish ending before its output
-      -- is read or the terminal is gone.
-      closeOnce (letGone terminal) (slave terminal)
+      -- is read or the terminal is gone. And whoever closes the program's side last waits there for the output to be
+      -- read, about 0.6 seconds, and then throws it away. This thread is the only reader, so it closes that side only
+      -- here, where nobody reads any more.
       closeTerminal terminal
+      hClose (slave terminal)
       () <$ waitForProcess (program terminal)
 
 -- | The program's process id for as long as the program has not been waited for. After that the number can belong to

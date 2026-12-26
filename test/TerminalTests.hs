@@ -9,17 +9,17 @@ module TerminalTests
   ) where
 
 import Control.Concurrent (threadDelay)
-import Control.Concurrent.Async (cancel, race, wait, withAsync)
-import Control.Concurrent.MVar (newEmptyMVar, putMVar, takeMVar)
-import Control.Exception (IOException, SomeException, handle, onException, throwIO, try)
+import Control.Concurrent.Async (cancel, forConcurrently, race, wait, withAsync)
+import Control.Concurrent.MVar (modifyMVar, newEmptyMVar, newMVar, putMVar, readMVar, takeMVar)
+import Control.Exception (IOException, SomeException, bracket, handle, onException, throwIO, try)
 import Control.Monad (forM, forM_, unless, void, when, (<=<))
 import Data.ByteString (ByteString)
 import qualified Data.ByteString as B
 import qualified Data.ByteString.Char8 as C
 import Data.Char (isHexDigit)
 import Data.Either (isLeft)
-import Data.IORef (modifyIORef', newIORef, readIORef, writeIORef)
-import Data.List (isPrefixOf, sort, sortOn)
+import Data.IORef (atomicModifyIORef', modifyIORef', newIORef, readIORef, writeIORef)
+import Data.List (isPrefixOf, nub, sort, sortOn)
 import qualified Data.Map.Strict as Map
 import System.Directory hiding (createFileLink, executable)
 import System.Environment (getExecutablePath, lookupEnv)
@@ -27,9 +27,10 @@ import System.Exit (ExitCode(..))
 import System.FilePath (isAbsolute, takeDirectory, takeFileName, (</>))
 import System.Info (os)
 import Numeric (showFFloat)
-import System.IO (hFlush, stdout)
-import System.Process (CreateProcess(..), createProcess, getPid, proc, readCreateProcessWithExitCode)
+import System.IO (hClose, hFlush, stdout)
+import System.Process (CreateProcess(..), StdStream(..), createProcess, getPid, proc, readCreateProcessWithExitCode, withCreateProcess)
 import System.Posix.Files (createSymbolicLink, fileMode, getFileStatus)
+import System.Posix.IO (OpenFileFlags(cloexec, noctty), OpenMode(ReadWrite), defaultFileFlags, fdToHandle, openFd)
 import Data.Bits ((.&.))
 import qualified Tags.Format as Tags
 import System.Posix.Signals (Handler(Catch), installHandler, nullSignal, sigINT, sigKILL, signalProcess)
@@ -121,12 +122,97 @@ terminalTests others = testGroup "terminal" $ (++ others)
           failed <- try (onTerminal (productEnvironment sandbox) (sandboxRoot sandbox </> "there-is-none") "/bin/sh" ["-c", "exit 0"] (const (return ())))
           assertBool "a start in no directory" (isLeft (failed :: Either IOException ()))
           shell "exit 3" (\terminal -> waitExit terminal >>= (@?= ExitFailure 3))
+      , testCase "programs that start together each run on a terminal of their own" $ withSandbox $ \sandbox ->
+          -- All terminals of a round are closed before the next round opens any.
+          forM_ [1 .. 3 :: Int] $ \_ -> do
+            let several = 8
+                names = ["program-" <> C.pack (show n) | n <- [1 .. several]]
+            start <- meeting several
+            allRun <- meeting several
+            strangers <- newIORef []
+            -- After a failure the driver interrupts whoever runs on the terminal. A stranger's own test then fails, too,
+            -- and often sooner. So a stranger is written down before that, and is what the case reports.
+            let report = readIORef strangers >>= assertEqual "terminals with somebody else's program" []
+            places <- (`onException` report) $ forConcurrently (zip [1 ..] names) $ \(n, own) -> do
+              start
+              onTerminal (productEnvironment sandbox) (sandboxRoot sandbox) "/bin/sh"
+                [ "-c", "echo \"$1 runs on $(tty) now\"; IFS= read -r line; echo \"$1 was told $line.\"; exit $2"
+                , "sh", C.unpack own, show n ] $ \terminal -> do
+                  -- Whoever reports here is compared before anything else. A wait for the right program would only be in
+                  -- vain, and would not say who was here instead.
+                  waitFor terminal " now"
+                  reports <- plain <$> transcript terminal
+                  let found = [(name, place) | [name, "runs", "on", place, "now"] <- map C.words (C.lines reports)]
+                  unless (map fst found == [own]) $ do
+                    atomicModifyIORef' strangers (\known -> ((own, map fst found) : known, ()))
+                    assertFailure "somebody else's program"
+                  allRun
+                  -- Every program is alive at this moment and waits for its line.
+                  send terminal ("a line for " <> own <> "\r")
+                  waitFor terminal (own <> " was told a line for " <> own <> ".")
+                  waitExit terminal >>= (@?= ExitFailure n)
+                  text <- plain <$> transcript terminal
+                  assertEqual "others on this terminal" [] [name | name <- names, name /= own, name `B.isInfixOf` text]
+                  return (map snd found)
+            length (nub (concat places)) @?= several
+      , testCase "a terminal that a program runs on is not given to another one" $ withSandbox $ \sandbox ->
+          onTerminal (productEnvironment sandbox) (sandboxRoot sandbox) "/bin/sh"
+            ["-c", "echo \"on $(tty) now\"; IFS= read -r line; echo \"told $line.\"; exit 7"] $ \terminal -> do
+              waitFor terminal " now"
+              reports <- plain <$> transcript terminal
+              place <- case [name | ["on", name, "now"] <- map C.words (C.lines reports)] of
+                [name] -> return (C.unpack name)
+                _      -> assertFailure (C.unpack reports)
+              let trace = sandboxRoot sandbox </> "another-program"
+                  -- Without the flag the suite would take the terminal for its own if it has none.
+                  open = openFd place ReadWrite defaultFileFlags { noctty = True, cloexec = True } >>= fdToHandle
+              ended <- bracket open hClose $ \taken ->
+                launcher (UseHandle taken) ["/bin/sh", "-c", "echo another program; : > \"$1\"", "sh", trace]
+              ran <- doesFileExist trace
+              assertBool ("another program ran on the terminal of the first: " ++ show ended) (not ran)
+              ended @?= (ExitFailure 126, "", "launcher: login_tty: Operation not permitted\n")
+              send terminal "still here\r"
+              waitFor terminal "told still here."
+              waitExit terminal >>= (@?= ExitFailure 7)
+      , testCase "a launcher that lacks a terminal or a program says so" $ withSandbox $ \sandbox -> do
+          launcher CreatePipe ["/bin/sh", "-c", "echo it ran"]
+            >>= (@?= (ExitFailure 126, "", "launcher: login_tty: Inappropriate ioctl for device\n"))
+          launcher CreatePipe [] >>= (@?= (ExitFailure 126, "", "launcher: usage: --exec-on-terminal PROGRAM ARGUMENTS\n"))
+          let missing = sandboxRoot sandbox </> "there-is-none"
+          onTerminal (productEnvironment sandbox) (sandboxRoot sandbox) missing [] $ \terminal -> do
+            waitFor terminal ("launcher: " <> C.pack missing <> ": No such file or directory")
+            waitExit terminal >>= (@?= ExitFailure 126)
       ]
   , testGroup "fresh key" (freshKeyCases Deployed)
   , testGroup "reader for Linux" (freshKeyCases ForLinux ++ boundaryCases)
   , publicationTests
   , isolationTests, cancelTests, scenarioTests, typeAheadTests, targetTests, previewTests, runTests, routeTests, unchangedTests, dashboardIntegrationTests, manualCollisions, publishTransportTests
   ]
+
+-- | A place where the given number of threads meet: each goes on when all have come.
+meeting :: Int -> IO (IO ())
+meeting several = do
+  come <- newMVar 0
+  complete <- newEmptyMVar
+  return $ do
+    count <- modifyMVar come (\before -> return (before + 1, before + 1))
+    when (count == several) (putMVar complete ())
+    readMVar complete
+
+-- | Starts @launch.c@ without the driver, with this as its standard input. How it ended, and what was written before or
+-- instead of taking a terminal: its standard output and its messages.
+launcher :: StdStream -> [String] -> IO (ExitCode, ByteString, ByteString)
+launcher input arguments = do
+  self <- getExecutablePath
+  withCreateProcess (proc self ("--exec-on-terminal" : arguments))
+    { std_in = input, std_out = CreatePipe, std_err = CreatePipe, close_fds = True, new_session = True } $
+      \_ stdoutPipe stderrPipe process -> case (stdoutPipe, stderrPipe) of
+        (Just o, Just e) -> do
+          out <- B.hGetContents o
+          err <- B.hGetContents e
+          code <- awaitExit process
+          return (code, out, err)
+        _ -> assertFailure "no pipes for the launcher"
 
 -- | Which read of a key is examined: the one that asks before a publication on this system, or the one for Linux, which
 -- works here as well.

@@ -1,8 +1,13 @@
-/* The half of the terminal driver that runs in the new process: it makes the terminal its own and becomes the program.
+/* The two parts of the terminal driver that are not in Terminal.hs: the new pseudo-terminal, and the half that runs in
+ * the new process, which makes the terminal its own and becomes the program.
  *
- * This happens before GHC's runtime starts, while the process has one thread. The runtime starts more, and on Linux a
- * thread cannot be started while another one replaces the program (copy_fs() in kernel/fork.c). Terminal.hs starts the
- * suite with these arguments: --exec-on-terminal TERMINAL PROGRAM ARGUMENTS */
+ * The new process gets its terminal as standard input. No terminal is looked up or opened by its name: ptsname()
+ * returns the name in a place that threads can share, and with glibc all of them do. Of two tests that start a program
+ * at the same time one could then get the terminal of the other.
+ *
+ * The second part runs before GHC's runtime starts, while the process has one thread. The runtime starts more, and on
+ * Linux a thread cannot be started while another one replaces the program (copy_fs() in kernel/fork.c). Terminal.hs
+ * starts the suite with these arguments: --exec-on-terminal PROGRAM ARGUMENTS */
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -13,8 +18,22 @@
 #ifdef __APPLE__
 #include <util.h>
 #else
+#include <pty.h>
 #include <utmp.h>
 #endif
+
+/* Both ends of a new pseudo-terminal, marked so that no program inherits them unasked. 0, or -1 and errno. */
+int new_terminal(int *master, int *slave)
+{
+    int problem;
+    if (openpty(master, slave, NULL, NULL, NULL) == -1) return -1;
+    if (fcntl(*master, F_SETFD, FD_CLOEXEC) != -1 && fcntl(*slave, F_SETFD, FD_CLOEXEC) != -1) return 0;
+    problem = errno;
+    close(*master);
+    close(*slave);
+    errno = problem;
+    return -1;
+}
 
 static _Noreturn void refuse(const char *what, const char *why)
 {
@@ -43,16 +62,15 @@ __attribute__((constructor)) static void launch(int argc, char **argv, char **en
     static const char ready[] = "[terminal ready]\n";
     /* What the program assumes if it does not know the size. */
     static const struct winsize size = { .ws_row = 40, .ws_col = 100 };
-    int terminal;
     if (argc < 2 || strcmp(argv[1], "--exec-on-terminal") != 0) return;
-    if (argc < 4) refuse("usage", "--exec-on-terminal TERMINAL PROGRAM ARGUMENTS");
+    if (argc < 3) refuse("usage", "--exec-on-terminal PROGRAM ARGUMENTS");
 #ifdef __linux__
     require_one_thread();
 #endif
-    if ((terminal = open(argv[2], O_RDWR)) == -1) refuse(argv[2], strerror(errno));
-    if (login_tty(terminal) == -1) refuse("login_tty", strerror(errno));
+    /* Refused if standard input is no terminal, and also if that terminal belongs to another session. */
+    if (login_tty(STDIN_FILENO) == -1) refuse("login_tty", strerror(errno));
     if (ioctl(STDIN_FILENO, TIOCSWINSZ, &size) == -1) refuse("window size", strerror(errno));
     if (write(STDOUT_FILENO, ready, sizeof ready - 1) != (ssize_t)(sizeof ready - 1)) refuse("write", strerror(errno));
-    execve(argv[3], argv + 3, envp);
-    refuse(argv[3], strerror(errno));
+    execve(argv[2], argv + 2, envp);
+    refuse(argv[2], strerror(errno));
 }
