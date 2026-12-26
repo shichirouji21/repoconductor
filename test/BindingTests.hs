@@ -112,6 +112,23 @@ bindingTests = testGroup "selected Git owner" $
         doesFileExist (sandboxRoot box </> "queried") >>= (@?= True)
         calls <- recordedCalls box
         [() | Call _ ["fetch"] <- calls] @?= []
+  , testCase "another repository in Git's own answer never authorizes Fetch" $ withSandbox $ \box -> do
+      -- Nothing has changed on disk. Only Git says that it works somewhere else.
+      repo <- newRepo box "one"
+      other <- newRepo box "two"
+      advanceRemote box repo "new\n"
+      installGitWrapper box
+        [ "if [ \"$2\" = --git-common-dir ] && [ \"${PWD##*/}\" = one ]; then"
+        , "  : > \"$root/queried\"; echo '" ++ repoPath other ++ "/.git'; exit 0; fi" ]
+      withProduct box ["--no-startup-refresh"] $ \t -> do
+        menu t
+        act t "f"
+        settled t ["one | Fetch | err","changed or Git found a different directory"]
+        doesFileExist (sandboxRoot box </> "queried") >>= (@?= True)
+        calls <- recordedCalls box
+        [p | Call p ["fetch"] <- calls] @?= [repoPath other]
+  , testCase "the gitfile is compared once more after the last answer" $ withSandbox lastLook
+  , testCase "a store that comes in while a job waits is not written without a reservation" $ withSandbox newMember
   , testCase "changing the gitfile during an unfiltered preview stays refused through restoration" $
       withSandbox previewSwap
   ] ++
@@ -212,6 +229,63 @@ redirect point same box = do
     act t "f"
     afterCalls <- recordedCalls box
     [() | Call p ["fetch"] <- afterCalls, p == second] @?= [()]
+
+-- Switch asks for one setting after Git has confirmed the owner, and then acts. Only the comparison of the directory
+-- itself is left to notice a change during that question.
+lastLook :: Sandbox -> Assertion
+lastLook box = do
+  (repo,path,donor) <- linked box
+  let root = sandboxRoot box
+      git place = fixtureGit box place
+  void $ git (repoPath repo) ["branch","target"]
+  void $ git path ["checkout","-q","--","a"]
+  installGitWrapper box
+    [ "if [ \"$1 $4\" = 'config submodule.recurse' ] && [ -f \"$root/armed\" ] &&"
+    , "   { [ -f \"$root/first\" ] || { : > \"$root/first\"; false; }; }; then"
+    , "  \"$root/bin/git-recorder\" \"$@\"; status=$?"
+    , "  cat \"$root/donor/.git\" > .git; : > \"$root/made\"; exit $status; fi" ]
+  before <- git donor ["symbolic-ref","HEAD"]
+  withProductOn box [] path ["--no-startup-refresh"] $ \t -> do
+    menu t
+    send t "a" >> waitFor t "(S)witch" >> waitKeyRead t
+    send t "s" >> waitFor t "Branch:" >> waitLineRead t
+    writeFile (root </> "armed") ""
+    send t "target\r" >> menu t
+    doesFileExist (root </> "made") >>= (@?= True)
+    calls <- recordedCalls box
+    [() | Call _ ("switch":_) <- calls] @?= []
+    git donor ["symbolic-ref","HEAD"] >>= (@?= before)
+    settled t ["| Switch | err","changed"]
+
+-- The plan for the batch was made before the first job began. In the meantime another module store has appeared.
+newMember :: Sandbox -> Assertion
+newMember box = do
+  first <- newRepo box "a"
+  parent <- newRepo box "p"
+  let root = sandboxRoot box
+      release = writeFile (root </> "go") ""
+      fetches calls = [p | Call p ["fetch"] <- calls]
+  installGitWrapper box
+    [ "if [ \"${PWD##*/}:$1\" = a:fetch ]; then"
+    , "  : > \"$root/held\""
+    , "  n=0; while [ ! -f \"$root/go\" ]; do n=$((n+1)); [ $n -lt 1000 ] || exit 98; sleep .02; done; fi" ]
+  withProduct box ["--jobs","1","--no-startup-refresh"] $ \t -> do
+    menu t
+    send t "a" >> waitFor t "(F)etch" >> waitKeyRead t >> send t "f"
+    flip finally release $ do
+      eventually "the first job" $ do
+        quietFor t 3
+        here <- doesFileExist (root </> "held")
+        return (if here then Just () else Nothing)
+      void $ fixtureGit box root ["init","-q","--bare",repoPath parent </> ".git/modules/late"]
+    menu t
+    calls <- recordedCalls box
+    fetches calls @?= [repoPath first]
+    settled t ["p | Fetch | err","can change have changed"]
+    forgetCalls box
+    act t "f"
+    again <- recordedCalls box
+    Set.fromList (fetches again) @?= Set.fromList [repoPath first,repoPath parent]
 
 linked :: Sandbox -> IO (Repo,FilePath,FilePath)
 linked box = do
