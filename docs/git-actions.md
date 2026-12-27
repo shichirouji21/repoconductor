@@ -1,6 +1,93 @@
 # Running Git in many repositories
 
-This page covers how the built-in actions sign in, which of them wait for each other, and what to check when one fails or is interrupted. The keys are in the [README](../README.md#actions).
+Choose an action, check what it can change and see how to recover when a job fails or is interrupted.
+
+## Actions
+
+Press `a` and check the selected count. The keys below are lowercase. Actions apply to the [full filtered selection](status.md#controls), even if some rows don’t fit on screen. Check that you [trust the paths](status.md#choosing-a-root) and their Git settings. Git can run configured programs during actions, previews and the [refresh that follows an action](status.md#what-runs-when).
+
+| Key | Action |
+|---|---|
+| `f` | Run `git fetch`. |
+| `p` | Run `git pull`. |
+| `s` | Prompt for a branch and run `git switch -- <branch>`. |
+| `c` | Prompt for a commit message, show what would be committed and pushed, and do it after you press `y`. See [Commit & Push](#commit--push). |
+| `l` | Open `lazygit` for each filtered repository, one at a time. |
+| `m` | Prompt for a manual shell command and run it in each filtered repository. |
+
+Fetch, Pull and Switch work only on the selected directory's own repository. Pull and Switch also need the directory to be its working tree, so they are refused where `core.worktree` names another place. See [Which repository Git works on](status.md#which-repository-git-works-on).
+
+Manual passes the whole line to the shell, so quoting, pipes, redirections and operators work as they do in a shell. Even commands named `update` or `lazygit` use the shell in Manual. An empty line cancels. Commands run concurrently within the job limit with EOF on stdin and without a controlling terminal. Use a shell outside RepoConductor for password prompts or editors, or choose the explicit lazygit action for its interactive UI. A background process can outlive the command that started it. It cannot rely on its output pipes staying open or a later status refresh.
+
+Successful Manual output and failure diagnostics are available from the dashboard. Commands can print sensitive data, so review what a command prints before sharing its output.
+
+If lazygit is missing, fails to start or exits unsuccessfully, the report names the affected repository.
+
+## Commit & Push
+
+Press `a` then `c` and enter a message. The preview covers the entire selection.
+
+- For each repository to publish, check the branch and upstream, every path and kind of change in the new commit, and the number of existing local commits that will go out with it.
+- Read the reason beside any repository left out.
+- Check whether untracked files are included.
+
+RepoConductor waits for a fresh `y` at the question before it stages, commits or pushes. Earlier keys do not count. Press `u` to include untracked files or leave them out again and see a new preview. Any other key cancels. An empty message also cancels.
+
+Even if you cancel, Git and configured helpers may already have run during the preview. Cancellation leaves the dashboard readings alone. After confirmation the dashboard refreshes the preview candidates on return.
+
+```text
+Commit message: Fix the parser
+Includes: all staged and unstaged changes to tracked files. Untracked files are NOT included.
+
+Not changed (1):
+  notes
+      skipped: its branch has no upstream
+
+Will be changed (1):
+  api
+      main -> origin/main
+      new commit, 2 paths:
+        modified      src/Main.hs
+        deleted       src/Old.hs
+      1 untracked file, not included
+
+Publish 1 repository, tracked files only? y = yes, u = include untracked files, any other key = cancel:
+```
+
+Afterwards a report says what happened to each repository. It stays on the dashboard until you press a key.
+
+**What is committed.** Every change to a tracked file, staged or not, as `git commit -a` does. If you staged only part of your changes, that distinction is gone after a successful commit. With `u`, the untracked files named in the preview are added as well. Ignored files never are. The preview lists some untracked files as left out. These include a Git repository inside the repository, a file whose removal from the index is staged, and a file that has the name of a tracked path that is gone from disk.
+
+**What is pushed.** Exactly one branch, to its upstream, never by force. Even if your Git configuration requests more, RepoConductor pushes no tags (`push.followTags`), no other branches (`push.default=matching`), and no submodules. With `push.recurseSubmodules` set to `on-demand` or `only`, or with `submodule.recurse`, Git only checks that the submodule commits are published already, and the push stops if they are not. If the push goes to another address than the fetch, or to several, the preview names them all, with passwords masked. During a confirmed publication, RepoConductor masks credentials from that repository’s confirmed addresses in Git diagnostics before retaining the output.
+
+### Which repositories are left out
+
+| Repository | Result |
+|---|---|
+| Unresolved conflicts, or an unfinished merge, rebase, cherry-pick, revert, `git am` or bisect, also after you resolved the conflicts | refused; finish or abort it yourself |
+| State cannot be read, or the directory is not a repository of its own | refused |
+| Detached `HEAD`, no commit yet, no upstream, or an upstream that is local or gone | skipped |
+| Behind its upstream, as last fetched | skipped; pull first |
+| Git would push the branch somewhere other than its upstream, or the remote is a mirror | skipped |
+| In sync, with no changes | nothing to do |
+
+RepoConductor never sets an upstream or picks a remote for you.
+
+### Before you confirm
+
+- Each repository is checked again when its turn comes. If it no longer matches the preview, it is refused. The check compares paths and kinds of change. If you edit a listed file after the preview, the newer content is committed. An edit to another tracked file after this check can still get into the commit. In that case this run does not push the commit.
+- Existing local commits are counted, not listed.
+- Before the push, the new commit is compared with the preview. If a hook added a file, or another program committed in between, the commit stays local and the report says why. The next Commit & Push offers it as an existing commit.
+- Git does not mark a `git merge --squash`, `git cherry-pick --no-commit` or `git stash pop` as an operation in progress. Once their conflicts are resolved, they are changes like any other.
+- "Upstream" means its state at the last fetch. If the branch was deleted on the remote since then, the push creates it again.
+- If a push fails, the commit is kept. The remote, or some of several push addresses, may have been updated anyway, even if the report says 0 commits ahead. [Check before you repeat it](#when-an-action-fails).
+- If a commit fails, for example because a hook rejects it, RepoConductor tries to take the untracked files that it had added out of the index again. The report names those that are still staged or may be. Whatever your own hooks changed is not undone.
+- Hooks and signing programs started by Commit & Push have no terminal, and RepoConductor does not pass on `GPG_TTY`, which would name yours. A signing key with a passphrase needs an agent. An agent that remembers your terminal from earlier can still ask there. See [Signing commits](#signing-commits).
+- If Git fails and something it started may still be running two seconds later, RepoConductor reports what it knows about each repository and ends. A hook that leaves a job in the background can cause that. See [RepoConductor stops here](#repoconductor-stops-here).
+- If something else moves `HEAD` while a commit fails, nothing is taken back. The report names untracked files that RepoConductor had added and that may still be staged.
+- If you interrupt RepoConductor during the run, there is no report, and whatever Git had finished stays. Untracked files you had included may remain staged. The next preview lists them as added. RepoConductor gives Git time to release its locks before escalating. Git may leave a lock if it has to be stopped forcibly.
+- On Linux in a locale without UTF-8, a repository whose branch or remote name is not plain ASCII is refused.
+- On Linux, `y` and `u` count only after the terminal has replied that it received the question. If no reply comes within 10 seconds, or the size of the terminal is unknown or tiny, Commit & Push refuses to publish. So it cannot be used in a terminal that does not answer cursor position requests, or from a script that only sends keys. The reply does not mean that you have read the question. After a refusal or Ctrl-C, a late reply can appear as text such as `^[[12;40R` at the next prompt.
 
 ## Signing in
 
@@ -40,7 +127,7 @@ Manual and lazygit still get these variables.
 
 ### Settings that are refused
 
-Some settings tell Git to ask. An action then does not start. The report says which kind of setting it is and does not show its value.
+Some settings tell Git to prompt. In that case the built-in Git action does not start. The report says which kind of setting it is and does not show its value.
 
 | Reported as | What to look for |
 |---|---|
@@ -63,7 +150,7 @@ Some editors set `GIT_ASKPASS` in their terminals. An empty value switches it of
 GIT_ASKPASS= repoconductor
 ```
 
-Actions are also refused while Git tracing is on, for example through `GIT_TRACE`, `GIT_CURL_VERBOSE` or `trace2.eventTarget`, because a trace can contain credentials. The report then says that tracing is on, but not which setting does it. Settings that only shape a trace, such as `GIT_TRACE2_BRIEF`, do not count. A status still runs, with tracing off.
+Built-in Git actions are also refused while Git tracing is on, for example through `GIT_TRACE`, `GIT_CURL_VERBOSE` or `trace2.eventTarget`, because a trace can contain credentials. The report then says that tracing is on, but not which setting does it. Settings that only shape a trace, such as `GIT_TRACE2_BRIEF`, do not count. A status still runs, with tracing off.
 
 In Git's output RepoConductor hides the passwords, queries and fragments of addresses. It cannot recognize every secret that a hook or another program writes, so read a report before you share it.
 
@@ -75,7 +162,7 @@ A high limit takes time, because the numbers below it are closed one by one when
 
 ## What runs at the same time
 
-`--jobs` sets how many repositories are worked on at once. Jobs that could write to the same local Git data never run together:
+`--jobs` limits how many repositories can run at once. Within a built-in Git action, jobs that could write to the same local Git data take turns. This includes
 
 - worktrees of one repository
 - a repository and the submodules whose data it can update
@@ -91,9 +178,9 @@ This holds within one action in one window. A second RepoConductor, an editor, G
 
 ## When something changes meanwhile
 
-An action keeps to the directories that were selected when it began. Before it writes, RepoConductor compares what Git's answers were based on:
+A built-in Git action keeps to the directories that were selected when it began. Before it writes, RepoConductor compares what Git's answers were based on:
 
-- Every action checks the directory, its `.git`, which branch is checked out, operations in progress, the Git settings and the files in which Git packs branches and tags. Fetch, Pull and Switch also check again which submodules they could write to, and the settings of those that Git can contact.
+- Each built-in Git action checks the directory, its `.git`, which branch is checked out, operations in progress, the Git settings and the files in which Git packs branches and tags. Fetch, Pull and Switch also check again which submodules they could write to, and the settings of those that Git can contact.
 - Commit & Push also checks where the branch and its upstream point and which addresses the push goes to. Before it adds files or commits, it checks the index as well. The push itself does not depend on the index.
 
 If something has changed, that job stops and the report says why. Start the action again to look afresh. The settings include files that your Git configuration includes and those of your account and system, so an unrelated edit of one of them at that moment can stop a job too.
@@ -110,7 +197,7 @@ The report says how far each repository got:
 
 | Report | What you know |
 |---|---|
-| `Not started`, `Could not start` | This job changed nothing. Another job or program may have. |
+| `Not started`, `Could not start` | The requested operation did not start. Other jobs or configured programs may have run. |
 | `commit not created` | This job made no commit. Files it had added and that are still staged are listed. |
 | `committed …, but NOT pushed` | The commit is in your local repository, and this run did not push it. |
 | `push failed, remote state unknown` | The remote may have been updated, or some of several addresses. |
@@ -136,7 +223,7 @@ Compare the second answer with the commit you meant to push. `git ls-remote orig
 
 ### RepoConductor stops here
 
-RepoConductor can end by itself, with exit status 1. It then prints what it knows about each repository to stderr. This has one of two causes:
+When RepoConductor reports `RepoConductor stops here`, it prints what it knows about each repository to stderr and exits with status 1. This can happen in two situations.
 
 - Git failed, and something it had started was still running two seconds later, or RepoConductor could not find out whether anything was. Such a process may still be writing, so RepoConductor starts no other job and interrupts the running ones. It leaves the process alone. A hook that starts a job in the background can cause this. In a test, so did a push that had just started the `credential-cache` daemon and was then rejected. The daemon kept working, and with the daemon already running a rejected push was an ordinary failure.
 - RepoConductor could no longer draw on the terminal or restore its settings.
@@ -145,7 +232,9 @@ Before you do anything else, make sure that nothing is still writing to the repo
 
 ### After Ctrl-C
 
-RepoConductor gives Git two seconds to clean up, then stops it. There is no report. Whatever Git had finished stays, and files that Commit & Push had added can still be staged. Run `git status` in the repositories that were at work. If Git complains about `index.lock`, make sure that no Git is running there before you remove the file.
+During a Git job, RepoConductor gives Git two seconds to clean up, then stops it. There is no report. Whatever Git had finished stays, and files that Commit & Push had added can still be staged. Run `git status` in the repositories that were at work. If Git complains about `index.lock`, make sure that no Git is running there before you remove the file.
+
+See [terminal recovery](../README.md#if-the-terminal-stops-echoing) if an external signal left echo or line input off.
 
 ## What has not been tested
 

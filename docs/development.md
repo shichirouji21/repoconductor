@@ -1,6 +1,46 @@
 # Verifying a change
 
-This page covers the complete check, the CI jobs that run it, and how to read their output. The everyday commands such as `cabal build` and `cabal test` are in the [README](../README.md#development).
+Use these commands to build a checkout, run the tests and read the CI results.
+
+## Local development
+
+Run the dashboard only from a [trusted checkout](status.md#choosing-a-root).
+
+Build from the root of the checkout.
+
+```bash
+cabal build
+```
+
+Start the dashboard.
+
+```bash
+cabal run repoconductor
+```
+
+Run the test suite.
+
+```bash
+cabal test
+```
+
+The tests need Git and a pseudo-terminal. They work in a temporary directory with their own home, Git configuration and local remotes, and drive the executable that was just built. To drive another one:
+
+```bash
+REPOCONDUCTOR_EXE=/path/to/repoconductor cabal test --test-options='-p terminal'
+```
+
+To remove the build output, run the following command.
+
+```bash
+cabal clean
+```
+
+With Nix, drop into a development shell that pins `cabal-install`, `haskell-language-server`, and `git`:
+
+```bash
+nix develop
+```
 
 ## The complete check
 
@@ -60,6 +100,10 @@ The suite runs with at most 1024 open files. The build and your shell keep their
 
 After each run of the suite the check looks for processes that still work in the temporary directory. It gives them about three minutes to end; a look that has begun by then is finished first. If it still finds one, the run fails, and the message names the directory and the process numbers. It does not kill them, because a number can belong to another program by then. A process that has moved to another directory is not found.
 
+### First menu measurements
+
+The `first menu` tests try quit, Ctrl-C and external SIGTERM with startup refresh enabled and skipped. Each case uses a separate pseudo-terminal. Look under each result for the exit status and the echo and canonical input flags (`ECHO`, `ICANON`) before launch, at the waiting menu and after the program exits. The host stays alive to measure the flags before any repair. Quit and Ctrl-C must restore both. Check the SIGTERM results for changes in behavior. The test allows either outcome.
+
 ## CI
 
 The [Verify workflow](../.github/workflows/verify.yml) runs when a branch is pushed and when a pull request is opened, updated or reopened, not for tags. GitHub does not start it for a pull request with merge conflicts, and it can ask a maintainer to approve the run first. It has one job for each platform, each on a machine of that kind and without emulation:
@@ -109,3 +153,18 @@ Near the end of the step **Build and test** there is a JSON block, `Verification
 - **A test depends on timing, or failed without a known cause:** add it to `AGAIN` in the same file, so that it runs twice.
 - **Compiler output changes.** Keep both entry points in `ENTRY_POINTS` aligned with the Cabal components. The project build treats warnings as errors. The verifier also checks the captured diagnostics. Its tests use a synthetic warning list to exercise the count checks.
 - **GHC, Cabal or a dependency is updated:** change the versions in the workflow file together with the flake, so that both keep using the same ones.
+
+## Release Checklist
+
+For a binary release consumed by `repoconductor-bin` on AUR:
+
+```text
+1. Update version metadata and changelog.
+2. Build the release binary.
+3. Create a GitHub tag and release.
+4. Upload the binary as the release asset named repoconductor.
+5. Update AUR PKGBUILD pkgver and sha256sums.
+6. Regenerate .SRCINFO with makepkg --printsrcinfo > .SRCINFO.
+7. Verify with makepkg --verifysource.
+8. Commit and push the AUR package repository.
+```

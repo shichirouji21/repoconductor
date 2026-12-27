@@ -1,6 +1,139 @@
-# What the status says
+# Discovery and dashboard status
 
-This page explains the `Status` column of the dashboard, what a status looks at, and which repositories an action reaches. The columns and keys are in the [README](../README.md#dashboard).
+Use this guide to choose a scan root, read the dashboard and check which repositories a command will reach.
+
+## Choosing a root
+
+**Scan only trees whose Git setups you trust.** An archive, a synchronized folder or a copy from someone else can contain repositories you’ve never opened. Git’s `safe.directory` check concerns ownership. It cannot establish where the contents came from or whether their settings are safe.
+
+RepoConductor starts in the current working directory unless you supply `-p DIR` or `--path DIR`. There’s no repository list to maintain.
+
+1. If a path named `.git` exists at the root, the root itself is the only candidate. This holds even with `--no-recurse`. A `.git` file, as in a linked worktree, counts too. Even an invalid marker can stop the search and lead to a failed status.
+2. Otherwise the scan checks immediate child directories. By default it continues down each branch until it finds the first `.git` marker. With `--no-recurse` it stops after checking the children.
+3. Hidden directories count at every depth. The scan skips the `.git` entry itself and symlinked child directories. The root you supply can itself be a symlink. Inaccessible paths can be missed. Worktrees, links and Git settings can point outside the tree.
+
+For example, if `~/work` has no marker and contains repositories at `api`, `.archive/tool` and `api/example`, the default scan finds `api` and `.archive/tool`. With `--no-recurse` it finds only `api`. Neither scan looks inside `api` for another repository.
+
+**Keep those paths trusted for the whole session.** The scan remembers paths. If a directory is replaced or a root link is redirected, Git can run against the new target on a later refresh, including one after an action. A warning about the identity of a [tagged directory](tags.md#which-directory-owns-the-labels) does not block that status read. Quit and reopen after changes, once you’ve checked the paths.
+
+### Passing a home directory
+
+```bash
+repoconductor --path "$HOME/work"
+```
+
+With a separate argument, as in `--path ~/work`, the shell can expand `~`. Bash and zsh can pass a literal tilde in `--path=~/work`, `-p~/work` or `--path "~/work"`.
+
+If the literal `~` or `~/` path names a directory, RepoConductor uses it. That includes empty directories and working symlinks, even when a different directory exists under your home. If that spelling can’t resolve to a directory, the program explains the problem on stderr and exits unsuccessfully before running Git. It never substitutes your home directory. Use `./~/work` to make the relative spelling explicit. Other paths, including `~name`, follow the usual scan rules. An ordinary missing or empty directory can give the same “No Git repositories found” result.
+
+## What runs when
+
+RepoConductor discovers paths and reads or edits local labels without running Git. A dashboard refresh asks Git about the paths already found. Update does not discover new repositories.
+
+| Step | Dashboard status refresh |
+|---|---|
+| Startup | All scanned paths unless you use `--no-startup-refresh`. Skipped rows start as `not read`. |
+| Update (`u` at the main menu) | All scanned paths, including filtered-out rows. |
+| Fetch, Pull, Switch, Manual or lazygit | On return, the original selection, even after ordinary failures or if the filters would now select different rows. |
+| Confirmed Commit & Push | The preview candidates, including repositories skipped for publication. |
+| Filters, Details, tag edits or review, cancellation | None. |
+
+An interruption or a fatal stop can prevent the follow-up refresh. Skipping startup postpones only that first pass. Actions can run Git themselves. A [Commit & Push preview](git-actions.md#commit--push) can run `git status` before you confirm anything. Pressing `u` to toggle untracked files starts a new preview and can run it again. Cancelling won’t undo those reads. A row can still say `not read` afterwards.
+
+For built-in Git jobs, RepoConductor passes arguments directly to Git and [limits prompts](git-actions.md#signing-in). Both user and repository settings can tell Git to run other programs. Even a status can invoke a file system monitor (`core.fsmonitor`) or a clean filter to compare files. Git can also inspect submodules. Actions such as committing and pushing can run hooks. The [limits on Git’s own index writes and transfers](#what-is-looked-at) don’t control the side effects of those programs. [Manual](git-actions.md#actions) runs the shell command you enter.
+
+## Command-Line Flags
+
+| Flag | Description |
+|---|---|
+| `-V`, `--version` | Show version and exit. |
+| `-h`, `--help` | Show built-in help and exit. |
+| `-p DIR`, `--path DIR` | Scan `DIR` instead of the current working directory. |
+| `--no-recurse` | Check the root first. If it has no `.git` marker, check only immediate children. |
+| `-j N`, `--jobs N` | Maximum concurrent repository jobs. Default: `max(4, capabilities * 2)`. |
+| `--no-startup-refresh` | Skip the initial Git status pass. Update or an action can still refresh rows. |
+| `--debug` | Show all retained stdout and stderr, with capture limits marked. |
+
+Run these from a trusted directory.
+
+```bash
+repoconductor --version
+repoconductor --path ~/work --no-recurse
+repoconductor --jobs 16 --debug
+```
+
+## Dashboard
+
+| Column | Meaning |
+|---|---|
+| `Name` | Repository directory name. |
+| `Branch` | Current branch, checked-out tag, or `HEAD` when detached without an exact tag. |
+| `Status` | `ok`, or what keeps the repository from being `ok`. |
+| `<-` | Commits behind upstream. |
+| `->` | Commits ahead of upstream. |
+| `M` | Modified, added, deleted, untracked, or otherwise changed files. |
+| `Job` | During work, shows `wait`, `run`, `ok`, `warn`, or `err`. At the menu, `err` marks a retained action or status failure. `warn` marks a successful action with an output capture warning when no retained failure takes precedence. |
+| `Tag` | Local RepoConductor labels. Check the message or Details if the column shows `?`. |
+
+### Reports and Details
+
+A failed action stays marked after status refresh. The report names the repository, operation and cause even if the repository is filtered out. A failed refresh has its own report. The row then keeps the last reading and is marked `stale`, or reads `failed` if there was none. A later action that runs for the same repository replaces its previous action result. Update replaces status results only.
+
+Results appear above the main menu. When space is limited, the dashboard favors known failure details and recognizable diagnostics over progress. Compact previews can miss context from arbitrary command output. Use `d` when Details is offered to read retained output, with `n` and `p` to move between pages. When the table is too long for the menu, Details also lists the full filtered selection, and actions still apply to that selection.
+
+A reference such as `[#2]` distinguishes paths with the same name or names shortened in a compact report. Details pairs the reference with the full path, and the reference stays stable for the current scan. Literal names that look like references are quoted.
+
+Output is labelled by stream and terminal controls are escaped. For long streams, RepoConductor keeps the beginning, the end and a limited sample of recognizable diagnostics from the middle. It favors Git conflicts and refusals over progress and marks truncation. A sampled long line can keep its beginning and ending with an explicit omission marker between them. An incomplete capture warning means a pipe could not be read to the end. The report shows a known successful exit or publication alongside that warning. A status query with incomplete capture counts as a failed refresh.
+
+After a refresh or action, wait for the next menu before pressing a key. RepoConductor discards earlier input at the menu boundary. Commit & Push also requires a fresh confirmation at every preview.
+
+## Controls
+
+The capitals in the menus are labels. Press the lowercase key for the current prompt. For instance, uppercase `U` does not run Update. To fetch, press `a` then `f`. See [all actions](git-actions.md#actions).
+
+### Main Menu
+
+| Key | Action |
+|---|---|
+| `f` | Open filters. |
+| `a` | Open actions. |
+| `u` | Refresh the status of every repository found by the scan, including any that a filter hides. Does not fetch. |
+| `t` | Add, remove or clear local tags, or review old labels with `v`. |
+| `q` | Quit. |
+
+### Filters
+
+| Key | Filter |
+|---|---|
+| `a` | Clear all filters. |
+| `d` | Toggle Dirty: only repositories that are not `ok`, including those without an upstream and those whose status failed or has not run. |
+| `n` | Filter by repository name. |
+| `b` | Filter by branch or checked-out tag text. |
+| `t` | Filter by RepoConductor tag. |
+
+Filters affect both the displayed repositories and subsequent actions. A bulk action can reach the entire filtered selection, even beyond the visible rows, subject to the action’s checks and any required confirmation.
+
+Name, branch, and tag filters accept multiple space-separated terms. All terms must match. Prefix a term with `!` to exclude repositories containing that term. Matching ignores case.
+
+```text
+Cou        show entries containing "Cou"
+!Cou       hide entries containing "Cou"
+!Cou si    hide entries containing "Cou" and show only entries containing "si"
+api !old   show entries containing "api" but not "old"
+```
+
+**Dirty** shows every repository that is not `ok`. That includes branches without an upstream, detached tags, and rows that are `stale`, `failed` or `not read`. The other filters still apply. A failed action alone does not make a repository dirty, but its report stays visible.
+
+A bulk action under Dirty can therefore reach repositories with no changed files. Press `a` and check the count above the actions. With Dirty on, the message also counts selected rows without a current upstream comparison if there are any.
+
+```text
+Selected: 3 of 4 repositories. Dirty includes 2 without a current comparison.
+(F)etch, (P)ull, (S)witch, (C)ommit & Push, (L)azygit, (M)anual
+```
+
+[Local tag filters](tags.md) exclude rows whose labels are unavailable. Before starting a tag-filtered action in each directory, RepoConductor checks that the directory still matches the scan. Update checks hidden rows too, but a failed identity check does not stop the status read.
+
+The branch filter matches the branch or tag in `Branch`, or `HEAD` for a detached `HEAD` without a tag. It uses the last measured name even when stale, and empty text before the first reading. Status words do not count.
 
 ## When a row is ok
 
@@ -11,9 +144,9 @@ A row reads `ok` only if the last status of that repository succeeded and found 
 - no tracked file is changed, nothing is staged, and there are no untracked files
 - no merge, rebase or other operation is unfinished
 
-The comparison uses the upstream as you last fetched it. RepoConductor does not contact the server for a status, so `ok` does not mean that the server has nothing new. If a branch was deleted on the server and you have not pruned it, Git still compares with the old copy.
+The comparison uses the upstream as you last fetched it. Git does not fetch for a dashboard status, so `ok` does not mean that the server has nothing new. If a branch was deleted on the server and you have not pruned it, Git still compares with the old copy.
 
-`ok` is about the state of the repository, not about publishing. [Commit & Push](../README.md#commit--push) looks at each repository again and decides for itself.
+[Commit & Push](git-actions.md#commit--push) looks at each repository again and decides for itself.
 
 ## The other states
 
@@ -28,7 +161,7 @@ The comparison uses the upstream as you last fetched it. RepoConductor does not 
 | `detached` | `HEAD` is detached at a commit without a tag. `Branch` shows `HEAD`. |
 | `merge`, `rebase`, `cherry-pick`, `revert`, `am`, `bisect` | That operation is unfinished, also after you resolved its conflicts. `rebase/am` and `sequencer` appear when Git does not say which one it is. |
 | `unmerged 2` | Two paths have unresolved conflicts. |
-| `not read` | No status has run yet, for example after `--no-startup-refresh`. |
+| `not read` | No dashboard status has run yet, for example after `--no-startup-refresh`. |
 | `failed` | Every status so far has failed. Nothing is known. |
 | `stale` | The last status failed. The row shows the last one that succeeded. |
 
@@ -51,34 +184,11 @@ A status also counts as failed when `git status` succeeds but writes something t
 
 Settings inside a submodule still apply to what it contains. A status is Git's local view, not a check of every file in every nested repository.
 
-For a status, RepoConductor changes nothing in the repository and tells Git to take no optional lock, so Git does not rewrite the index. If a tool has touched many files without changing them, Git therefore reads them again on every status, until something else updates the index, such as `git status` in a shell.
+For a dashboard status, RepoConductor disables optional locks so Git skips the usual index rewrite. If a tool has touched many files without changing them, Git therefore reads them again on every status, until something else updates the index, such as `git status` in a shell.
 
-It also keeps Git from starting a transfer, even in a partial clone that lacks an object. If a status needs such an object, it fails. These limits are for Git itself. Content filters, file system monitors and other helpers that your Git configuration names still run, and RepoConductor does not control what they do.
+RepoConductor also restricts Git transport and disables lazy fetching for these reads, even in a partial clone that lacks an object. If a status needs such an object, it fails. These limits are for Git itself. Content filters, file system monitors and other helpers that your Git configuration names can still run, and RepoConductor does not control what they do.
 
-This behavior is tested with Git 2.56.1 and with Apple's Git 2.50.1. RepoConductor does not check your Git version.
-
-## Which repositories are reached
-
-| Step | Repositories |
-|---|---|
-| Startup, `U` | Every repository found by the scan, whatever the filters show |
-| Fetch, Pull, Switch, Manual, lazygit | Those that the filters show when you start the action |
-| The status after such an action | The same ones, even if the action failed or they no longer match the filters |
-| Commit & Push | Those in the preview. Their status follows only if you confirm |
-| Filters, tags, Details, a cancelled action | No status |
-
-**Dirty** shows every repository that is not `ok`. That includes branches without an upstream, detached tags, and rows that are `stale`, `failed` or `not read`. The other filters still apply. A failed action alone does not make a repository dirty, but its report stays visible.
-
-So a bulk action under Dirty can reach more repositories than those with changed files. After `A`, a line above the actions says how many are selected and how many of them have no current comparison with an upstream:
-
-```text
-Selected: 3 of 4 repositories. Dirty includes 2 without a current comparison.
-(F)etch, (P)ull, (S)witch, (C)ommit & Push, (L)azygit, (M)anual
-```
-
-[Local tag filters](tags.md) exclude rows whose labels are unavailable. Before starting a tag-filtered action in each directory, RepoConductor checks that the directory still matches the scan. Update checks hidden rows too.
-
-The branch filter compares with the text in `Branch`: the branch, the tag, or `HEAD` for a detached `HEAD` without a tag. It never compares with the status words.
+These dashboard status checks have been tested with Git 2.56.1 and with Apple's Git 2.50.1. RepoConductor does not check your Git version.
 
 ## Which repository Git works on
 
@@ -88,6 +198,6 @@ If the `.git` directory of a selected directory is not a repository, Git can go 
 - Git's own checks apply first, including `safe.directory`. If Git refuses a repository, so does RepoConductor.
 - A status, Pull and Switch also need the directory to be the repository's working tree. They are refused in a directory that only holds a bare `.git`, and where `core.worktree` names another place. Fetch works in both.
 
-If the check fails, a status fails, and the report of an action says `Not started`. Nothing in the repository has changed at that point. Linked worktrees, submodules and separate Git directories pass the check. An action looks again before each write. [When something changes meanwhile](git-actions.md#when-something-changes-meanwhile) lists what it compares.
+If the check fails, a status fails, and the report of an action says `Not started`. RepoConductor has not started the requested write. Linked worktrees, submodules and separate Git directories pass the check. A built-in Git action looks again before each write. [When something changes meanwhile](git-actions.md#when-something-changes-meanwhile) lists what it compares.
 
 Manual and lazygit start in the selected directory with your environment as it is. What they do there is up to the command. The check does not cover hooks, or another program that changes the repository right after the last look.

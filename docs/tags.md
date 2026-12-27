@@ -1,28 +1,28 @@
 # Local tags
 
-Use local tags to select a group of working directories. RepoConductor stores them in `~/.config/repoconductor/tags.shi`. Editing them runs no Git command.
+Use local tags to select a group of working directories independently of Git tags. RepoConductor stores them in `~/.config/repoconductor/tags.shi`. Editing them runs no Git command.
 
 ## Select and edit
 
-To label one project, open its directory. The examples below use a repository at `~/work/project`.
+To label one project, open its directory. The examples below use a trusted repository at `~/work/project`. Skipping startup still allows [later Git reads](status.md#what-runs-when). Use lowercase keys at the menus.
 
 ```bash
 repoconductor --path "$HOME/work/project" --no-startup-refresh
 ```
 
-Check the count after `T`. Use `A` to append a label once, `R` to remove every exact match or `C` to clear the selected directories. Capitalization and spaces matter. Press Enter at a blank label prompt to enter an empty string. A label can contain a literal `|`, which is also the display separator.
+Check the count after `t`. Use `a` to append a label once, `r` to remove every exact match or `c` to clear the selected directories. Capitalization and spaces matter. Press Enter at a blank label prompt to enter an empty string. A label can contain a literal `|`, which is also the display separator.
 
-`F` then `T` searches the displayed string, ignoring case. For example, `work !archive` requires `work` and excludes `archive`. This selection controls edits, actions and the Commit & Push preview. If adding a label makes a row disappear, the edit still applies to the original selection.
+`f` then `t` searches the displayed string, ignoring case. For example, `work !archive` requires `work` and excludes `archive`. This selection controls edits, actions and the Commit & Push preview. If adding a label makes a row disappear, the edit still applies to the original selection.
 
-A question mark in the Tag column can mean the labels are unavailable. Check the message above the menu or press `D` for Details. Affected rows stay out of tag searches, including exclusions such as `!archive`. Spaces alone or a single `!` place no restriction. Clear filters with `F` then `A` to see all rows. You can still use the name, branch and Dirty filters.
+A question mark in the Tag column can mean the labels are unavailable. Check the message above the menu or press `d` for Details. Affected rows stay out of tag searches, including exclusions such as `!archive`. Spaces alone or a single `!` place no restriction. Clear filters with `f` then `a` to see all rows. You can still use the name, branch and Dirty filters.
 
 ## Review old labels
 
 **Close older versions before you edit.** They can rewrite the file on startup and destroy converted records. Check which build you use. This change is unreleased and the version number alone cannot identify it.
 
 1. Open the intended directory with the command above. Opening, filtering and reviewing leave the file alone. A missing file means no labels.
-2. Press `T`, then `V`. If several repositories are selected, enter the number of the one to review. Check the original keys, resolved directory and ordered labels. For instance, `["a|b"]` is one label and `["a","b"]` is two. `[]` and `[""]` differ too.
-3. Wait for the question, then press `y` only if every listed record belongs to that directory. Any other key cancels. Linux also requires the terminal to answer cursor-position requests, as for [Commit & Push](../README.md#commit--push). A changed source, destination or conflict can make a preview stale. Review it again.
+2. Press `t`, then `v`. If several repositories are selected, enter the number of the one to review. Check the original keys, resolved directory and ordered labels. For instance, `["a|b"]` is one label and `["a","b"]` is two. `[]` and `[""]` differ too.
+3. Wait for the question, then press `y` only if every listed record belongs to that directory. Any other key cancels. Linux also requires the terminal to answer cursor-position requests, as for [Commit & Push](git-actions.md#commit--push). A changed source, destination or conflict can make a preview stale. Review it again.
 4. After binding, try the filter and check the count. If you defer, those records remain pending, even when you edit a different repository.
 
 An old basename or absolute path cannot prove what it pointed to in the past. One empty placeholder can take a first label directly. An empty list alongside a populated one might record a deliberate clear. RepoConductor keeps both. You’ll need to resolve different lists, multiple plausible owners or incompatible bindings offline. Identical lists still require confirmation before combining them.
@@ -35,7 +35,9 @@ If you redirect a link from A to B, reopen to see B's labels. A keeps its own. I
 
 On macOS the creation time comes from the directory’s birth time. On Linux the filesystem and kernel must report birth time through `statx`. Without usable evidence the affected row cannot use tags. Reuse of the same identity and birth time can be indistinguishable, particularly with coarse timestamps.
 
-A window can show an earlier snapshot until its next tag read. `U` refreshes Git status. It also checks that the original directories still match. An edit checks its targets again after waiting and before replacement. A tag-filtered action checks when each target starts, including each new preview and confirmed launch. If the check fails, the action skips that target and reports the reason. These checks cannot detect every external swap during an operation.
+A window can show an earlier snapshot until its next tag read. At the main menu, `u` refreshes Git status and checks that the original directories still match. A label warning does not prevent Git from reading a replacement at a scanned path, including after an action.
+
+An edit checks its targets again after waiting and before replacement. A tag-filtered action checks when each target starts, including each new preview and confirmed launch. If the check fails, the action skips that target and reports the reason. These checks cannot detect every external swap during an operation.
 
 ## What gets saved
 

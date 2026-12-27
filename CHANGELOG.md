@@ -1,11 +1,15 @@
 ## Unreleased
+* Explain [trusted scan roots](docs/status.md#choosing-a-root), hidden directories and Git helpers that can run during refresh or preview. Correct `--no-recurse` help when the root has a `.git` marker
+* Diagnose an unusable literal `~` or `~/` path and exit unsuccessfully. Keep using a real literal directory
+* Remove the unused Windows implementation. The supported systems are macOS and Linux
+* Explain [how to recover](README.md#if-the-terminal-stops-echoing) if external SIGTERM leaves echo and line input off
 * Read local tags without changing the file. Serialize edits across windows and publish complete files by atomic replacement
-* Bind labels to working directories and review old records with `T` then `V`. Conversion saves a backup. Older builds can overwrite the new format, so close them before editing
+* Bind labels to working directories and review old records with `t` then `v`. Conversion saves a backup. Older builds can overwrite the new format, so close them before editing
 * Exclude unresolved rows from tag filters and refuse tag-filtered work when a directory changes. See [Local tags and recovery](docs/tags.md)
 * Add a `Status` column. `ok` now appears only after a successful status of a clean branch that is in sync with its upstream, as last fetched, and has no unfinished operation. Other states are named, such as `no upstream`, `detached`, `merge` or `not read`
 * Mark a row as `stale` when its status fails, and keep the last reading. A repository whose status never succeeded reads `failed`
-* Dirty shows every repository that is not `ok`, so bulk actions under Dirty can reach more repositories than before. A line after `A` and `T` says how many are selected
-* `U` refreshes every repository found by the scan, including any that a filter hides
+* Dirty shows every repository that is not `ok`, so bulk actions under Dirty can reach more repositories than before. A line after `a` and `t` says how many are selected
+* `u` refreshes every repository found by the scan, including any that a filter hides
 * A status counts untracked files and submodule changes even if the Git configuration hides them, and keeps Git from rewriting the index and from starting a transfer. It counts as failed when `git status` writes to stderr
 * A status, Fetch, Pull and Switch are refused where Git would work on a different repository than the selected one. Pull and Switch no longer run where `core.worktree` names another directory
 * Keep action and status failures visible by repository after refresh, with bounded output from both streams and a Details view
@@ -18,8 +22,8 @@
 * Hide passwords, queries and fragments of addresses in the output of every built-in action
 * Discard keys typed while working before reading the next main menu command
 * Handle incomplete Git input and output explicitly during Commit & Push so lost diagnostics do not obscure a known outcome
-* Commit & Push shows a preview with every repository it would change and every path of each new commit, counts the existing local commits that go out with it, and changes nothing until `y` is pressed at that question; keys typed earlier do not count
-* On Linux, Commit & Push takes an answer only after the terminal has replied that it received the question, and refuses without changing anything if no reply comes
+* Commit & Push shows a preview with every repository it would change and every path of each new commit, counts the existing local commits that go out with it, and waits for a fresh `y` before staging, committing or pushing
+* On Linux, Commit & Push takes an answer only after the terminal has replied that it received the question, and refuses to publish if no reply comes
 * Commit & Push includes tracked files only; `u` at the question includes untracked files for that run
 * Commit & Push refuses repositories with conflicts or an unfinished merge, rebase, cherry-pick, revert, `git am` or bisect, and skips branches without a usable upstream, behind it, or with another push destination
 * Commit & Push pushes existing local commits of a clean branch, and reports a branch in sync as nothing to do
