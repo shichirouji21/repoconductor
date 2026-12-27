@@ -10,7 +10,7 @@ import System.Directory
 import System.Exit (ExitCode(..))
 import System.FilePath ((</>))
 import System.Posix.Files (createSymbolicLink, setFileTimes)
-import System.Process (CreateProcess(..), proc, readCreateProcessWithExitCode)
+import System.Process (CreateProcess(..), readCreateProcessWithExitCode)
 import Sandbox
 import StatusTerminalTests (rowsOf)
 import Terminal
@@ -178,7 +178,7 @@ badPaths = withSandbox $ \sandbox -> do
       run args = do
         mapM_ (requireSafeRepositories sandbox environment) [root, home sandbox]
         result <- readCreateProcessWithExitCode
-          (proc program args) { cwd = Just root, env = Just environment } ""
+          (fixtureProcess program args) { cwd = Just root, env = Just environment } ""
         recordedCalls sandbox >>= (@?= [])
         return result
       refused name args = do

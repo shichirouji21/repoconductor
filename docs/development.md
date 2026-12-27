@@ -54,7 +54,7 @@ It can take ten minutes or more and goes through these steps:
 
 1. Build the program and the test suite from scratch in a temporary directory. The log must show GHC compiling both entry points. Project warnings fail the build.
 2. Check `--version`, `--help` and the refusal of an unknown option.
-3. Run the whole suite against the program it has just built, then run a selection a second time: the timing-sensitive tests, and one that has failed once without a known cause.
+3. Run the whole suite against that build. Repeat the timing-sensitive tests and two cases that each failed once for an unknown reason (a merge and a push to two addresses).
 4. Compare the results with the list of tests. A test without a result, a skipped test or a result that is not on the list is a failure.
 5. Print a record of what was tested and remove the temporary directory.
 
@@ -96,7 +96,11 @@ Commit & Push and the review of old tags both require a fresh key at the questio
 
 ### Open files and leftover processes
 
-The suite runs with at most 1024 open files. The build and your shell keep their own limit. The cases about other limits, or about none, set them in a process of their own and say which ones the system accepted. Many tests start a program that must not inherit any open file, and for that every possible file number is closed first. With a limit of about a million, such starts took about a tenth of a second when they were measured on one Mac.
+Before setting up fixtures, the test runner caps its own soft open-file limit at 1024, even under `cabal test`. It keeps any lower limit. The hard limit and the limits in your shell and build stay the same. The verifier enforces the cap independently. Tests of other limits, including an unlimited setting, run in separate processes and report which settings the system accepted.
+
+If a fixture inherits another test’s pipe, that test can time out waiting for the end of its output. Fixture launches close extra descriptors below the soft limit. At a limit of about a million, closing them took about a tenth of a second per launch on one Mac. With an unlimited setting, some descriptors can stay open.
+
+Lowering the limit leaves existing descriptors open. If the runner needs to lower it and finds an inheritable descriptor numbered 1024 or higher, it stops before starting fixtures. Run the tests from a shell where that descriptor is closed.
 
 After each run of the suite the check looks for processes that still work in the temporary directory. It gives them about three minutes to end; a look that has begun by then is finished first. If it still finds one, the run fails, and the message names the directory and the process numbers. It does not kill them, because a number can belong to another program by then. A process that has moved to another directory is not found.
 

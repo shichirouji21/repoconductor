@@ -14,7 +14,7 @@ module Sandbox
   , Snapshot, snapshot, snapshotWithGitDirectory, assertUnchanged, differences
   , Call(..), recordedCalls, forgetCalls, writingCalls
   , holdCommand, releaseCommand, releaseOne, waitHeld, limitHolds, stillHeld, endedByRelease, eventually
-  , writeProgram, installGitWrapper, exitCode, awaitExit
+  , fixtureProcess, writeProgram, installGitWrapper, exitCode, awaitExit
   ) where
 
 import Control.Concurrent (threadDelay)
@@ -152,13 +152,13 @@ holdLoop =
 hookRunner :: [String]
 hookRunner = ["#!/bin/sh", ". \"$0.sh\""]
 
--- | Writes a program that a test is about to start. A child writes it: while this process has a file open for writing,
--- every child that another test starts gets the open file, too, and keeps it as long as it runs. Linux does not start
--- a program that is open for writing.
+-- | Let a child write the program so the suite never has a writable copy
+-- that a concurrent launch could inherit. Linux refuses to start a program
+-- while anyone still has it open for writing.
 writeProgram :: FilePath -> [String] -> IO ()
 writeProgram path content = do
   (code, _, said) <- readCreateProcessWithExitCode
-    (proc "/bin/sh" ["-c", "cat > \"$1\" && chmod 755 \"$1\"", "sh", path]) { env = Just [("PATH", "/usr/bin:/bin")] }
+    (fixtureProcess "/bin/sh" ["-c", "cat > \"$1\" && chmod 755 \"$1\"", "sh", path]) { env = Just [("PATH", "/usr/bin:/bin")] }
     (unlines content)
   unless (code == ExitSuccess) $ assertFailure ("cannot write the program " ++ path ++ ": " ++ said)
 
@@ -282,6 +282,13 @@ repositoriesBelow directory = do
 -- ---------------------------------------------------------------------------
 -- Children
 
+-- | Tests start children outside Capture's launch lock. Even a short-lived
+-- fixture could inherit a pipe before another thread marks it close-on-exec
+-- and delay EOF for that thread. The ordinary suite bounds the descriptor
+-- numbers of these pipes so close_fds reaches them.
+fixtureProcess :: FilePath -> [String] -> CreateProcess
+fixtureProcess program arguments = (proc program arguments) { close_fds = True }
+
 -- | How a child ended, if it has. The question does not wait, and it is masked: the time limit of a test must not come
 -- between waiting for the child and noting that this was done. A cleanup would go on to signal a number that is free.
 exitCode :: ProcessHandle -> IO (Maybe ExitCode)
@@ -299,7 +306,7 @@ rawGit sandbox directory arguments input = do
   requireInside sandbox "the working directory of Git" directory
   let environment = fixtureEnvironment sandbox
   maybe (return ()) (requireInside sandbox "HOME") (lookup "HOME" environment)
-  withCreateProcess (proc (realGit sandbox) arguments)
+  withCreateProcess (fixtureProcess (realGit sandbox) arguments)
     { cwd = Just directory, env = Just environment, std_in = CreatePipe, std_out = CreatePipe, std_err = CreatePipe } $
       \stdinPipe stdoutPipe stderrPipe process -> case (stdinPipe, stdoutPipe, stderrPipe) of
         (Just i, Just o, Just e) -> do

@@ -5,7 +5,7 @@ module CaptureTests (captureTests, captureHost, isolationWorker) where
 import Capture
 import Control.Concurrent (threadDelay)
 import Control.Concurrent.Async (AsyncCancelled(..), cancel, mapConcurrently, mapConcurrently_, wait, waitCatch, withAsync)
-import Control.Concurrent.MVar (newEmptyMVar, putMVar, readMVar, takeMVar)
+import Control.Concurrent.MVar (newEmptyMVar, putMVar, readMVar, takeMVar, tryPutMVar)
 import Control.Exception (ErrorCall, IOException, bracket, finally, fromException, try)
 import Control.Monad (filterM, forM_, unless, void, when)
 import Data.IORef (modifyIORef', newIORef, readIORef, writeIORef)
@@ -21,7 +21,8 @@ import Foreign.Storable (peekElemOff)
 import GHC.Clock (getMonotonicTime)
 import Publish.Git (beforeMutation, complaint, gitAction, guardedBy, openGitIn, readbackComplaint)
 import Publish.Text (Charset(Utf8))
-import Sandbox (Repo(..), Sandbox(..), eventually, fixtureGit, newRepo, productEnvironment, recordedCalls, withSandbox)
+import Sandbox (Repo(..), Sandbox(..), endedByRelease, eventually, fixtureGit, fixtureProcess, holdCommand, newRepo, productEnvironment,
+                recordedCalls, releaseCommand, stillHeld, waitHeld, withSandbox)
 import System.Directory (doesFileExist, listDirectory)
 import System.Environment (getExecutablePath)
 import System.Exit (ExitCode(..))
@@ -42,7 +43,9 @@ import Test.Tasty.HUnit
 
 captureTests :: TestTree
 captureTests = testGroup "capture"
-  [ testCase "concurrent floods drain both streams and retain causes and fast-exit tails" $
+  [ testCase "a fixture starting while stdout is unmarked cannot hold it open" $ fixtureOverlap 2
+  , testCase "a fixture starting while stderr is unmarked cannot hold it open" $ fixtureOverlap 3
+  , testCase "concurrent floods drain both streams and retain causes and fast-exit tails" $
       withSandbox $ \sandbox -> do
         let flood = "head -c 100000 /dev/zero | tr '\\000' x; printf '\\n'"
             script = unlines
@@ -591,6 +594,43 @@ cancelledLaunches sandbox = do
   written <- filter ("late-" `isInfixOf`) <$> listDirectory root
   written @?= []
 
+-- Feed creates stdin first, then stdout and stderr. Launch the fixture
+-- through its normal Git path while the chosen pipe can still be inherited.
+-- The recorder holds it until after the other command's capture has ended.
+fixtureOverlap :: Int -> Assertion
+fixtureOverlap pair = withSandbox $ \sandbox -> do
+  path <- repoPath <$> newRepo sandbox "repo"
+  expected <- fixtureGit sandbox path ["rev-parse", "HEAD"]
+  let recorder = sandboxRoot sandbox </> "bin" </> "git"
+      fixture = sandbox { realGit = recorder }
+      query = (fixtureCommand sandbox recorder ["rev-parse", "HEAD"]) { cwd = Just path }
+  holdCommand sandbox "status"
+  start <- newEmptyMVar
+  count <- newIORef (0 :: Int)
+  let overlap = do
+        modifyIORef' count (+ 1)
+        current <- readIORef count
+        when (current == pair) $ do
+          putMVar start True
+          waitHeld sandbox "status" 1 >>= (@?= [path])
+      compete = do
+        requested <- readMVar start
+        when requested $ fixtureGit fixture path ["status", "--porcelain"] >>= (@?= "")
+      release task = do
+        void (tryPutMVar start False)
+        releaseCommand sandbox "status"
+        within "the released fixture" (wait task)
+  withAsync compete $ \task -> flip finally (release task) $ do
+    result <- within "capture with a live fixture" $
+      captureStaged unstaged { unmarked = overlap } [] (Feed "") MachineStdout query
+    stillHeld sandbox "status"
+    output <- expectExit ExitSuccess result
+    inputStatus output @?= Fed
+    streamEnd (capturedOut output) @?= Complete
+    streamEnd (capturedErr output) @?= Complete
+    completeStdout output @?= Just (expected <> "\n")
+  endedByRelease sandbox "status"
+
 foreign import ccall "repoconductor_group_others" groupOthers :: CInt -> IO CInt
 
 -- | One child in its own group that this test alone waits for. The member has a name that looks like the fields of a
@@ -599,7 +639,10 @@ groupListing :: Sandbox -> Assertion
 groupListing sandbox = do
   let root = sandboxRoot sandbox
       name = "a) Z 1 1"
-      launch body = createProcess (fixtureCommand sandbox "/bin/sh" ["-c", body]) { new_session = True } >>= \(_, _, _, child) -> return child
+      launch body = do
+        (_, _, _, child) <- createProcess (fixtureProcess "/bin/sh" ["-c", body])
+          { cwd = Just root, env = Just (productEnvironment sandbox), new_session = True }
+        return child
       number :: ProcessHandle -> IO CInt
       number child = getPid child >>= maybe (assertFailure "no child") (return . fromIntegral)
       answers what child wanted = eventually what $ do

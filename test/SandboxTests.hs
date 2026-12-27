@@ -186,7 +186,7 @@ harnessTests = testGroup "harness"
             removeFile trace
             return found
           asTheProgram arguments = do
-            (code, _, said) <- readCreateProcessWithExitCode (proc (realGit sandbox) arguments)
+            (code, _, said) <- readCreateProcessWithExitCode (fixtureProcess (realGit sandbox) arguments)
               { cwd = Just (repoPath repo), env = Just (productEnvironment sandbox) } ""
             unless (code == ExitSuccess) $ assertFailure said
       -- Git takes the place for its trace from this file, too. In the foreground nothing outlives the test.
@@ -197,7 +197,7 @@ harnessTests = testGroup "harness"
   , testCase "a held call that gives up is told from one that is released, and from an earlier hold" $ withSandbox $ \sandbox -> do
       repo <- newRepo sandbox "repo"
       let start program arguments = do
-            (_, _, _, process) <- createProcess (proc (sandboxRoot sandbox </> "bin" </> program) arguments)
+            (_, _, _, process) <- createProcess (fixtureProcess (sandboxRoot sandbox </> "bin" </> program) arguments)
               { cwd = Just (repoPath repo), env = Just (productEnvironment sandbox), std_out = NoStream, std_err = NoStream }
             return process
       forM_ [("status", start "git" ["status"]), ("manual", start "hold-manual" [])] $ \(command, call) -> do
@@ -264,7 +264,7 @@ harnessTests = testGroup "harness"
         (map callArguments . writingCalls <$> recordedCalls sandbox) >>= (@?= [command])
       holdCommand sandbox "commit"
       environment <- return (productEnvironment sandbox)
-      (_, _, _, process) <- createProcess (proc (sandboxRoot sandbox </> "bin" </> "git") ["commit", "--allow-empty", "-m", "x"])
+      (_, _, _, process) <- createProcess (fixtureProcess (sandboxRoot sandbox </> "bin" </> "git") ["commit", "--allow-empty", "-m", "x"])
         { cwd = Just (repoPath repo), env = Just environment, std_out = NoStream, std_err = NoStream }
       where' <- waitHeld sandbox "commit" 1
       where' @?= [repoPath repo]
@@ -711,7 +711,7 @@ nameTests = testGroup "names are exact from Git to the plan and back" $
       writeRaw sandbox path "caf\xc3\xa9" "x"
       self <- getExecutablePath
       -- A process of its own, because the encoding is one for the whole program.
-      (code, out, err) <- readCreateProcessWithExitCode (proc self ["--commit-host", path])
+      (code, out, err) <- readCreateProcessWithExitCode (fixtureProcess self ["--commit-host", path])
         { cwd = Just (sandboxRoot sandbox)
         , env = Just (("REPOCONDUCTOR_SUITE_ENCODING", encoding) : productEnvironment sandbox) } ""
       (code, err) @?= (ExitSuccess, "")
@@ -728,7 +728,7 @@ nameTests = testGroup "names are exact from Git to the plan and back" $
       let path = repoPath repo
           host = do
             self <- getExecutablePath
-            (code, out, err) <- readCreateProcessWithExitCode (proc self ["--commit-host", path])
+            (code, out, err) <- readCreateProcessWithExitCode (fixtureProcess self ["--commit-host", path])
               { cwd = Just (sandboxRoot sandbox)
               , env = Just (("REPOCONDUCTOR_SUITE_ENCODING", "ASCII") : productEnvironment sandbox) } ""
             (code, err) @?= (ExitSuccess, "")
@@ -798,7 +798,7 @@ nameTests = testGroup "names are exact from Git to the plan and back" $
     writeRaw sandbox directory name content = do
       requireInside sandbox "a fixture's directory" directory
       let script = "mkdir -p \"$(dirname -- \"$1\")\" && printf %s \"$2\" > \"$1\""
-      (_, _, _, process) <- createProcess (proc "/bin/sh" ["-c", script, "sh", "./" ++ decodeLocal name, content])
+      (_, _, _, process) <- createProcess (fixtureProcess "/bin/sh" ["-c", script, "sh", "./" ++ decodeLocal name, content])
         { cwd = Just directory, env = Just (fixtureEnvironment sandbox) }
       code <- waitForProcess process
       unless (code == ExitSuccess) $ assertFailure ("fixture: cannot write " ++ show name)
@@ -976,7 +976,7 @@ commitTests = testGroup "the commit" $
       holdingHook sandbox path verdict
       plan <- planFor sandbox WithUntracked path
       self <- getExecutablePath
-      (_, Just out, _, process) <- createProcess (proc self ["--commit-host", path])
+      (_, Just out, _, process) <- createProcess (fixtureProcess self ["--commit-host", path])
         { cwd = Just (sandboxRoot sandbox), env = Just (productEnvironment sandbox), std_in = NoStream, std_out = CreatePipe }
       hookStarted path
       pid <- maybe (assertFailure "the program ended early") return =<< getPid process

@@ -493,10 +493,10 @@ instance IsTest Identity where
   testOptions = return []
   run _ _ _ = withSandbox $ \sandbox -> do
     path <- productExecutable
-    let quiet = (proc path ["--version"]) { env = Just (productEnvironment sandbox), cwd = Just (sandboxRoot sandbox) }
+    let quiet = (fixtureProcess path ["--version"]) { env = Just (productEnvironment sandbox), cwd = Just (sandboxRoot sandbox) }
     version <- readCreateProcessWithExitCode quiet ""
     hash <- readCreateProcessWithExitCode
-      (proc (realGit sandbox) ["hash-object", "--no-filters", path])
+      (fixtureProcess (realGit sandbox) ["hash-object", "--no-filters", path])
         { env = Just (productEnvironment sandbox), cwd = Just (sandboxRoot sandbox) } ""
     return $ case (version, hash) of
       ((ExitSuccess, said, ""), (ExitSuccess, listed, ""))
@@ -3114,7 +3114,7 @@ manualCollisions = testGroup "Manual shell collisions" (map comparison cases)
       requireSafeRepositories sandbox environment control
       remoteBefore <- fixtureGit sandbox (repoRemote repo) ["show-ref"]
       (code, out, err) <- readCreateProcessWithExitCode
-        (proc "/bin/sh" ["-c", command]) { cwd = Just control, env = Just environment } ""
+        (fixtureProcess "/bin/sh" ["-c", command]) { cwd = Just control, env = Just environment } ""
       forgetCalls sandbox
       withProduct sandbox ["--no-startup-refresh"] $ \terminal -> do
         menu terminal
