@@ -7,7 +7,7 @@
 module Terminal
   ( Terminal, onTerminal
   , send, waitFor, waitForAll, waitKeySign, waitKeyRead, waitLineRead, quietFor, waitExit, closeTerminal, interrupt
-  , echoing, ownedProgram
+  , echoing, inputModes, ownedProgram
   , waitAnswered, withholdAnswers, waitRequest, answerWith, readUpTo
   , screen, transcript, plain
   ) where
@@ -258,7 +258,13 @@ waitKeySign terminal = waitOn terminal "a read of a single key" (not <$> echoing
 echoing :: Terminal -> IO Bool
 echoing terminal = terminalMode EnableEcho <$> getTerminalAttributes (master terminal)
 
--- | The same, and what the program wrote before is read to its end.
+-- | ECHO and ICANON, as seen by the driver.
+inputModes :: Terminal -> IO (Bool, Bool)
+inputModes terminal = do
+  attrs <- getTerminalAttributes (master terminal)
+  return (terminalMode EnableEcho attrs, terminalMode ProcessInput attrs)
+
+-- | Waits for a single key and reads what the program wrote before to its end.
 waitKeyRead :: Terminal -> IO ()
 waitKeyRead terminal = waitKeySign terminal >> readToTheEnd terminal
 

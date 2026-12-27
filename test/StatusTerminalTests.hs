@@ -2,7 +2,7 @@
 
 -- | The truth of the status through the whole program: what the final frame says, whom an action reaches, and what
 -- happened in the repositories.
-module StatusTerminalTests (statusTerminalTests) where
+module StatusTerminalTests (statusTerminalTests, rowsOf) where
 
 import Control.Monad (forM, forM_, void, when)
 import Data.ByteString (ByteString)

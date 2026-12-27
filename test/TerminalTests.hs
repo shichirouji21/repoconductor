@@ -3,7 +3,7 @@
 module TerminalTests
   ( terminalTests, freshKeyHost, keepProgram
   -- Driving the dashboard, for the other terminal tests.
-  , productExecutable, withProduct, withProductOn, withProductWindow, menu, promptBy, ask, confirmed, about, assertPublished, takesKeys
+  , productExecutable, withProduct, withProductOn, withProductWindow, menu, promptBy, ask, question, confirmed, about, assertPublished, takesKeys
   , act, filterBy, toggleDirty, clearFilters, manualByMenu, addDashboardTag
   , settled, rowOf, refreshes, readDetails, linesOfDetails, screenLineCount
   ) where

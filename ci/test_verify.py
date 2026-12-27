@@ -235,7 +235,7 @@ class Programs(unittest.TestCase):
                           verify.binary_target(macho + b"\x0c\0\0\x01"), verify.binary_target(macho + b"\x07\0\0\x01"),
                           verify.binary_target(b"#!/bin/sh\n"), verify.binary_target(b"")],
                          ["linux-x86_64", "linux-aarch64", "darwin-aarch64", "darwin-x86_64", "unknown", "unknown"])
-        self.assertEqual([verify.compiler_target(name) for name in ("aarch64-apple-darwin", "x86_64-unknown-linux", "x86_64-w64-mingw32")],
+        self.assertEqual([verify.compiler_target(name) for name in ("aarch64-apple-darwin", "x86_64-unknown-linux", "x86_64-unknown-freebsd")],
                          ["darwin-aarch64", "linux-x86_64", "unknown-x86_64"])
 
     def test_the_program_that_was_driven(self):

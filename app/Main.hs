@@ -2,13 +2,19 @@
 
 module Main where
 
+import Control.Monad (unless, when)
 import Control.Monad.State (evalStateT)
 import Dashboard (emptyResults)
 import qualified Taggy
 import Core (runConductor, ConductorState(..))
+import Data.List (isPrefixOf)
 import Data.Version (showVersion)
 import Options.Applicative
 import Paths_repoconductor (version)
+import Publish.Text (Charset(..), pathBytes, showName)
+import System.Directory (doesDirectoryExist)
+import System.Exit (die)
+import System.IO (hGetEncoding, stderr)
 import Types (RepoFilters(..), ConductorOptions(..), defaultOptions)
 
 data ConductorCommand = RunConductor ConductorOptions
@@ -32,7 +38,7 @@ optionsParser = ConductorOptions
        <> help "Scan DIR instead of the current working directory" ))
   <*> flag True False
         ( long "no-recurse"
-       <> help "Do not recurse: only treat immediate children of the path as candidates" )
+       <> help "Use the root if it has .git, otherwise check only immediate children" )
   <*> optional (option auto
         ( long "jobs"
        <> short 'j'
@@ -48,15 +54,30 @@ optionsParser = ConductorOptions
 conductorCommandParser :: Parser ConductorCommand
 conductorCommandParser = RunConductor <$> optionsParser
 
+-- The shell can pass a tilde through even when it would expand it as a
+-- separate word. A literal directory has priority. Never pick another root.
+checkPath :: FilePath -> IO ()
+checkPath path = when (path == "~" || "~/" `isPrefixOf` path) $ do
+  directory <- doesDirectoryExist path
+  unless directory $ do
+    encoding <- hGetEncoding stderr
+    let charset = if fmap show encoding == Just "UTF-8" then Utf8 else AsciiOnly
+    die $ "Cannot resolve " ++ showName charset (pathBytes path) ++ " as a directory. "
+       ++ "RepoConductor received a literal ~. For a directory under your home, "
+       ++ "use --path \"$HOME/x\" and replace x with the directory name."
+
 main :: IO ()
 main = do
   parsedCommand <- execParser opts
   case parsedCommand of
-    RunConductor userOptions -> evalStateT runConductor (initialState userOptions)
+    RunConductor userOptions -> do
+      mapM_ checkPath (optionPath userOptions)
+      evalStateT runConductor (initialState userOptions)
   where
     opts = info (helper <*> versionOption <*> conductorCommandParser)
       ( fullDesc
      <> progDesc "Manage multiple Git repositories from a terminal dashboard"
+     <> footer "Scan only trusted directories. By default the scan includes hidden directories and Git can run configured programs during refresh."
      <> header   ("RepoConductor " ++ showVersion version ++ " - multi-repo dashboard") )
     initialState userOptions = ConductorState {
       repoMap      = mempty,

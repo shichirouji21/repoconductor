@@ -1,6 +1,7 @@
 module Main (main) where
 
 import CaptureTests (captureHost, captureTests, isolationWorker)
+import DiscoveryTests (discoveryTests)
 import DashboardTests (dashboardTests)
 import GHC.IO.Encoding (mkTextEncoding, setFileSystemEncoding, setForeignEncoding, setLocaleEncoding)
 import BindingTests (bindingTests)
@@ -10,6 +11,7 @@ import InterruptTests (interruptTests)
 import PublicationJobs (publicationJobs)
 import ParallelTests (parallelTests)
 import JobsTests (jobTests)
+import MenuTests (menuTests, menuHost)
 import OS (getAcknowledgedKey, getKeyAtQuestion)
 import System.Environment (getArgs, lookupEnv)
 import System.Posix.Types (Fd(..))
@@ -38,6 +40,7 @@ main = do
   case arguments of
     -- launch.c does this before the runtime starts. With the threads of the runtime it would not be safe.
     "--exec-on-terminal" : _            -> ioError (userError "launch.c did not run")
+    "--menu-host" : program : args      -> menuHost program args
     "--tag-worker" : args               -> tagWorker args
     ["--fresh-key-host", directory]     -> freshKeyHost getKeyAtQuestion directory
     ["--linux-key-host", directory]     -> freshKeyHost getAcknowledgedKey directory
@@ -47,4 +50,6 @@ main = do
     ["--capture-isolation-worker", mode, descriptor, terminal] ->
       isolationWorker mode (Fd (read descriptor)) terminal
     _ -> withSharedTools $ defaultMain (testGroup "repoconductor"
-      [unitTests, dashboardTests, statusTests, sandboxTests, captureTests, terminalTests [jobTests, bindingTests, authTests, transportTests, parallelTests, publicationJobs, interruptTests, statusTerminalTests, tagDashboardTests, tagReadTests, tagEditorTests]])
+      [unitTests, dashboardTests, statusTests, sandboxTests, captureTests
+      , terminalTests [jobTests, bindingTests, authTests, transportTests, parallelTests, publicationJobs, interruptTests
+                      , menuTests, discoveryTests, statusTerminalTests, tagDashboardTests, tagReadTests, tagEditorTests]])

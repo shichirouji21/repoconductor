@@ -5,7 +5,7 @@
 complete -c repoconductor -s h -l help        -d 'Show this help text'
 complete -c repoconductor -s V -l version     -d 'Show version and exit'
 complete -c repoconductor -s p -l path        -d 'Scan DIR instead of the current working directory' -r -F -a '(__fish_complete_directories)'
-complete -c repoconductor      -l no-recurse  -d 'Do not recurse: only treat immediate children of the path as candidates'
+complete -c repoconductor      -l no-recurse  -d 'Use the root if it has .git, otherwise check only immediate children'
 complete -c repoconductor -s j -l jobs        -d 'Maximum concurrent repository jobs' -x -a '1 2 4 8 16'
 complete -c repoconductor      -l no-startup-refresh -d 'Skip the initial status refresh'
 complete -c repoconductor      -l debug       -d 'Show all retained stdout and stderr, with capture limits marked'

@@ -5,54 +5,26 @@ module OS
   ( getSingleChar, getFreshKey, getKeyAtQuestion, getConfigPath, terminalSize, withTerminalModes, whileBusy
   , Modes(..), keepingModes
   , Presence(..), pathPresence, sameDirectory
-#ifndef mingw32_HOST_OS
   , getAcknowledgedKey, Received, nothingReceived, receive, acknowledges, placesFor, drawPlaces
-#endif
   ) where
 
-import Control.Exception (IOException, SomeException, bracket, mask, onException, throwIO, try)
-import Control.Monad (forM_)
-import Data.List (intercalate)
-import System.FilePath ((</>))
-import System.IO (BufferMode(NoBuffering), hFlush, hGetBuffering, hPutStrLn, hSetBuffering, stderr, stdin, stdout)
-
-#ifdef mingw32_HOST_OS
-import Control.Exception (bracket_)
-import Foreign.C.Types (CInt(..))
-import System.Directory (canonicalizePath, doesPathExist)
-import System.Environment (getEnv)
-foreign import ccall unsafe "conio.h getch" c_getch :: IO CInt
-foreign import ccall unsafe "conio.h kbhit" c_kbhit :: IO CInt
-
-getSingleChar :: IO Char
-getSingleChar = withNoBuffering $
-  bracket_ hideCursor showCursor $
-    toEnum . fromEnum <$> c_getch
-  where
-    hideCursor = putStr "\ESC[?25l" >> hFlush stdout
-    showCursor = putStr "\ESC[?25h" >> hFlush stdout
-
-getFreshKey :: IO (Maybe Char)
-getFreshKey = hFlush stdout >> discardWaiting >> Just <$> getSingleChar
-  where
-    discardWaiting = do
-      waiting <- c_kbhit
-      if waiting == 0 then return () else c_getch >> discardWaiting
-#else
 import Control.Concurrent (threadWaitRead)
-import Control.Monad (replicateM_)
+import Control.Exception (IOException, SomeException, bracket, mask, onException, throwIO, try)
+import Control.Monad (forM_, replicateM_)
 import qualified Data.ByteString as B
 import qualified Data.ByteString.Char8 as C
 import Data.Char (isDigit)
+import Data.List (intercalate)
 import Data.Word (Word8)
 import Foreign.C.Error (eNOENT, eNOTDIR, Errno(..))
 import Foreign.C.Types (CInt(..))
-import Foreign.Ptr (Ptr)
 import Foreign.Marshal.Alloc (alloca, allocaBytes)
+import Foreign.Ptr (Ptr)
 import Foreign.Storable (peek)
 import GHC.IO.Exception (IOException(ioe_errno))
 import System.Directory (getHomeDirectory)
-import System.IO (IOMode(ReadMode), hGetBufNonBlocking, withBinaryFile)
+import System.FilePath ((</>))
+import System.IO (BufferMode(NoBuffering), IOMode(ReadMode), hFlush, hGetBuffering, hGetBufNonBlocking, hPutStrLn, hSetBuffering, stderr, stdin, stdout, withBinaryFile)
 import System.Posix.Files (deviceID, fileID, getFileStatus, getSymbolicLinkStatus)
 import System.Posix.IO (fdReadBuf, stdInput)
 import System.Posix.Terminal (QueueSelector(InputQueue), TerminalAttributes, TerminalMode(EnableEcho, ProcessInput), TerminalState(Immediately, WhenFlushed), discardData, getTerminalAttributes, setTerminalAttributes, withoutMode)
@@ -225,7 +197,6 @@ receive keep (Received begun reports) byte
 -- | Whether the last reports are exactly these, in this order.
 acknowledges :: [Place] -> Received -> Bool
 acknowledges places (Received _ reports) = not (null places) && reverse reports == places
-#endif
 
 -- | Writes a question and reads the key that answers it. Keys pressed before the question reached the terminal do not
 -- count. Left says why none can.
@@ -245,9 +216,6 @@ withNoBuffering action =
 
 -- | The viewport, if stdout is a terminal with an established window size.
 terminalSize :: IO (Maybe (Int, Int))
-#ifdef mingw32_HOST_OS
-terminalSize = return Nothing
-#else
 terminalSize = alloca $ \width -> alloca $ \height -> do
   found <- c_terminalSize width height
   if found == 0 then return Nothing
@@ -255,7 +223,6 @@ terminalSize = alloca $ \width -> alloca $ \height -> do
 
 foreign import ccall unsafe "repoconductor_terminal_size"
   c_terminalSize :: Ptr CInt -> Ptr CInt -> IO CInt
-#endif
 
 -- | What an interval with other terminal modes does before and after it.
 data Modes attrs = Modes
@@ -287,9 +254,6 @@ keepingModes modes action = mask $ \restore -> do
 -- | A busy dashboard has no prompt. Keep signal keys active and discard
 -- queued input before restoring the original modes, also on interruption.
 whileBusy :: IO a -> IO (a, Maybe String)
-#ifdef mingw32_HOST_OS
-whileBusy action = (\result -> (result, Nothing)) <$> action
-#else
 whileBusy = keepingModes Modes
   { current = getTerminalAttributes stdInput
   , enter = \attrs -> setTerminalAttributes stdInput (withoutMode attrs EnableEcho) Immediately
@@ -299,31 +263,20 @@ whileBusy = keepingModes Modes
 
 onStderr :: String -> IO ()
 onStderr why = hPutStrLn stderr ("RepoConductor " ++ why)
-#endif
 
 -- | An interactive child owns its terminal while it runs, but cannot leave its
 -- modes behind for the next child or the dashboard.
 withTerminalModes :: IO a -> IO (a, Maybe String)
-#ifdef mingw32_HOST_OS
-withTerminalModes action = (\result -> (result, Nothing)) <$> action
-#else
 withTerminalModes = keepingModes Modes
   { current = try (getTerminalAttributes stdInput) :: IO (Either IOException TerminalAttributes)
   , enter = const (return ())
   , leaving = [("restore the terminal", either (const (return ())) (\attrs -> setTerminalAttributes stdInput attrs Immediately))]
   , complain = onStderr }
-#endif
 
 getConfigPath :: String -> IO FilePath
-#ifdef mingw32_HOST_OS
-getConfigPath path = do
-  localAppData <- getEnv "LOCALAPPDATA"
-  return $ localAppData </> path 
-#else
 getConfigPath path = do
   homeDir <- getHomeDirectory
   return $ homeDir </> ".config" </> path 
-#endif
 
 -- | Whether something exists at a path. An error is not absence.
 data Presence = Present | Absent | Unknown String
@@ -331,11 +284,6 @@ data Presence = Present | Absent | Unknown String
 
 -- | Looks at the path itself, not at what a symbolic link there points to.
 pathPresence :: FilePath -> IO Presence
-#ifdef mingw32_HOST_OS
-pathPresence path = do
-  exists <- doesPathExist path
-  return (if exists then Present else Absent)
-#else
 pathPresence path = do
   result <- try (getSymbolicLinkStatus path)
   return $ case result of
@@ -343,16 +291,11 @@ pathPresence path = do
     Left problem
       | (Errno <$> ioe_errno problem) `elem` [Just eNOENT, Just eNOTDIR] -> Absent
       | otherwise -> Unknown (show problem)
-#endif
 
 -- | Whether two paths name the same directory, through whatever links or spelling.
 sameDirectory :: FilePath -> FilePath -> IO (Either String Bool)
-#ifdef mingw32_HOST_OS
-sameDirectory one other = Right <$> ((==) <$> canonicalizePath one <*> canonicalizePath other)
-#else
 sameDirectory one other = do
   result <- try ((,) <$> getFileStatus one <*> getFileStatus other)
   return $ case result of
     Left problem -> Left (show (problem :: IOException))
     Right (a, b) -> Right (deviceID a == deviceID b && fileID a == fileID b)
-#endif
