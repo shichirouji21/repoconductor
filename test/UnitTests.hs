@@ -509,7 +509,7 @@ previewTests = testGroup "preview"
       [ "Commit message: Fix it"
       , "Includes: all staged and unstaged changes to tracked files. Untracked files are NOT included."
       , ""
-      , "Not changed (2):"
+      , "Excluded from publication (2):"
       , "  notes"
       , "      skipped: its branch has no upstream"
       , "  old"
@@ -574,8 +574,8 @@ reportTests = testGroup "report"
             [ ["nothing to do"]
             , ["skipped: its branch has no upstream"]
             , ["refused: merge in progress (MERGE_HEAD)"]
-            , ["refused: changed since the preview, nothing was done", "  HEAD is now c9", "  now also: deleted       b"]
-            , ["not started, nothing was changed: the branch moved"]
+            , ["refused: changed since the preview", "  HEAD is now c9", "  now also: deleted       b"]
+            , ["publication not started: the branch moved"]
             , ["committed 0123456789 and pushed to origin/main, with 2 existing commits"]
             , ["pushed 1 existing commit to origin/main"]
             , ["commit not created: no", "why"]
@@ -619,7 +619,8 @@ reportTests = testGroup "report"
         @?= ("Incomplete add feed | none staged", ["writer stopped"])
       render (IncompleteIndexInput (Just prior) "cleanup failed" (PossiblyStaged ["new"] "index unavailable"))
         @?= ("Incomplete cleanup feed | 1 may be staged", ["cleanup failed"])
-      render (NotStarted "the branch moved") @?= ("Not started, nothing changed", ["the branch moved"])
+      render (ChangedSince [HeadNowAt "c9"]) @?= ("Refused after the preview", ["HEAD is now c9"])
+      render (NotStarted "the branch moved") @?= ("Publication not started", ["the branch moved"])
       render (IndexFailed Nothing "late failure" (Staged ["new", "other"]))
         @?= ("Index add failed, no commit | 2 still staged", ["late failure"])
       render (IndexFailed (Just prior) "late failure" (PossiblyStaged ["new"] "index unavailable"))

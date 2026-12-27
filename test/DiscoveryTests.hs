@@ -150,22 +150,42 @@ preview :: Assertion
 preview = withSandbox $ \sandbox -> do
   path <- configured sandbox
   edit path "TWO\n" 2
+  before <- snapshotWithGitDirectory sandbox path
+  -- The snapshot itself uses Git. Count only effects from the preview.
+  forM_ ["filtered", "monitored"] $ \name -> removePathForcibly (home sandbox </> name)
   let asked = do
         calls <- recordedCalls sandbox
         [dir | Call dir ("--no-optional-locks" : "status" : _) <- calls] @?= [path]
         refreshes sandbox >>= (@?= [])
-        ran sandbox
+        writingCalls calls @?= []
         forgetCalls sandbox
   launch sandbox ["--no-startup-refresh"] $ \terminal -> do
     recordedCalls sandbox >>= (@?= [])
     _ <- ask terminal "review"
     asked
+    ran sandbox
     send terminal "u"
     _ <- question terminal
     asked
+    -- Leave the clean filter's marker in place through cancellation.
+    B.readFile (home sandbox </> "filtered") >>= (@?= "lower\n")
     send terminal "n" >> menu terminal
+    ran sandbox
     rowsOf terminal >>= (@?= [["project", "not", "read", "?", "?", "?"]])
     recordedCalls sandbox >>= (@?= [])
+    snapshotWithGitDirectory sandbox path >>= assertUnchanged "preview and cancellation" before
+    settled terminal ["Commit & Push cancelled.\nRepoConductor did not stage, commit or push."]
+  -- When the whole notice cannot fit, keep the reason on the dashboard.
+  withProductWindow 11 54 sandbox ["--no-startup-refresh"] $ \terminal -> do
+    menu terminal
+    _ <- ask terminal "review"
+    send terminal "x" >> menu terminal
+    settled terminal ["Commit & Push cancelled.", "(D)etails"]
+    frame <- screen terminal
+    assertBool (show frame) (screenLineCount 54 frame < 11)
+    readDetails terminal ["Commit & Push cancelled.", "RepoConductor did not stage, commit or push."]
+    send terminal "q"
+    waitExit terminal >>= (@?= ExitSuccess)
 
 forms :: [[String]]
 forms = [["--path=~/x"], ["-p~/x"], ["--path", "~/x"]]

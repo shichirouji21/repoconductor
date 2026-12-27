@@ -408,7 +408,7 @@ publicationTests = testGroup "publication question" $
         send terminal "message\r"
         if asks Deployed
           then do
-            waitFor terminal "Commit & Push refused: the size of the terminal is unknown or too small. Nothing was changed."
+            waitFor terminal "Commit & Push refused: the size of the terminal is unknown or too small.\nRepoConductor did not stage, commit or push."
             menu terminal
             snapshot sandbox (repoPath repo) >>= assertUnchanged "the repository" before
           else question terminal >> confirmed terminal >> assertPublished sandbox repo [("a", Modified)]
@@ -435,7 +435,7 @@ publicationTests = testGroup "publication question" $
       send terminal "message\r"
       late <- waitRequest terminal
       send terminal "y"
-      waitFor terminal "Commit & Push refused: the terminal did not answer. Nothing was changed."
+      waitFor terminal "Commit & Push refused: the terminal did not answer.\nRepoConductor did not stage, commit or push."
       menu terminal >> unchanged
       answerWith terminal (B.concat late)
       quietFor terminal 300 >> unchanged
@@ -801,6 +801,9 @@ isolationTests = testGroup "isolation through the product"
       recordedCalls sandbox >>= assertBool "the product itself was not started" . not . null
   ]
 
+cancelledNotice :: ByteString
+cancelledNotice = "Commit & Push cancelled.\nRepoConductor did not stage, commit or push."
+
 cancelTests :: TestTree
 cancelTests = testGroup "cancelling changes nothing"
   [ testCase "a2-empty-message: no message, white space, and every answer but y" $ withSandbox $ \sandbox -> do
@@ -811,14 +814,14 @@ cancelTests = testGroup "cancelling changes nothing"
           forM_ ["", "   "] $ \message -> do
             promptBy terminal [("a", "(C)ommit & Push"), ("c", "Message:")]
             send terminal (message <> "\r")
-            waitFor terminal "no message. Nothing was changed."
+            waitFor terminal "no message.\nRepoConductor did not stage, commit or push."
             menu terminal
             takesKeys terminal
           forM_ ["\r", "n", "\EOT", "Y", " ", "\ESC"] $ \key -> do
             text <- ask terminal "message"
             assertBool (show text) ("Will be changed (1):" `elem` text)
             send terminal key
-            waitFor terminal "Commit & Push cancelled. Nothing was changed."
+            waitFor terminal cancelledNotice
             menu terminal
             takesKeys terminal
         -- The same repository publishes once y is the answer.
@@ -834,11 +837,11 @@ cancelTests = testGroup "cancelling changes nothing"
         forM_ ["\195\169", "\ESC[A", "\ESCa"] $ \key -> do
           _ <- ask terminal "message"
           send terminal key
-          waitFor terminal "Commit & Push cancelled. Nothing was changed."
+          waitFor terminal cancelledNotice
           menu terminal
           quietFor terminal 100
           text <- screen terminal
-          assertBool (show (key, text)) (not ("(M)anual" `B.isInfixOf` text) && "Nothing was changed." `B.isInfixOf` text)
+          assertBool (show (key, text)) (not ("(M)anual" `B.isInfixOf` text) && "RepoConductor did not stage, commit or push." `B.isInfixOf` text)
           takesKeys terminal
         _ <- ask terminal "message"
         _ <- confirmed terminal
@@ -876,7 +879,7 @@ cancelTests = testGroup "cancelling changes nothing"
         changed third @?= changed first
         untouched sandbox [path] $ do
           send terminal "n"
-          waitFor terminal "Nothing was changed."
+          waitFor terminal cancelledNotice
           menu terminal
       ran <- doesFileExist (path </> ".git" </> "hook-ran")
       ran @?= False
@@ -1008,7 +1011,7 @@ scenarioTests = testGroup "scenarios"
           text <- untouched sandbox [repoPath repo] (ask terminal "message")
           about "chain" text @?= ["skipped: behind its upstream by 1 commit; pull first"]
           last text @?= "Nothing to publish. u = include untracked files, any other key = back: "
-          untouched sandbox [repoPath repo] $ send terminal "y" >> waitFor terminal "Nothing was changed." >> menu terminal
+          untouched sandbox [repoPath repo] $ send terminal "y" >> waitFor terminal cancelledNotice >> menu terminal
   , testCase "chain-merge" $ chain [["pull.rebase", "false"]] "merge in progress (MERGE_HEAD)" ["merge", "--abort"]
   , testCase "chain-rebase" $ chain [["pull.rebase", "true"]] "rebase in progress (rebase-merge)" ["rebase", "--abort"]
   , testCase "chain-outside" $ withSandbox $ \sandbox -> do
@@ -1080,11 +1083,11 @@ scenarioTests = testGroup "scenarios"
         act terminal "p"
         text <- untouched sandbox [path] (ask terminal "message")
         about "chain" text @?= ["refused: 1 path with unresolved conflicts: a", operation]
-        untouched sandbox [path] $ send terminal "y" >> waitFor terminal "Nothing was changed." >> menu terminal
+        untouched sandbox [path] $ send terminal "y" >> waitFor terminal cancelledNotice >> menu terminal
         resolve sandbox path
         next <- untouched sandbox [path] (ask terminal "message")
         about "chain" next @?= ["refused: " <> operation]
-        untouched sandbox [path] $ send terminal "y" >> waitFor terminal "Nothing was changed." >> menu terminal
+        untouched sandbox [path] $ send terminal "y" >> waitFor terminal cancelledNotice >> menu terminal
         remoteReferences sandbox (repoRemote repo) >>= (@?= before)
         -- Without the unfinished operation, and level with the remote, the same repository publishes.
         _ <- fixtureGit sandbox path abort
@@ -1203,7 +1206,7 @@ typeAheadTests = testGroup "h5-type-ahead"
         send terminal "acmessage\rq"
         _ <- question terminal
         send terminal "n"
-        waitFor terminal "Commit & Push cancelled. Nothing was changed."
+        waitFor terminal cancelledNotice
         menu terminal
         quietFor terminal 300
         takesKeys terminal
@@ -1351,7 +1354,7 @@ targetTests = testGroup "targets"
         case about "tool" text of
           [line] -> assertBool (show line) ("refused: not a repository of its own; Git finds the one at " `B.isPrefixOf` line)
           other  -> assertFailure (show other)
-        untouched sandbox [repoPath outer] $ send terminal "y" >> waitFor terminal "Nothing was changed." >> menu terminal
+        untouched sandbox [repoPath outer] $ send terminal "y" >> waitFor terminal cancelledNotice >> menu terminal
   , testCase "a variable that names another repository" $ withSandbox $ \sandbox -> do
       shown <- newRepo sandbox "work-here"
       let elsewhere = sandboxRoot sandbox </> "elsewhere" </> "named"
@@ -1413,7 +1416,7 @@ previewTests = testGroup "preview"
         releaseCommand sandbox "commit"
         report <- reported terminal
         about waitingName report @?=
-          ["refused: changed since the preview, nothing was done", "  now also: added         deep/three  (untracked)"]
+          ["refused: changed since the preview", "  now also: added         deep/three  (untracked)"]
         snapshot sandbox (repoPath waiting) >>= assertUnchanged "the refused repository" before
   , testCase "push addresses are shown only where they differ, without passwords, and what a hook prints is harmless" $ withSandbox $ \sandbox -> do
       [plainOne, special] <- mapM (newRepo sandbox) ["plain", "special"]
@@ -1495,7 +1498,7 @@ runTests = testGroup "run"
         forM_ (zip3 waiting before after) $ \(((name, _, _, _), repo), old, new) -> do
           assertUnchanged name old new
           (name, take 1 (about (C.pack (takeFileName (repoPath repo))) report))
-            @?= (name, ["refused: changed since the preview, nothing was done"])
+            @?= (name, ["refused: changed since the preview"])
         forM_ [repo | repo <- repos, repoPath repo == held] $ \repo ->
           assertPublished sandbox repo [("a", Modified), ("b", Modified), ("new", Added)]
   , testCase "the report outlives the keys typed during the run and goes with the next one" $ withSandbox $ \sandbox -> do
@@ -2057,7 +2060,7 @@ dashboardIntegrationTests = testGroup "settled dashboard"
           forgetCalls sandbox
           promptBy terminal [("a", "(C)ommit"), ("c", "Message:")]
           send terminal "inventory failed\r" >> menu terminal
-          settled terminal ["Git cannot be used. Nothing was changed.", "fatal: synthetic environment inventory failure"]
+          settled terminal ["Git cannot be used.\nRepoConductor did not stage, commit or push.", "fatal: synthetic environment inventory failure"]
           raw <- transcript terminal
           assertBool "raw Git environment names reached the terminal" (not ("GIT_INDEX_FILE" `B.isInfixOf` raw))
           snapshot sandbox path >>= assertUnchanged "index, worktree and refs" before

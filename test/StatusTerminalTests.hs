@@ -295,7 +295,7 @@ scopeTests = testGroup "scope"
         promptBy terminal [("a", "(S)witch"), ("s", "Branch:")] >> send terminal "side\r" >> menu terminal
         manualByMenu terminal "echo ran >> ../../manual-ran"
         promptBy terminal [("a", "(C)ommit"), ("c", "Message:")] >> send terminal "message\r" >> menu terminal
-        settled terminal ["no repository is shown"]
+        settled terminal ["no repository is shown.\nRepoConductor did not stage, commit or push."]
         recordedCalls sandbox >>= (@?= [])
         length . lines <$> readFile (sandboxRoot sandbox </> "manual-ran") >>= (@?= 2)
         length . lines <$> readFile (sandboxRoot sandbox </> "lazygit-ran") >>= (@?= 2)
@@ -401,7 +401,7 @@ ownPlaceTests = testGroup "own repository"
         promptBy terminal [("a", "(S)witch"), ("s", "Branch:")] >> send terminal "side\r" >> menu terminal
         settled terminal ["repo | Switch | err", "Not started."]
         promptBy terminal [("a", "(C)ommit"), ("c", "Message:")] >> send terminal "message\r" >> menu terminal
-        settled terminal ["Git cannot be used. Nothing was changed.", "invalid list of its variables"]
+        settled terminal ["Git cannot be used.\nRepoConductor did not stage, commit or push.", "invalid list of its variables"]
         made <- map callArguments <$> recordedCalls sandbox
         assertBool (show made) (not (null made) && all (== ["rev-parse", "--local-env-vars"]) made)
         snapshotWithGitDirectory sandbox (repoPath repo) >>= assertUnchanged "the repository" before

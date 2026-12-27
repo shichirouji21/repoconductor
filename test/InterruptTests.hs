@@ -109,7 +109,7 @@ leftBehind settles box = do
         said <- B.readFile report
         forM_ [ "RepoConductor stops here. It cannot tell whether a process that Git started is still writing"
               , "push failed, remote state unknown", "bad line length character: zzzz"
-              , "not started, nothing was changed: the batch had to stop"
+              , "publication not started: the batch had to stop"
               , "commit outcome unknown, no push", "interrupted, because the batch had to stop" ] $ \text ->
           assertBool (C.unpack said) (text `B.isInfixOf` said)
         order <- C.lines <$> B.readFile (root </> "order")

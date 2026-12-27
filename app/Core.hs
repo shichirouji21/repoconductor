@@ -39,7 +39,7 @@ import Publish.Decide (usableMessage)
 import Publish.Git (Git, asBytes, beforeMutation, openGit)
 import Publish.Model (Decision(..), Outcome(..), Plan, planBranch, planPushAddresses, planUpstream, PushFailure(..))
 import Publish.Run (Authority(..), publishReporting)
-import Publish.Screen (compactOutcome, identities, outcomeLines, reportLines)
+import Publish.Screen (compactOutcome, identities, noPublication, outcomeLines, reportLines)
 import Publish.Text (Charset(..), pathBytes, showRepository, showText)
 import Purity
   ( usesTags, tagCaption, TableWidths(..), tableHeader, displayStatusText, cellWidth, lineWidth, takeCells
@@ -377,15 +377,15 @@ commitAndPush permit candidates = do
       notify text = do
         put state { notice = Just (Notice text True) }
         return Nothing
-  if not (usableMessage message) then notify ["Commit & Push cancelled: no message. Nothing was changed."]
-    else if null candidates then notify ["Commit & Push: no repository is shown. Nothing was changed."]
+  if not (usableMessage message) then notify ["Commit & Push cancelled: no message.", noPublication]
+    else if null candidates then notify ["Commit & Push: no repository is shown.", noPublication]
     else do
       charset <- liftIO terminalCharset
       (opened, unrestored) <- liftIO (whileBusy openGit)
       unsafe unrestored
       leaveIfUnsafe charset
       case opened of
-        Left trouble -> notify ("Commit & Push: Git cannot be used. Nothing was changed." : showText charset trouble)
+        Left trouble -> notify ("Commit & Push: Git cannot be used." : noPublication : showText charset trouble)
         Right how -> do
           let names = identities charset (scanRoot state) candidates
           messageBytes <- liftIO $ asBytes message

@@ -33,13 +33,13 @@ Press `a` then `c` and enter a message. The preview covers the entire selection.
 
 RepoConductor waits for a fresh `y` at the question before it stages, commits or pushes. Earlier keys do not count. Press `u` to include untracked files or leave them out again and see a new preview. Any other key cancels. An empty message also cancels.
 
-Even if you cancel, Git and configured helpers may already have run during the preview. Cancellation leaves the dashboard readings alone. After confirmation the dashboard refreshes the preview candidates on return.
+If you cancel or the required terminal acknowledgement fails on Linux, RepoConductor does not stage, commit or push. Git can run a clean filter or another configured helper while preparing the preview. Cancelling leaves the dashboard readings alone and does not undo any files a helper wrote. After confirmation the dashboard refreshes the preview candidates on return.
 
 ```text
 Commit message: Fix the parser
 Includes: all staged and unstaged changes to tracked files. Untracked files are NOT included.
 
-Not changed (1):
+Excluded from publication (1):
   notes
       skipped: its branch has no upstream
 
@@ -197,7 +197,7 @@ The report says how far each repository got:
 
 | Report | What you know |
 |---|---|
-| `Not started`, `Could not start` | The requested operation did not start. Other jobs or configured programs may have run. |
+| `Publication not started`, `Not started`, `Could not start` | The requested operation did not start. Other jobs or configured programs may have run. |
 | `commit not created` | This job made no commit. Files it had added and that are still staged are listed. |
 | `committed …, but NOT pushed` | The commit is in your local repository, and this run did not push it. |
 | `push failed, remote state unknown` | The remote may have been updated, or some of several addresses. |

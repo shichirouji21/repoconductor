@@ -1,4 +1,4 @@
--- | The conversation before anything is changed: read the repositories, show what would happen, ask.
+-- | Read the repositories and ask before starting publication.
 module Publish.Confirm (Confirmed(..), confirm, terminalCharset) where
 
 import Control.Exception (throwIO)
@@ -48,7 +48,7 @@ confirm targets how limit charset repositories message = ask TrackedOnly
               _ -> return Nothing
             current targets directory
             return (decision,routes)
-      -- Nothing has been changed yet, so an unusable terminal can end this at once.
+      -- Publication has not started, so an unusable terminal can end this at once.
       observed <- asking' $ runBounded limit [(directory, inspect directory) | (directory, _) <- repositories]
                     (\_ -> return ()) (\_ _ -> return ())
       let decisions = [(directory, either (unreadable . pathBytes) (either unreadable fst) result)
@@ -64,9 +64,9 @@ confirm targets how limit charset repositories message = ask TrackedOnly
       case answerFor (count > 0) <$> answer of
         Right Confirm         -> return (Right (Confirmed inclusion decisions claims))
         Right SwitchUntracked -> ask (if inclusion == TrackedOnly then WithUntracked else TrackedOnly)
-        Right Cancel          -> return (Left ["Commit & Push cancelled. Nothing was changed."])
+        Right Cancel          -> return (Left ["Commit & Push cancelled.", noPublication])
         Left reason           -> return (Left
-          [ "Commit & Push refused: " ++ reason ++ ". Nothing was changed."
+          [ "Commit & Push refused: " ++ reason ++ ".", noPublication
           , "On Linux the terminal has to report that it received the question before a key can answer it." ])
 
 -- | What can be printed without an error.

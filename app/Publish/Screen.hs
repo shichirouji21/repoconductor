@@ -3,7 +3,7 @@
 -- | What Commit & Push shows: the preview, the question and the report, as lines of text.
 module Publish.Screen
   ( Answer(..), answerFor
-  , previewLines, questionLine
+  , previewLines, questionLine, noPublication
   , reportLines, outcomeLines, compactOutcome
   , identities
   ) where
@@ -26,6 +26,10 @@ answerFor publishable key = case key of
   Just 'u'               -> SwitchUntracked
   _                      -> Cancel
 
+-- | Preview reads can already have run configured helpers with side effects.
+noPublication :: String
+noPublication = "RepoConductor did not stage, commit or push."
+
 -- | Names for repositories that differ whenever the repositories do: their paths below the scan root.
 identities :: Charset -> FilePath -> [FilePath] -> [(FilePath, String)]
 identities charset root directories = [(directory, name directory) | directory <- directories]
@@ -40,7 +44,7 @@ identities charset root directories = [(directory, name directory) | directory <
 previewLines :: Charset -> Inclusion -> ByteString -> [(String, Decision)] -> [String]
 previewLines charset inclusion message decisions =
   [ "Commit message: " ++ showName charset message, "Includes: " ++ policy, "" ]
-  ++ section "Not changed" [(name, reasons) | (name, decision) <- decisions, Just reasons <- [notPublished decision]]
+  ++ section "Excluded from publication" [(name, reasons) | (name, decision) <- decisions, Just reasons <- [notPublished decision]]
   ++ section "Nothing to do"
        [ (name, ("in sync with its upstream as last fetched" ++ existing count) : leftOutLines charset leftOut)
        | (name, NothingToDo count leftOut) <- decisions ]
@@ -155,8 +159,8 @@ outcomeLines charset plan outcome = case outcome of
   AsPreviewed (Skipped reason)   -> labelled "skipped: " (reasonText reason)
   AsPreviewed (Publish _)        -> ["not carried out"]
   ChangedSince differences       ->
-    "refused: changed since the preview, nothing was done" : map ("  " ++) (concatMap (differenceLines charset addresses) differences)
-  NotStarted trouble             -> labelled "not started, nothing was changed: " (said trouble)
+    "refused: changed since the preview" : map ("  " ++) (concatMap (differenceLines charset addresses) differences)
+  NotStarted trouble             -> labelled "publication not started: " (said trouble)
   Published (Just commit) count  ->
     ["committed " ++ short commit ++ " and pushed to " ++ upstream ++ (if count > 0 then ", with " ++ existing count else "")]
   Published Nothing count        -> ["pushed " ++ existing count ++ " to " ++ upstream]
@@ -258,7 +262,7 @@ compactOutcome charset plan outcome = case outcome of
     indexCommand (maybe "Incomplete add feed" (const "Incomplete cleanup feed") preceding) trouble staging
   IndexFailed preceding trouble staging ->
     indexCommand (maybe "Index add failed, no commit" (const "Index cleanup failed, no commit") preceding) trouble staging
-  NotStarted trouble -> ("Not started, nothing changed", gitLines charset addresses trouble)
+  NotStarted trouble -> ("Publication not started", gitLines charset addresses trouble)
   Broken trouble -> ("RepoConductor failed here", gitLines charset addresses trouble)
   where
     addresses = maybe [] planAddresses plan

@@ -225,7 +225,7 @@ stagingCandidates (PossiblyStaged paths _) = paths
 data Outcome
   = AsPreviewed Decision            -- ^ nothing to do, skipped or refused, as the preview said
   | ChangedSince [Difference]       -- ^ refused when its turn came
-  | NotStarted Trouble              -- ^ refused or failed before anything was changed
+  | NotStarted Trouble              -- ^ refused or failed before starting publication
   | Published (Maybe CommitId) Int  -- ^ the new commit, if any, and the number of existing ones
   | NotCommitted Trouble [Path]     -- ^ why, and which added files Git would not take out of the index again
   | IndexFailed (Maybe Outcome) Trouble StagedPaths
