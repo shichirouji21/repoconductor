@@ -5,7 +5,7 @@
 -- | The direct child determines the exit status. Its pipes may belong to other processes by then.
 module Capture
   ( Input(..), InputStatus(..), StdoutMode(..), CommandResult(..), Captured(..), Stream(..), StreamEnd(..)
-  , LineSample(..), MachineFormat(..), streamImportant, streamDisplayPieces, streamExtraSamples, streamKnownLines
+  , LineSample(..), splitSample, MachineFormat(..), streamImportant, streamDisplayPieces, streamExtraSamples, streamKnownLines
   , capture, captureManual, captureMasked, captureStaged, Stages(..), unstaged, machineFailureDiagnostics, retainedBytes, drainGrace, LostChild(..)
   ) where
 
@@ -503,6 +503,12 @@ lineHeadBytes = lineBytes `div` 2
 
 lineGap :: ByteString
 lineGap = " [line middle omitted] "
+
+-- For a sample with sampleHasGap, even a clipped prefix can contain
+-- part of the inserted marker. Only these two fragments came from the pipe.
+splitSample :: ByteString -> (ByteString, ByteString)
+splitSample bytes = (leading, B.drop (B.length lineGap) rest)
+  where (leading, rest) = B.splitAt lineHeadBytes bytes
 
 drain :: (IOException -> String) -> Maybe Redactor -> Bool -> Handle -> IORef Buffer -> IO ()
 drain explain projection keepAll handle buffer = do

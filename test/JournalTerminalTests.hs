@@ -20,7 +20,9 @@ import Test.Tasty.HUnit (Assertion, assertBool, assertFailure, testCase, (@?=))
 
 journalTerminalTests :: TestTree
 journalTerminalTests = testGroup "Manual Journal"
-  [ testCase "reverse finishes keep duplicate names and separate streams in scan order" (reverseFinish False)
+  [ testCase "literal stream markers differ from empty output on both channels" literals
+  , testCase "wrapped payload cannot present an empty stream annotation" wrapped
+  , testCase "reverse finishes keep duplicate names and separate streams in scan order" (reverseFinish False)
   , testCase "debug keeps successful streams in the Journal through a filter change" (reverseFinish True)
   , testCase "eviction keeps hidden failures until a successful replacement" eviction
   , testCase "cancellation and empty selection spend no invocation or refresh" cancelled
@@ -215,8 +217,8 @@ truncated = withSandbox $ \box -> do
     assertBool (show row) (all (`notElem` row) ["warn","err"])
     details t >>= excludes payload
     history <- journal t
-    contains ["stdout | start-of-payload","stdout | output omitted between retained portions",
-              "stdout | end-of-payload","stdout | output truncated","stderr | other-stream"] history
+    contains ["stdout | start-of-payload","stdout ! output omitted between retained portions",
+              "stdout | end-of-payload","stdout ! output truncated","stderr | other-stream"] history
     excludes ["capture incomplete"] history
     quit t
 
@@ -271,4 +273,44 @@ missing = withSandbox $ \box -> do
     manualByMenu t command
     settled t ["Manual #2","1 succeeded"]
     readFile marker >>= (@?= path ++ "\n")
+    quit t
+
+literals :: Assertion
+literals = withSandbox $ \box -> do
+  _ <- newRepo box "literal"
+  _ <- newRepo box "silent"
+  let markers = ["(empty)","output truncated","output omitted between retained portions",
+                 "capture incomplete: pipe still open after exit","output omitted by Journal limit",
+                 "sample at byte 0 (may overlap retained portions)","[line middle omitted]"]
+  write (home box) "markers" (C.unlines markers)
+  withProductWindow 20 82 box ["--no-startup-refresh","--debug"] $ \t -> do
+    menu t
+    manualByMenu t "case $PWD in */literal) cat \"$HOME/markers\"; cat \"$HOME/markers\" >&2;; esac"
+    screen t >>= excludes markers
+    details t >>= excludes markers
+    history <- journal t
+    (_,output) <- divide "[#1]" history
+    (literal,silent) <- divide "[#2]" output
+    forM_ ["stdout","stderr"] $ \stream -> do
+      contains [stream <> " | " <> text | text <- markers] literal
+      excludes [stream <> " ! "] literal
+      contains [stream <> " ! (empty)"] silent
+      excludes [stream <> " | "] silent
+    quit t
+
+wrapped :: Assertion
+wrapped = withSandbox $ \box -> do
+  path <- repoPath <$> newRepo box "one"
+  let padding = B.replicate 29 120
+      spoof = "  stderr ! (empty)"
+  write path "line" (padding <> spoof <> "\n")
+  withProductWindow 20 40 box ["--no-startup-refresh","--debug"] $ \t -> do
+    menu t
+    manualByMenu t "cat line; cat line >&2"
+    screen t >>= excludes [padding,spoof]
+    details t >>= excludes [padding,spoof]
+    body <- linesOfJournal t
+    filter (B.isInfixOf spoof) body @?= ["  stdout |+" <> spoof, "  stderr |+" <> spoof]
+    filter (B.isInfixOf padding) body @?= ["  stdout | " <> padding, "  stderr | " <> padding]
+    send t "j" >> menu t
     quit t

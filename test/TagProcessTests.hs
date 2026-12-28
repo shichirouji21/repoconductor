@@ -440,7 +440,7 @@ tagProcessTests = testGroup "tag processes"
           new <- B.readFile pending
           ready <- newEmptyMVar
           let readDuring count = do
-                bytes <- maybe (assertFailure "live store disappeared") return =<< readStore file
+                bytes <- maybe (assertFailure "live store disappeared") return =<< readStore Nothing file
                 if bytes == new then return count else do
                   bytes @?= old
                   when (count == (0 :: Int)) (putMVar ready ())

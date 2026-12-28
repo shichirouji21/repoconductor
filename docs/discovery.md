@@ -21,6 +21,8 @@ ignored_paths = [
 
 If the file or the list is missing or empty, the scan has no exclusions. Opening the dashboard doesn’t change `tags.shi`. [Saved labels](tags.md#which-directory-owns-the-labels) stay in the store when you exclude a path.
 
+Keep `config.toml` and `tags.shi` separate, even when both are empty. If both names lead to one file, RepoConductor applies valid settings but leaves tags unavailable. Check where each link leads, separate the files and restart.
+
 ## What gets skipped
 
 Both scan modes check exclusions before looking for a `.git` marker or descending into a directory. If the scan root is an excluded directory or lies inside one, RepoConductor reports the exclusion and exits successfully without opening the dashboard or running Git. Excluded repositories have no rows or numbers.

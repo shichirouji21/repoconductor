@@ -13,6 +13,7 @@ import Data.ByteString (ByteString)
 import qualified Data.ByteString as B
 import Data.List (mapAccumL)
 import Data.Word (Word64)
+import Navigation (wrap)
 import Publish.Text (Charset, pathBytes, showName, showText)
 import System.Exit (ExitCode(..))
 
@@ -26,7 +27,7 @@ data Command = Command !ByteString !Bool
 data Target = Target !FilePath !(Maybe Word64) !Conclusion !(Maybe String)
 data Conclusion = ExitedWith !ExitCode !Channel !Channel | NoExit !String
 data Channel = Channel !StreamEnd !Bool !Bool ![Piece]
-data Piece = Portion !ByteString | Sample !Int !ByteString | Gap
+data Piece = Portion !ByteString | Sample !Int !Bool !ByteString | Gap
 
 empty :: History
 empty = History 0 []
@@ -122,13 +123,13 @@ allocate budget demands
 pieces :: Stream -> [Piece]
 pieces stream = case streamDisplayPieces stream of
   [front, back] -> Portion front : Gap :
-    [Sample (sampleOffset s) (sampleText s) | s <- streamExtraSamples stream] ++ [Portion back]
+    [Sample (sampleOffset s) (sampleHasGap s) (sampleText s) | s <- streamExtraSamples stream] ++ [Portion back]
   rest -> map Portion rest
 
 pieceSize :: Piece -> Int
 pieceSize Gap = 0
 pieceSize (Portion bytes) = B.length bytes
-pieceSize (Sample _ bytes) = B.length bytes
+pieceSize (Sample _ _ bytes) = B.length bytes
 
 demand :: Stream -> Int
 demand = sum . map pieceSize . pieces
@@ -149,7 +150,7 @@ retain budget stream = Channel ending (streamTruncated stream) (demand stream > 
       where
         bytes = B.copy . B.take n
         copy Gap = Gap
-        copy (Sample at text) = Sample at (bytes text)
+        copy (Sample at gap text) = Sample at gap (bytes text)
         copy (Portion text) = Portion (bytes text)
 
 pair :: [Int] -> [(Int,Int)]
@@ -194,22 +195,23 @@ sizes (History _ history) = map measure history
     usage _ = [0,0]
     size (Channel _ _ _ parts) = sum (map pieceSize parts)
 
-render :: Charset -> (FilePath -> String) -> History -> [String]
-render charset name (History total history) =
-  [ "No Manual commands yet." | null history ]
+render :: Int -> Charset -> (FilePath -> String) -> History -> [String]
+render width charset name (History total history) =
+  plain ([ "No Manual commands yet." | null history ]
   ++ ["Last 3 invocations. 4 KiB command, 4 MiB output per invocation, 15,360 bytes per stream.",
       "Commands, output and scrollback can contain sensitive data. History ends on exit."]
-  ++ [show (total - invocationLimit) ++ " older " ++ (if total == invocationLimit + 1 then "invocation" else "invocations") ++ " evicted." | total > invocationLimit]
+  ++ [show (total - invocationLimit) ++ " older " ++ (if total == invocationLimit + 1 then "invocation" else "invocations") ++ " evicted." | total > invocationLimit])
   ++ concatMap invocation history
   where
+    plain = concatMap (wrap width)
     invocation (Invocation n (Command bytes clipped) targets) =
-      ["Manual #" ++ show n ++ " | " ++ show (length targets) ++ (if length targets == 1 then " repository" else " repositories"),
+      plain (["Manual #" ++ show n ++ " | " ++ show (length targets) ++ (if length targets == 1 then " repository" else " repositories"),
        "Command: " ++ showName charset bytes]
-      ++ ["Command shortened for display (4 KiB)." | clipped] ++ concatMap target targets
+      ++ ["Command shortened for display (4 KiB)." | clipped]) ++ concatMap target targets
     target (Target path duration result problem) =
-      [name path, "  " ++ showName charset (pathBytes path),
+      plain ([name path, "  " ++ showName charset (pathBytes path),
        "  " ++ status result ++ maybe "" (\ns -> " | " ++ show (ns `div` 1000000) ++ " ms") duration]
-      ++ ["  RepoConductor " ++ safe charset why | Just why <- [problem]]
+      ++ ["  RepoConductor " ++ safe charset why | Just why <- [problem]])
       ++ case result of
         NoExit _ -> []
         ExitedWith _ out err -> channel "stdout" out ++ channel "stderr" err
@@ -218,14 +220,31 @@ render charset name (History total history) =
     status (ExitedWith (ExitFailure code) _ _)
       | code < 0 = "Terminated by signal " ++ show (negate code)
       | otherwise = "Exited with status " ++ show code
-    channel label (Channel ending truncated omitted parts) = map (("  " ++ label ++ " | ") ++) $
+    channel label (Channel ending truncated omitted parts) =
       concatMap display parts
-      ++ ["output omitted by Journal limit" | omitted]
-      ++ ["output truncated" | truncated]
+      ++ concat [note "output omitted by Journal limit" | omitted]
+      ++ concat [note "output truncated" | truncated]
       ++ case ending of
-        PipeStillOpen -> ["capture incomplete: pipe still open after exit"]
-        ReadFailed why -> ["capture incomplete: " ++ safe charset why]
-        Complete -> ["(empty)" | null parts && not omitted]
-    display (Portion bytes) = showText charset bytes
-    display Gap = ["output omitted between retained portions"]
-    display (Sample offset bytes) = ("sample at byte " ++ show offset ++ " (may overlap retained portions)") : showText charset bytes
+        PipeStillOpen -> note "capture incomplete: pipe still open after exit"
+        ReadFailed why -> note ("capture incomplete: " ++ safe charset why)
+        Complete -> if null parts && not omitted then note "(empty)" else []
+      where
+        -- Each physical line identifies its source, even across a page
+        -- boundary. A continuation has '+' in place of the separator space.
+        mark symbol text =
+          let prefix = if width >= 13 then "  " ++ label ++ " " ++ symbol
+                       else (if label == "stdout" then "o" else "e") ++ symbol
+              line separator chunk = prefix ++ separator ++ chunk
+          in zipWith line (" " : repeat "+") (wrap (width - length prefix - 1) text)
+        note = mark "!"
+        payload = concatMap (mark "|") . showText charset
+        display (Portion bytes) = payload bytes
+        display Gap = note "output omitted between retained portions"
+        display (Sample offset gap bytes) =
+          note ("sample at byte " ++ show offset ++ " (may overlap retained portions)")
+          ++ sampled ++ note "end of sample"
+          where
+            sampled
+              | gap = let (front,back) = splitSample bytes
+                      in payload front ++ note "[line middle omitted]" ++ payload back
+              | otherwise = payload bytes

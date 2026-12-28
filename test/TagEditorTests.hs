@@ -17,7 +17,7 @@ import Sandbox (Sandbox(..), cloneOf, home, newRepo, productEnvironment, recorde
 import System.Directory (createDirectoryIfMissing, doesFileExist, renameDirectory)
 import System.Exit (ExitCode(..))
 import System.FilePath (takeDirectory, takeFileName, (</>))
-import System.Posix.Files (createSymbolicLink, readSymbolicLink)
+import System.Posix.Files (createSymbolicLink, readSymbolicLink, removeLink)
 import System.Posix.IO (closeFd)
 import System.Posix.Signals (sigKILL, signalProcess)
 import System.Posix.Types (ProcessID)
@@ -284,6 +284,26 @@ tagEditorTests = testGroup "tag editors"
       renameDirectory original (beta f)
       restart f rows
       return elapsed
+  , testCaseInfo "settings redirected during real lock contention protect the file" $ fixture False $ \f -> do
+      let tags = live f
+          config = takeDirectory tags </> "config.toml"
+      B.writeFile tags ""
+      dashboard f (home (box f)) (alpha f) $ \terminal -> do
+        keys <- prepare terminal (AddTag "red")
+        hold f $ do
+          send terminal keys >> waitFor terminal waiting
+          createSymbolicLink tags config
+        menu terminal
+        settled terminal ["Tags not saved.", "config.toml"]
+        readSymbolicLink config >>= (@?= tags)
+        B.readFile tags >>= (@?= "")
+        removeLink config
+        prepare terminal (AddTag "red") >>= send terminal
+        success terminal
+        checkTable terminal [(alpha f,["red"])]
+        quit terminal
+      restart f [(alpha f,["red"])]
+      return "released after a failed lock attempt"
   , testCaseInfo "a real timeout preserves the file and a retry succeeds" $ fixture True $ \f -> do
       elapsed <- dashboard f (home (box f)) (alpha f) $ \terminal -> do
         checkTable terminal [(alpha f,["old"])]

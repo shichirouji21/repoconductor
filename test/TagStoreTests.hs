@@ -28,7 +28,7 @@ import Test.Tasty hiding (after)
 import Test.Tasty.HUnit
 
 tagStoreTests :: TestTree
-tagStoreTests = testGroup "tag storage" [inputs, ownership, publication]
+tagStoreTests = testGroup "tag storage" [inputs, ownership, publication, separation]
 
 quiet :: Stage -> IO ()
 quiet _ = return ()
@@ -49,6 +49,99 @@ labels f r = do
   roots <- scan [r]
   view <- load f roots
   return (view M.! r)
+
+separation :: TestTree
+separation = testGroup "settings separation"
+  [ testCase "edits check both the source and destination through replacement" $ do
+      forM_ [Locked,ReadInput,Staged,Published] $ \stop -> fixture $ \r f -> do
+        roots <- scan [r]
+        edit quiet f roots [r] (AddTag "keep") >>= (@?= Saved [])
+        old <- B.readFile f
+        let config = takeDirectory f </> "config.toml"
+            redirect stage = when (stage == stop) (createSymbolicLink f config)
+        (result,view) <- editView redirect f roots [r] (AddTag "fresh")
+        readSymbolicLink config >>= (@?= f)
+        if stop == Published then do
+          result @?= Saved []
+          case view of
+            Just (_,rows) -> unavailable (rows M.! r)
+            Nothing -> assertFailure "no committed view"
+        else collision result >> B.readFile f >>= (@?= old)
+        labels f r >>= unavailable
+        removeLink config
+        labels f r >>= (@?= Right ("keep" : ["fresh" | stop == Published]))
+  , testCase "review, adoption and backup stop on a newly shared file" $ do
+      forM_ [Locked,ReadInput,Closed "original",BackupReady,Staged] $ \stop -> fixture $ \r f -> do
+        let parent = takeDirectory f
+            config = parent </> "config.toml"
+            original = "repo/keep\n"
+            redirect stage = do
+              let phase = case stage of
+                    Closed temp -> Closed (takeFileName temp)
+                    _ -> stage
+              when (phase == stop) (createSymbolicLink f config)
+        rules <- X.validate [r ++ "-excluded"]
+        roots <- scanWith rules [r]
+        B.writeFile f original
+        consent <- review f roots r >>= either assertFailure return
+        (answer,view) <- adoptView redirect f roots consent
+        collision answer
+        case view of
+          Just (_,rows) -> unavailable (rows M.! r)
+          Nothing -> assertFailure "no fresh view after refusal"
+        review f roots r >>= unavailable
+        B.readFile config >>= (@?= original)
+        readSymbolicLink config >>= (@?= f)
+        entries <- listDirectory parent
+        let copies = filter ("tags.shi.backup-" `isPrefixOf`) entries
+        assertBool (show entries) (not (any (".tags-" `isPrefixOf`) entries))
+        mapM (B.readFile . (parent </>)) copies >>= (@?= [original | stop `elem` [BackupReady,Staged]])
+        removeLink config
+        adopt quiet f roots consent >>= (@?= Saved [])
+        labels f r >>= (@?= Right ["keep"])
+  , testCase "a moved source cannot become configuration during a migration" $ fixture $ \r f -> do
+      let config = takeDirectory f </> "config.toml"
+          redirect ReadInput = renameFile f config >> B.writeFile f "other/changed\n"
+          redirect _ = return ()
+      roots <- scan [r]
+      B.writeFile f "other/keep\n"
+      edit redirect f roots [r] (AddTag "never") >>= collision
+      B.readFile f >>= (@?= "other/changed\n")
+      B.readFile config >>= (@?= "other/keep\n")
+      filter ("tags.shi.backup-" `isPrefixOf`) <$> listDirectory (takeDirectory f) >>= (@?= [])
+  , testCase "redirecting the logical tag path cannot publish to its old target" $ do
+      forM_ [Locked,Staged] $ \stop -> fixture $ \r f -> do
+        let config = takeDirectory f </> "config.toml"
+            actual = f ++ "-other"
+            redirect stage = when (stage == stop) (removeLink f >> createSymbolicLink config f)
+        B.writeFile config ""
+        B.writeFile actual ""
+        createSymbolicLink actual f
+        roots <- scan [r]
+        edit redirect f roots [r] (AddTag "never") >>= refused
+        readSymbolicLink f >>= (@?= config)
+        labels f r >>= unavailable
+        mapM_ (\path -> B.readFile path >>= (@?= "")) [actual,config]
+  , testCase "dangling settings cannot become a first tag file" $ fixture $ \r f -> do
+      let config = takeDirectory f </> "config.toml"
+      roots <- scan [r]
+      createSymbolicLink f config
+      labels f r >>= unavailable
+      edit quiet f roots [r] (AddTag "never") >>= collision
+      doesPathExist f >>= (@?= False)
+      readSymbolicLink config >>= (@?= f)
+  , testCase "the last ownership recheck can still reveal a collision" $ fixture $ \_ f -> do
+      let config = takeDirectory f </> "config.toml"
+      B.writeFile f ""
+      transact Nothing quiet f (\_ -> return (Just (Change "new/tag\n" False (createSymbolicLink f config)))) >>= collision
+      B.readFile config >>= (@?= "")
+  ]
+  where
+    reason why = assertBool why ("config.toml" `isInfixOf` why)
+    unavailable (Left why) = reason why
+    unavailable (Right _) = assertFailure "shared store was used"
+    collision (NotSaved why) = reason why
+    collision other = assertFailure ("expected refusal, got " ++ show other)
 
 inputs :: TestTree
 inputs = testGroup "input"
@@ -594,7 +687,7 @@ operationResult fault = fixture $ \r file -> do
         return (Just (Change bytes True check))
       both name = [(name,"sync"),(name,"close")]
       reachedCandidate = fmap fst fault /= Just "original"
-  answer <- transactWith ops record file prepare
+  answer <- transactWith ops Nothing record file prepare
   readIORef events >>= (@?= both "original" ++ [op | reachedCandidate, op <- both "candidate"])
   points <- readIORef stages
   length (filter (== Published) points) @?= if fault == Nothing then 1 else 0

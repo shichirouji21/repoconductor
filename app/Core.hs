@@ -929,7 +929,9 @@ draw charset fresh view previous = do
           | width < 24 || not (fits width frameRoom dashboard) -> (Overview, Nothing, small)
           | otherwise -> (Overview, Nothing, dashboard)
         Details _ -> pageFrame width frameRoom view previous (if null detailBody then ["No additional details."] else detailBody)
-        Journal _ -> pageFrame width frameRoom view previous (concatMap (wrap width) (Journal.render charset named (history state)))
+        Journal _
+          | width < 5 -> (view, Nothing, small)
+          | otherwise -> pageFrame width frameRoom view previous (Journal.render width charset named (history state))
   liftIO $ do
     putStr clearScreen
     if mode state == "normal" then mapM_ putStrLn top

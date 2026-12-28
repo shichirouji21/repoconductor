@@ -144,7 +144,7 @@ load :: FilePath -> Scan -> IO View
 load path roots = snd <$> initialView path roots
 
 initialView :: FilePath -> Scan -> IO (Scan,View)
-initialView path roots = viewOf roots (readStore path >>= parse)
+initialView path roots = viewOf roots (readStore (X.startupConfig (exclusions roots)) path >>= parse)
 
 -- An observation failure after publication cannot turn a completed
 -- write into a failed one. Keep the evidence, with labels unavailable.
@@ -179,7 +179,7 @@ review path roots p = snd <$> reviewView path roots p
 reviewView :: FilePath -> Scan -> FilePath -> IO ((Scan,View), Either String Review)
 reviewView path roots p = do
   result <- observe $ do
-    raw <- readStore path
+    raw <- readStore (X.startupConfig (exclusions roots)) path
     store <- parse raw
     now <- observeStore roots store
     return (projection roots store now, proposal roots store now raw p)
@@ -231,7 +231,8 @@ save tell path roots intent = do
   -- records, never proposed labels or a replacement for the scan owner.
   observed <- newIORef roots
   let scoped = X.active (exclusions roots)
-  result <- transact tell path $ \raw -> do
+      config = X.startupConfig (exclusions roots)
+  result <- transact config tell path $ \raw -> do
     store <- parse raw
     let resolve = do
           seen <- readIORef observed
@@ -258,5 +259,5 @@ save tell path roots intent = do
   view <- case result of
     NotSaved _ | scoped -> Just <$> initialView path seen
                | otherwise -> return Nothing
-    _ -> readIORef snapshot >>= traverse (viewOf seen . return)
+    _ -> readIORef snapshot >>= traverse (\store -> viewOf seen (checkStore config path >> return store))
   return (result, view)

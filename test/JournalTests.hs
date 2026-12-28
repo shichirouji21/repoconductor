@@ -24,7 +24,7 @@ record :: String -> [J.Work] -> J.History -> J.History
 record text results = fst . J.record (J.command text) (zip (map show [1::Int ..]) results)
 
 display :: J.History -> [String]
-display = J.render Utf8 (\name -> "[#" ++ name ++ "]")
+display = J.render maxBound Utf8 (\name -> "[#" ++ name ++ "]")
 
 journalTests :: TestTree
 journalTests = testGroup "Journal retention"
@@ -94,9 +94,57 @@ journalTests = testGroup "Journal retention"
           lines' = display history
       J.sizes history @?= [(4,[B.length front + B.length tailBytes + 13,0])]
       length (filter (isInfixOf "error: repeated") lines') @?= 2
-      let fragments = filter (isInfixOf "stdout |") lines'
-      map (drop 11) fragments @?= ["error: repeated","error: repeated","output omitted between retained portions",
-                                   "sample at byte 128 (may overlap retained portions)","fatal: middle","last","output truncated"]
+      filter (isPrefixOf "  stdout ") lines' @?=
+        ["  stdout | error: repeated","  stdout | error: repeated","  stdout ! output omitted between retained portions",
+         "  stdout ! sample at byte 128 (may overlap retained portions)","  stdout | fatal: middle",
+         "  stdout ! end of sample","  stdout | last","  stdout ! output truncated"]
+  , testCase "real sample omissions and literal gaps stay distinct on both streams" $ do
+      let literal = " [line middle omitted] "
+          bytes = B.replicate 256 97 <> literal <> "tail"
+          sample at gap = LineSample at bytes gap False True Nothing
+          output = Stream ["head\n","end\n"] [sample 8 False, sample 800 True] True PipeStillOpen (4096,True) True
+          history = record "show" [work ExitSuccess output output] J.empty
+      J.sizes history @?= [(4,replicate 2 (9 + 2 * B.length bytes))]
+      forM_ ["  stdout ","  stderr "] $ \label -> do
+        let fragments = map (drop (length label)) (filter (isPrefixOf label) (display history))
+        fragments @?= ["| head","! output omitted between retained portions",
+                      "! sample at byte 8 (may overlap retained portions)",
+                      "| " ++ replicate 256 'a' ++ " [line middle omitted] tail","! end of sample",
+                      "! sample at byte 800 (may overlap retained portions)",
+                      "| " ++ replicate 256 'a',"! [line middle omitted]","| tail","! end of sample",
+                      "| end","! output truncated","! capture incomplete: pipe still open after exit"]
+  , testCase "wrapped warnings keep the stream and annotation on every row" $ do
+      let out = (payload "") { streamEnd = PipeStillOpen }
+          history = record "show" [work ExitSuccess out out] J.empty
+      forM_ [(8,"o","e"),(24,"  stdout ","  stderr "),(50,"  stdout ","  stderr ")] $ \(width,left,right) ->
+        forM_ [left,right] $ \prefix -> do
+          let rows = filter (isPrefixOf (prefix ++ "!")) (J.render width Utf8 id history)
+              lead = prefix ++ "! "
+              more = prefix ++ "!+"
+          map (take (length lead)) rows @?= lead : replicate (length rows - 1) more
+          concatMap (drop (length lead)) rows @?= "capture incomplete: pipe still open after exit"
+          assertBool (show rows) (length rows > 1 && all ((<= width) . length) rows)
+  , testCase "a Journal cut never exposes a partial synthetic sample marker" $ do
+      let gap = " [line middle omitted] "
+          sample = LineSample 4096 (B.replicate 256 97 <> gap <> "tail") True False True Nothing
+          out = Stream [B.replicate 4096 120,B.replicate 8192 121] [sample] True Complete (16384,False) True
+          full = payload (B.replicate 12288 113)
+      forM_ [-1,0,1,B.length gap - 1,B.length gap,B.length gap + 1] $ \cut -> do
+        -- Fill the invocation so the first two channels each get exactly cap.
+        let cap = 4096 + 256 + cut
+            (channels,spare) = J.streamLimit `divMod` cap
+            extra = payload (B.replicate spare 122)
+            others = replicate (channels - 2) full ++ [extra,payload ""]
+            pairs (a:b:rest) = work ExitSuccess a b : pairs rest
+            pairs _ = []
+            history = record "show" (work ExitSuccess out out : pairs others) J.empty
+            first = takeWhile (/= "[#2]") (display history)
+        J.sizes history @?= [(4,replicate channels cap ++ [spare] ++ [0 | even channels])]
+        forM_ ["  stdout ","  stderr "] $ \label -> do
+          let fragments = map (drop (length label)) (filter (isPrefixOf label) first)
+          filter (isPrefixOf "| ") fragments @?=
+            ["| " ++ replicate 4096 'x',"| " ++ replicate (min 256 (256 + cut)) 'a'] ++ ["| t" | cut > B.length gap]
+          assertBool (show cut) ("! output omitted by Journal limit" `elem` fragments)
   , testCase "success with incomplete capture shows state alone outside the Journal" $ do
       let left = (payload "PRIVATE-L") { streamEnd = PipeStillOpen }
           right = (payload "PRIVATE-R") { streamEnd = ReadFailed "unreadable" }
@@ -106,8 +154,9 @@ journalTests = testGroup "Journal retention"
           journal = unlines (display (record "script" [success] J.empty))
       D.resultState summary @?= D.SucceededWithWarning
       assertBool "leaked output" (not ("PRIVATE" `isInfixOf` show summary))
-      forM_ ["stdout | capture incomplete: pipe still open","stderr | capture incomplete: unreadable"] $ \line ->
-        assertBool line (line `isInfixOf` show summary && line `isInfixOf` journal)
+      forM_ [("stdout","pipe still open after exit"),("stderr","unreadable")] $ \(label,why) -> do
+        let warning separator = label ++ separator ++ "capture incomplete: " ++ why
+        assertBool label (warning " | " `isInfixOf` show summary && warning " ! " `isInfixOf` journal)
       forM_ ["PRIVATE-L","PRIVATE-R"] $ \line ->
         assertBool line (line `isInfixOf` show failed && line `isInfixOf` journal)
   , testCase "unstarted, interrupted and unknown work never invent an exit or duration" $ do

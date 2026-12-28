@@ -3290,7 +3290,7 @@ publishTransportTests = testGroup "publication transport"
             clearFilters terminal
             filterBy terminal "n" "aa-10"
             journalOnly terminal ["capture-probe"] ["[#12] work | Manual | warn", "stderr | capture incomplete"]
-              ["[#12] work", C.pack (repoPath repo), "stdout | capture-probe", "stderr | capture incomplete"]
+              ["[#12] work", C.pack (repoPath repo), "stdout | capture-probe", "stderr ! capture incomplete"]
           refreshes sandbox >>= (@?= [repoPath repo])
           send terminal "q" >> waitExit terminal >>= (@?= ExitSuccess)
   , testCase "a successful Manual mutation with an incomplete capture warns beside a failed status" $
@@ -3323,7 +3323,7 @@ publishTransportTests = testGroup "publication transport"
               let warning = "stderr | capture incomplete: pipe still open after exit"
               journalOnly terminal ["completed-work", "noted-before-exit"]
                 ["Exited successfully (capture incomplete)", warning]
-                ["stdout | completed-work", "stderr | noted-before-exit", warning]
+                ["stdout | completed-work", "stderr | noted-before-exit", "stderr ! capture incomplete: pipe still open after exit"]
             when competing $ do
               removeFile statusMarker
               send terminal "u" >> menu terminal

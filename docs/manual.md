@@ -16,9 +16,15 @@ The selected paths stay fixed. After a wait, [exclusions](discovery.md) or a tag
 
 The newest invocation comes first. Repositories appear in scan order regardless of when each command finished. Look for the dashboard reference `[#N]`, the selected path and the outcome. When available, elapsed time runs from worker start through capture, in milliseconds. That interval can include a wait to launch.
 
-Standard output and standard error appear separately in their own order. Terminal controls and undecodable bytes are escaped. A nonzero exit, a signal, a refusal before launch and a failure to start mean different things. If the batch has to stop, a job can be interrupted, left unstarted or have an unknown outcome. RepoConductor doesn’t fill in missing output or run the command again.
+Standard output and standard error appear separately in their own order. Terminal controls and undecodable bytes are escaped.
 
-- **Output truncated** means some bytes fell outside the capture limit. The Journal marks the gap and identifies sampled lines, which can overlap fragments at the edges.
+Read the marker after the stream name. A `|` introduces command output and a `!` introduces a Journal note. For example, `stdout | (empty)` means the command printed `(empty)`. With `stdout ! (empty)`, the command wrote nothing to that stream. The same markers apply to `stderr`.
+
+A `+` immediately after either marker means the previous line continues here. At widths of 5 to 12 columns, `o` and `e` stand for standard output and standard error. Widen the terminal if there’s no room for the results.
+
+A nonzero exit, a signal, a refusal before launch and a failure to start mean different things. If the batch has to stop, a job can be interrupted, left unstarted or have an unknown outcome. RepoConductor doesn’t fill in missing output or run the command again.
+
+- **Output truncated** means some bytes fell outside the capture limit. The Journal marks the gap and identifies sampled lines, which can overlap fragments at the edges. A `[line middle omitted]` note marks a gap inside a sample.
 - **Capture incomplete** means a pipe remained open after the command ended or the reader failed. An exit status of zero still counts as a successful exit. Check the warning before relying on the output.
 - **Output omitted by Journal limit** means the invocation filled its shared budget. Every target still appears.
 

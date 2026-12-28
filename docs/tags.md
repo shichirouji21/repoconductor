@@ -2,6 +2,8 @@
 
 Local tags let you group working directories independently of Git tags. RepoConductor stores them in `~/.config/repoconductor/tags.shi`. Editing them runs no Git command.
 
+Keep `tags.shi` separate from `config.toml`. You can use symlinks to different files. If both names lead to one file, or if RepoConductor can’t tell, tags are unavailable. Check the links and restart after correcting them.
+
 ## Select and edit
 
 To label one project, open its directory. The examples below use a trusted repository at `~/work/project`. Skipping startup still allows [later Git reads](status.md#what-runs-when). Use lowercase keys at the menus.
@@ -45,6 +47,8 @@ An edit checks its targets again after waiting and before replacement. A tag-fil
 
 ## What gets saved
 
+RepoConductor protects both the configuration file it read at startup and the one a new session would read. It checks resolved paths and file identities before reading tags, after waiting for the lock and just before replacing the file. The settings stay fixed. If you move the original file or the filesystem reuses its identity, you may need to restart even when the files appear separate.
+
 Before converting an older file, RepoConductor saves an exact copy beside the target as `tags.shi.backup-*`. Binding pending records also makes a private backup. A backup failure stops the change. More than one backup can be valid, including one made before an edit that later failed.
 
 - The oldest files used `name/one/two`. Empty slash fields disappear. A literal carriage return is data. Later files used Haskell tuples such as `("/work/project",["one","two"])`, sometimes with just a basename. A complete valid tuple takes precedence even if it also looks like a slash record.
@@ -62,7 +66,7 @@ These guarantees do not cover a kernel crash, loss of power, a network or synced
 
 ## Recover without losing later edits
 
-Close **every** editor first. Keep both the current file and the backup you intend to use. Check their contents, including records from other scan roots. Restoring an old file wholesale would also undo unrelated edits made since that backup.
+Close **every** editor first. Check that `config.toml` doesn’t point at the file you plan to replace. Keep both the current file and the backup you intend to use. Compare their contents, including records from other scan roots. Restoring an old file wholesale would also undo unrelated edits made since that backup.
 
 The example below assumes a regular, single-link file you own, a private directory without ACLs, and that you want owner-only permissions. For a symlink, work directly in the target directory on the target file instead. Do not replace the link. If a command fails, stop and check why. Use a new recovery directory for each attempt.
 

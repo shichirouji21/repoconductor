@@ -3,7 +3,7 @@
 -- | The settings are fixed for the scan. The directories their names
 -- identify can change, including one which did not exist at startup.
 module Exclusions
-  ( Rules, none, active, spellings, load, validate, inspect, excluded, permit, require, requireDirectory, refusal
+  ( Rules, startupConfig, none, active, spellings, load, validate, inspect, excluded, permit, require, requireDirectory, refusal
   , LinkUse(..), permitFile, requireFile, permitDirectory ) where
 
 import Control.Exception (IOException, bracket, bracketOnError, try)
@@ -26,20 +26,23 @@ import System.Posix.Files
 import System.Posix.IO (closeFd, fdToHandle)
 import System.Posix.Types (DeviceID, FileID)
 import Tags.Native (openInput, realPath)
-import Tags.Store (entry)
+import Tags.Store (ConfigFile, configFile, entry)
 import qualified Toml
 
-data Rules = Rules [FilePath] [FilePath]
+data Rules = Rules [FilePath] [FilePath] (Maybe ConfigFile)
+
+startupConfig :: Rules -> Maybe ConfigFile
+startupConfig (Rules _ _ config) = config
 
 none :: Rules
-none = Rules [] []
+none = Rules [] [] Nothing
 
 active :: Rules -> Bool
-active (Rules paths _) = not (null paths)
+active (Rules paths _ _) = not (null paths)
 
 -- Retain both the configured and resolved spellings of known competitors.
 spellings :: Rules -> IO [FilePath]
-spellings (Rules paths resolved) = do
+spellings (Rules paths resolved _) = do
   -- A configured alias may have moved or acquired a destination.
   current <- attempt (mapM rootIdentity paths)
   case current of
@@ -88,16 +91,17 @@ locate path = findParent (dropTrailingPathSeparator path) False
           when (takeFileName p == ".." || p == parent) (fail "cannot resolve parent traversal")
           findParent parent True
 
-readConfig :: FilePath -> IO B.ByteString
+readConfig :: FilePath -> IO (B.ByteString, Maybe ConfigFile)
 readConfig path = do
   (resolved, status, missing) <- locate path
-  if missing then return B.empty else do
+  if missing then return (B.empty,Nothing) else do
     unless (isRegularFile status) (fail "expected a regular configuration file")
     let acquire = bracketOnError (openInput resolved) closeFd $ \fd -> do
           opened <- getFdStatus fd
           unless (isRegularFile opened && identity status == identity opened) (fail "configuration file changed")
           fdToHandle fd
-    bracket acquire hClose B.hGetContents
+    bytes <- bracket acquire hClose B.hGetContents
+    return (bytes,Just (configFile resolved status))
 
 load :: IO (Either String Rules)
 load = do
@@ -106,10 +110,12 @@ load = do
     Left _ -> return (Left "Cannot locate ~/.config/repoconductor/config.toml")
     Right path -> do
       result <- attempt $ do
-        values <- readConfig path >>= either fail return . settings
+        (bytes,source) <- readConfig path
+        values <- either fail return (settings bytes)
         home <- getHomeDirectory
         paths <- mapM (expand home) values
-        validate paths
+        Rules names resolved _ <- validate paths
+        return (Rules names resolved source)
       let failure why = Left ("Cannot use " ++ showName AsciiOnly (pathBytes path)
                               ++ ": " ++ showName AsciiOnly (pathBytes (ioeGetErrorString why)))
       return (either failure Right result)
@@ -124,7 +130,7 @@ load = do
 validate :: [FilePath] -> IO Rules
 validate paths = do
   resolved <- mapM check (zip [1 :: Int ..] paths)
-  return (Rules (nub paths) (catMaybes resolved))
+  return (Rules (nub paths) (catMaybes resolved) Nothing)
   where
     check (i, path) = do
       result <- attempt (rootIdentity path)
@@ -151,8 +157,8 @@ excluded rules path = fmap fst <$> inspect rules path
 -- tag. Report the name already resolved for this decision, never the
 -- parent of a missing path and never a tag identity.
 inspect :: Rules -> FilePath -> IO (Either String (Bool, Maybe FilePath))
-inspect (Rules [] _) _ = return (Right (False, Nothing))
-inspect (Rules paths _) path = do
+inspect (Rules [] _ _) _ = return (Right (False, Nothing))
+inspect (Rules paths _ _) path = do
   result <- attempt $ do
     roots <- map snd . catMaybes <$> mapM rootIdentity paths
     (resolved, status, missing) <- locate path

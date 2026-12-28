@@ -14,20 +14,22 @@ import qualified Data.Text as T
 import qualified Data.Text.Encoding as T
 import Sandbox
 import StatusTerminalTests (rowsOf)
-import System.Directory (createDirectory, createDirectoryIfMissing, doesPathExist, listDirectory, removeDirectory, removeFile)
+import System.Directory (createDirectory, createDirectoryIfMissing, doesPathExist, listDirectory, removeDirectory, removeFile, renameFile)
 import System.Exit (ExitCode(..))
 import System.FilePath ((</>), takeDirectory, takeFileName)
 import System.IO.Error (isDoesNotExistError, isPermissionError, tryIOError)
 import System.Posix.Files
-  ( createNamedPipe, createSymbolicLink, deviceID, fileID, getFileStatus, removeLink, setFileMode )
+  ( createNamedPipe, createLink, createSymbolicLink, readSymbolicLink, deviceID, fileID, getFileStatus, removeLink, setFileMode )
 import System.Process (CreateProcess(..), readCreateProcessWithExitCode)
 import Terminal
-import TerminalTests (manualByMenu, menu, productExecutable, refreshes, withProduct)
+import TerminalTests (addDashboardTag, numberedRows, settled, manualByMenu, menu, productExecutable, refreshes, withProduct)
 import Test.Tasty
 import Test.Tasty.HUnit
 
 configTests :: TestTree
-configTests = testGroup "startup exclusions"
+configTests = testGroup "startup exclusions" $
+  [ testCase ("settings and tags stay separate: " ++ show variant) (separation variant)
+  | variant <- [minBound .. maxBound] ] ++
   [ testCase "absent, empty and linked settings are read without writes" optional
   , testCase "whole paths, literal characters and both walks" branches
   , testCase "the ignored root, its aliases and descendants exit before Git" roots
@@ -285,3 +287,79 @@ arguments = withSandbox $ \box -> do
     (exit,_,problem) <- run args
     exit @?= ExitFailure 1
     assertBool problem (isInfixOf why problem && not (isInfixOf "config.toml" problem))
+
+data Alias = TagsLink | ConfigLink | Both | HardLink | Late | Away | Moved | Replaced | Independent
+  deriving (Bounded, Enum, Eq, Show)
+
+separation :: Alias -> Assertion
+separation variant = withSandbox $ \box -> do
+  _ <- newRepo box "one"
+  let file = config box
+      parent = takeDirectory file
+      tags = parent </> "tags.shi"
+      shared = home box </> "other"
+      alias = home box </> "alias"
+      moved = home box </> "moved"
+      original = if variant == ConfigLink then "" else "discovery.ignored_paths = ['~/PRIVATE-archive']\n"
+      safe = variant == Independent
+      expect = do
+        B.readFile file >>= (@?= original)
+        when (not safe) $ do
+          B.readFile tags >>= (@?= original)
+          sort <$> listDirectory parent >>= (@?= ["config.toml","tags.shi"])
+      launch = withProduct box ["--no-startup-refresh","--debug"]
+  createDirectoryIfMissing True parent
+  when (variant /= ConfigLink) $ do
+    hidden <- repoPath <$> newRepo box "excluded"
+    createSymbolicLink hidden (home box </> "PRIVATE-archive")
+  createSymbolicLink (home box) alias
+  B.writeFile shared original
+  case variant of
+    TagsLink -> B.writeFile file original >> createSymbolicLink file tags
+    ConfigLink -> B.writeFile tags original >> createSymbolicLink tags file
+    Both -> createSymbolicLink shared file >> createSymbolicLink (alias </> "other") tags
+    HardLink -> B.writeFile file original >> createLink file tags
+    Late -> B.writeFile file original
+    Independent -> B.writeFile file original >> B.writeFile shared "" >> createSymbolicLink shared tags
+    _ -> createSymbolicLink shared file
+  forgetCalls box
+  launch $ \t -> do
+    menu t
+    table <- screen t >>= numberedRows
+    map (take 2) table @?= [["1","one"]]
+    when (variant `elem` [TagsLink,ConfigLink,Both,HardLink]) (settled t ["Tags unavailable","config.toml"])
+    case variant of
+      Late -> createSymbolicLink file tags
+      _ | variant `elem` [Away,Moved,Replaced] -> do
+        removeLink file
+        B.writeFile file original
+        when (variant /= Away) (renameFile shared moved)
+        when (variant == Replaced) (B.writeFile shared original)
+        createSymbolicLink (if variant == Moved then moved else shared) tags
+      _ -> return ()
+    addDashboardTag t "fresh"
+    expect
+    if safe then settled t ["fresh"] else do
+      settled t ["Tags not saved","config.toml"]
+      send t "t" >> waitFor t "(V)iew" >> waitKeyRead t
+      send t "v" >> menu t
+      settled t ["config.toml"]
+      text <- transcript t
+      assertBool "settings content projected as labels" (not ("PRIVATE-archive" `B.isInfixOf` text))
+    send t "q" >> waitExit t >>= (@?= ExitSuccess)
+  case variant of
+    TagsLink -> readSymbolicLink tags >>= (@?= file)
+    ConfigLink -> readSymbolicLink file >>= (@?= tags)
+    Both -> readSymbolicLink file >>= (@?= shared) >> readSymbolicLink tags >>= (@?= alias </> "other")
+    HardLink -> do
+      first <- fileID <$> getFileStatus file
+      fileID <$> getFileStatus tags >>= (@?= first)
+    Late -> readSymbolicLink tags >>= (@?= file)
+    Moved -> readSymbolicLink tags >>= (@?= moved)
+    _ -> readSymbolicLink tags >>= (@?= shared)
+  launch $ \t -> do
+    menu t
+    when safe (settled t ["fresh"])
+    send t "q" >> waitExit t >>= (@?= ExitSuccess)
+  expect
+  recordedCalls box >>= (@?= [])

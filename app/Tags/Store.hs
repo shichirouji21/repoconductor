@@ -1,7 +1,8 @@
 -- | The live name changes at exactly one rename. Only the editor holds the
 -- parent lock. A reader keeps its own open file across a replacement.
 module Tags.Store
-  ( entry, readStore, readExactly, transact, transactWith, CopyOps(..), Change(..), Stage(..), Result(..) ) where
+  ( entry, ConfigFile, configFile, checkStore, readStore, readExactly
+  , transact, transactWith, CopyOps(..), Change(..), Stage(..), Result(..) ) where
 
 import Control.Concurrent (threadDelay)
 import Control.Exception (IOException, bracket, bracket_, catch, finally, mask, mask_, try)
@@ -24,7 +25,7 @@ import System.Posix.Directory (createDirectory)
 import System.Posix.Files
 import System.Posix.IO (closeFd, fdReadBuf, fdSeek, fdWriteBuf)
 import System.Posix.Temp (mkdtemp)
-import System.Posix.Types (Fd, FileMode, FileOffset)
+import System.Posix.Types (DeviceID, Fd, FileID, FileMode, FileOffset)
 import System.Posix.User (getEffectiveUserID)
 import Tags.Native
 
@@ -78,15 +79,54 @@ destination p = do
     Just s | isSymbolicLink s || isRegularFile s -> realPath p
            | otherwise -> fail ("expected a regular tags file: " ++ p)
 
-readStore :: FilePath -> IO (Maybe ByteString)
-readStore p = do
-  present <- parentExists False (takeDirectory p)
-  if not present then return Nothing else do
-    path <- destination p
-    fmap snd <$> readRegular False path
+-- Keep only the resolved name and identity verified at startup. The
+-- settings themselves stay fixed, even if a link is redirected later.
+data ConfigFile = ConfigFile !FilePath !DeviceID !FileID
 
-readRegular :: Bool -> FilePath -> IO (Maybe (FileStatus, ByteString))
-readRegular writing path = do
+configFile :: FilePath -> FileStatus -> ConfigFile
+configFile path s = ConfigFile path (deviceID s) (fileID s)
+
+-- Protect both the file we loaded and the one a restart would use.
+-- The open source may no longer be under its old name. Compare it too.
+separate :: Maybe ConfigFile -> FilePath -> FilePath -> Maybe FileStatus -> IO ()
+separate startup path target source = do
+  let config = takeDirectory path </> "config.toml"
+      live = do
+        present <- entry config
+        case present of
+          Nothing -> return Nothing
+          Just _ -> do
+            status <- getFileStatus config
+            unless (isRegularFile status) refused
+            resolved <- realPath config
+            return (Just (configFile resolved status))
+      refused = fail "Cannot keep tags.shi separate from config.toml. Check both files and links, then restart"
+  current <- attempt live >>= either (const refused) return
+  actual <- destination path
+  unless (actual == target) (fail "tag destination changed while editing")
+  present <- entry target
+  let overlaps (ConfigFile name device number) =
+        name == target || any (\s -> deviceID s == device && fileID s == number) [s | Just s <- [present,source]]
+  when (any overlaps [file | Just file <- [startup,current]]) refused
+
+checkStore :: Maybe ConfigFile -> FilePath -> IO ()
+checkStore startup path = do
+  target <- destination path
+  separate startup path target Nothing
+
+readStore :: Maybe ConfigFile -> FilePath -> IO (Maybe ByteString)
+readStore startup path = do
+  present <- parentExists False (takeDirectory path)
+  if not present then return Nothing else do
+    target <- destination path
+    let check = separate startup path target
+    check Nothing
+    original <- readRegular (check . Just) False target
+    check (fst <$> original)
+    return (snd <$> original)
+
+readRegular :: (FileStatus -> IO ()) -> Bool -> FilePath -> IO (Maybe (FileStatus, ByteString))
+readRegular check writing path = do
   exists <- entry path
   case exists of
     Nothing -> return Nothing
@@ -95,6 +135,7 @@ readRegular writing path = do
       bracket (openInput path) closeFd $ \fd -> do
         s <- getFdStatus fd
         regular s
+        check s
         when writing $ do
           uid <- getEffectiveUserID
           unless (fileOwner s == uid && linkCount s == 1) $
@@ -167,22 +208,25 @@ data CopyOps = CopyOps
   , closeCopy :: FilePath -> Fd -> IO ()
   }
 
-transact :: (Stage -> IO ()) -> FilePath -> (Maybe ByteString -> IO (Maybe Change)) -> IO Result
+transact :: Maybe ConfigFile -> (Stage -> IO ()) -> FilePath -> (Maybe ByteString -> IO (Maybe Change)) -> IO Result
 transact = transactWith (CopyOps (const syncFile) (const closeFd))
 
-transactWith :: CopyOps -> (Stage -> IO ()) -> FilePath -> (Maybe ByteString -> IO (Maybe Change)) -> IO Result
-transactWith ops tell path decide = mask $ \restore -> do
+transactWith :: CopyOps -> Maybe ConfigFile -> (Stage -> IO ()) -> FilePath -> (Maybe ByteString -> IO (Maybe Change)) -> IO Result
+transactWith ops startup tell path decide = mask $ \restore -> do
   committed <- newIORef False
   problems <- newIORef []
   let note e = modifyIORef' problems (show (e :: IOException) :)
       cleanup action = action `catch` note
       locked target fd = do
         tell Locked
-        actual <- destination path
-        unless (actual == target) (fail "tag destination changed while waiting")
-        original <- readRegular True target
+        let check = separate startup path target
+        check Nothing
+        original <- readRegular (check . Just) True target
+        let verify = check (fst <$> original)
         tell ReadInput
+        verify
         proposed <- decide (snd <$> original)
+        verify
         case proposed of
           Nothing -> return ()
           Just change -> do
@@ -197,22 +241,28 @@ transactWith ops tell path decide = mask $ \restore -> do
                 owned 0o700 status
                 checkProtection stage
               case original of
-                Just (_,raw) | backup change ->
+                Just (_,raw) | backup change -> do
+                  verify
                   withCopy ops cleanup tell (return False) dir "original" raw Nothing $ \temp -> do
                     let name = parent </> ("tags.shi.backup-" ++ takeFileName dir)
+                    verify
                     createLink temp name
                     tell BackupReady
+                    verify
                 _ -> return ()
               withCopy ops cleanup tell (readIORef committed) dir "candidate" (output change) (fst <$> original) $ \temp -> do
                 tell Staged
+                verify
                 recheck change
                 mask_ $ do
+                  verify
                   rename temp target
                   writeIORef committed True
                 tell Published
       run = do
         _ <- parentExists True (takeDirectory path)
         target <- destination path
+        separate startup path target Nothing
         bracket (openDirectory (takeDirectory target)) (cleanup . closeFd) $ \fd ->
           bracket_ (acquire tell fd) (cleanup (unlock fd)) (locked target fd)
   outcome <- attempt (restore run)
@@ -263,6 +313,6 @@ withCopy ops cleanup tell published dir name bytes metadata use = mask $ \restor
   (do restore (fill fd) `finally` closeCopy ops name fd
       restore $ do
         tell (Closed path)
-        verified <- readRegular False path
+        verified <- readRegular (const (return ())) False path
         unless ((snd <$> verified) == Just bytes) (fail "tag copy verification failed")
         use path) `finally` cleanup remove
