@@ -30,6 +30,8 @@ navigationTests = testGroup "navigation"
   , testCase "scan numbers survive exclusions, filtering, held work and priority order" numbers
   , testCase "equal, escaped, clipped and reference-like names have distinct paths" names
   , testCase "both views page to their limits and clamp on resize without effects" pages
+  , testCase "short overviews fit numbered rows before and after overflow" shortOverviews
+  , testCase "short overviews keep a marked row and count with filtered-out failures" shortProblems
   , testCase "both pages fit a compact menu at 24 columns by 8 rows" compactPages
   , testCase "filtered review uses scan numbers and needs separate consent" review
   ]
@@ -280,6 +282,117 @@ names = withSandbox $ \box -> do
     recordedCalls box >>= (@?= [])
     quit t
 
+-- Compact controls still have a real key boundary. Never relax the
+-- full-caption assertions used by the normal-sized cases.
+smallFrame :: Int -> Int -> Terminal -> IO ByteString
+smallFrame height width t = do
+  waitFor t "(Q)"
+  waitKeyRead t
+  frame <- screen t
+  compactBar height width frame
+  return frame
+
+compactBar :: Int -> Int -> ByteString -> Assertion
+compactBar height width frame = do
+  let bar = dropWhile (not . B.isPrefixOf "(F)") (C.lines frame)
+  assertEqual (C.unpack frame) ["(F)","(A)","(U)","(T)","(D)","(J)","(Q)"] (concatMap C.words bar)
+  assertBool (C.unpack frame) (screenLineCount width frame < height)
+
+shortOverviews :: Assertion
+shortOverviews = withSandbox $ \box -> do
+  forM_ [1..5::Int] $ \count -> do
+    path <- repoPath <$> newRepo box ("r" ++ show count)
+    forgetCalls box
+    before <- snapshotWithGitDirectory box path
+    let expected = [[decimal i,"r" <> decimal i] | i <- [1..count]]
+        check height width t = do
+          -- The larger neighbours can keep the full menu with a short
+          -- count for five rows. Up to four fit in full with short labels.
+          let captions = count == 1 || (count == 5 && width > 24)
+          frame <- if captions then menu t >> footer height width t else smallFrame height width t
+          contains frame ["# Name","Job"]
+          let shown = pairs frame
+              fitsAll = count <= height - 3 - (if width >= 27 then 1 else 2)
+          if fitsAll then do
+            assertEqual (C.unpack frame) expected shown
+            assertBool (C.unpack frame) (not ("Showing " `B.isInfixOf` frame))
+          else do
+            assertBool (C.unpack frame) (not (null shown) && length shown < count)
+            shown @?= take (length shown) expected
+            contains frame ["Showing " <> decimal (length shown) <> " of " <> decimal count <> " selected"]
+            when (height == 8 && width == 24) (contains frame ["selected repositories"])
+          return frame
+    withProductWindow 8 24 box ["--no-startup-refresh"] $ \t -> do
+      original <- check 8 24 t
+      send t "du"
+      detail <- smallFrame 8 24 t
+      contains detail ["Details 1/","n/p  d back"]
+      send t "j"
+      smallFrame 8 24 t >>= \frame -> contains frame ["Journal 1/","No Manual commands yet."]
+      send t "j"
+      check 8 24 t >>= (@?= original)
+      when (count >= 3) $ forM_ [(7,24),(9,25),(8,27)] $ \(height,width) -> do
+        send t "d" >> waitFor t "(Q)" >> waitKeyRead t
+        resizeTerminal t height width
+        send t "d"
+        void (check height width t)
+      resizeTerminal t 4 24
+      send t "j" >> waitFor t "(Q)" >> waitKeyRead t
+      send t "j"
+      smallFrame 4 24 t >>= \frame -> contains frame ["Resize"]
+      resizeTerminal t 35 120
+      void (nextFrame t "j")
+      void (nextFrame t "j")
+      pairs <$> footer 35 120 t >>= (@?= expected)
+      quit t
+    recordedCalls box >>= (@?= [])
+    snapshotWithGitDirectory box path >>= assertUnchanged "short overview" before
+
+shortProblems :: Assertion
+shortProblems = withSandbox $ \box -> do
+  forM_ [1..11::Int] $ \i -> void (newRepo box ("a" ++ show i))
+  path <- repoPath <$> newRepo box "last"
+  forgetCalls box
+  withProductWindow 40 120 box ["--no-startup-refresh"] $ \t -> do
+    menu t
+    filterBy t "n" "last"
+    manualByMenu t "echo X >&2; exit 29"
+    settled t ["last | Manual | err","Exited with status 29"]
+    refreshes box >>= (@?= [path])
+    clearFilters t
+    forgetCalls box
+    before <- snapshotWithGitDirectory box path
+    let shrink readFrame = do
+          void (nextFrame t "j")
+          resizeTerminal t 8 24
+          send t "j"
+          readFrame
+        inspect = do
+          resizeTerminal t 40 120
+          readDetails t ["[#12] last","Manual","stderr | X","Exited with status 29"]
+          void (nextFrame t "d")
+    marked <- shrink (smallFrame 8 24 t)
+    assertEqual (C.unpack marked) [["12","last"]] (pairs marked)
+    assertBool (C.unpack marked) (any (elem "err") (table marked))
+    contains marked ["Showing 1 of 12 selected","[#12]","Manual","err","X"]
+    inspect
+    filterBy t "n" "!a2"
+    filtered <- shrink (smallFrame 8 24 t)
+    pairs filtered @?= [["12","last"]]
+    contains filtered ["Showing 1 of 11 selected","[#12]","Manual","err","X"]
+    inspect
+    clearFilters t
+    filterBy t "n" "absent"
+    hidden <- shrink (menu t >> footer 8 24 t)
+    pairs hidden @?= []
+    contains hidden ["[#12]","Manual","err","X"]
+    inspect
+    clearFilters t
+    pairs <$> screen t >>= assertBool "lost original scope" . (== 12) . length
+    recordedCalls box >>= (@?= [])
+    snapshotWithGitDirectory box path >>= assertUnchanged "short failure" before
+    quit t
+
 compactPages :: Assertion
 compactPages = withSandbox $ \box -> do
   path <- repoPath <$> newRepo box "project"
@@ -289,12 +402,8 @@ compactPages = withSandbox $ \box -> do
     menu t
     original <- footer 8 24 t
     let press key = send t key >> waitFor t "(Q)" >> waitKeyRead t >> screen t
-        compact frame height = do
-          let bar = dropWhile (not . B.isPrefixOf "(F)") (C.lines frame)
-          assertEqual (C.unpack frame) ["(F)","(A)","(U)","(T)","(D)","(J)","(Q)"] (concatMap C.words bar)
-          assertBool (C.unpack frame) (screenLineCount 24 frame < height)
         check title key index frame = do
-          compact frame 8
+          compactBar 8 24 frame
           contains frame [title <> " " <> decimal index <> "/", "n/p  " <> key <> " back"]
           let body = takeWhile (not . B.isPrefixOf "n/p") (drop 1 (C.lines frame))
           assertBool (C.unpack frame) (not (null (C.words (B.concat body))))
@@ -315,7 +424,7 @@ compactPages = withSandbox $ \box -> do
     void (footer 35 120 t)
     resizeTerminal t 4 24
     tiny <- press "d"
-    compact tiny 4
+    compactBar 4 24 tiny
     contains tiny ["Resize"]
     resizeTerminal t 8 24
     press "p" >>= (@?= details)

@@ -2,7 +2,7 @@
 
 -- | Dashboard keys only change a view. Clamp page numbers again when
 -- rendering with the current terminal size.
-module Navigation (View(..), navigate, controls, PageCount, pageFrame, wrap, screenRows, fitLines, stripColors) where
+module Navigation (View(..), navigate, controls, compactControls, PageCount, pageFrame, wrap, screenRows, fitLines, stripColors) where
 
 import Purity (cellWidth, lineWidth)
 import Static (header, mainOptions)

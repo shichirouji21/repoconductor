@@ -873,11 +873,13 @@ draw charset fresh view previous = do
                 printRow (path, row) = getPrint charset widths (numbers state Map.! path) (captions Map.! path) row
                 tableCost = screenRows width prioritized
                 firstRowCost = screenRows width (take 1 prioritized)
-                markedCost = screenRows width (map printRow (takeWhile ((/= Succeeded) . settledResult . fst) orderedRows))
+                markedRows = takeWhile ((/= Succeeded) . settledResult . fst) orderedRows
+                markedCost = screenRows width (map printRow markedRows)
                 noticeTitle = ["Commit & Push:" | publicationNotice]
-                scope table =
-                  ["Showing " ++ show (length table) ++ " of " ++ show (length rowLines)
-                    ++ " selected repositories" | length table < length rowLines]
+                total = length rowLines
+                scope short shown =
+                  ["Showing " ++ show shown ++ " of " ++ show total ++ " selected"
+                    ++ (if short then "" else " repositories") | shown < total]
                 layout heading gap footer =
                   let available = frameRoom - screenRows width (heading ++ gap ++ footer)
                       place countSpace =
@@ -893,19 +895,36 @@ draw charset fresh view previous = do
                             tableReserve = min tableCost (room - screenRows width protected)
                             visibleReports = fitLines width (room - tableReserve) (important ++ metadata)
                             visibleTable = fitLines width (room - screenRows width visibleReports) prioritized
-                        in (visibleTable, visibleReports)
-                      (withoutScope, _) = place []
-                      (table, displayed) = place (scope withoutScope)
-                      score = ( length (filter (`elem` currentUnits) displayed)
-                              , length (filter (`elem` olderUnits) displayed)
-                              , publicationNotice && "Commit & Push:" `elem` displayed
-                              , not (null displayed)
-                              , not (null table) )
-                  in (score, heading ++ table ++ scope table ++ gap ++ displayed ++ footer)
+                        in (visibleTable, visibleReports, length (take (length visibleReports) important))
+                      (withoutScope, _, _) = place []
+                      shown = length withoutScope
+                      -- An overflow count costs rows too. Check the actual
+                      -- frame after reserving them, before ranking it.
+                      candidate short =
+                        let (table, displayed, material) = place (scope short shown)
+                            n = length table
+                            frame = heading ++ table ++ scope short n ++ gap ++ displayed ++ footer
+                            problems = ( length (filter (`elem` currentUnits) displayed)
+                                       , length (filter (`elem` olderUnits) displayed)
+                                       , publicationNotice && "Commit & Push:" `elem` displayed
+                                       , material, min n (length markedRows) )
+                            -- Prefer the full menu unless abbreviating it
+                            -- saves a problem, a marked row or the whole table.
+                            score = ( total == 0 || n > 0, problems, n == total
+                                    , footer == menu, not short, not (null displayed), n )
+                        in [(score, frame) | fits width frameRoom frame
+                                           , total == 0 || n > 0 || not (null displayed)]
+                  in candidate False ++
+                    if screenRows width (scope False shown) > screenRows width (scope True shown)
+                      then candidate True else []
                 choose best smaller = if fst smaller > fst best then smaller else best
-                spaced = layout tableHead [""] menu
-                tighter = [layout tableHead [] menu, layout (filter (not . null) tableHead) [] menu]
-            in (snd (List.foldl' choose spaced tighter), True)
+                tight = filter (not . null) tableHead
+                shortMenu = compactControls width
+                layouts = layout tableHead [""] menu ++ layout tableHead [] menu ++ layout tight [] menu
+                       ++ [option | length shortMenu < length menu, option <- layout tight [] shortMenu]
+            in case layouts of
+              [] -> (small, True)
+              first : rest -> (snd (List.foldl' choose first rest), True)
       paths = Set.toAscList (Set.fromList (tableDetails ++ map fst entries ++ map fst uncertain
                                ++ if overflow then Map.keys visible else []))
       referencedPaths = concatMap repositoryDetails paths
