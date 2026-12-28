@@ -2,24 +2,28 @@
 
 -- | The Git calls of Commit & Push.
 module Publish.Git
-  ( Git, openGit, openGitIn, forAction, forStore, contacting, guardedBy, beforeMutation, forPlan, forObservation, inByteLocale, gitCommand
+  ( Git, openGit, openGitIn, openScoped, acquire, exclusions, watchScope, withOperands, forAction, forStore, contacting, guardedBy, beforeMutation, forPlan, forObservation, inByteLocale, gitCommand
   , succeeded, complaint, readbackComplaint, git, gitAction, machineResponse, silentReply
   , asking, askingAs, askingValidatedAs, askingIfAnyAs, askingConfig, askingConfigValidated, validationContext, line, asBytes
   , observe, readAddresses
   , Marker, referenceMarkers, fileMarkers, markerFile, fileName, environmentOf, withVariable
   ) where
 
-import Control.Exception (IOException, evaluate, try)
+import Control.Exception (evaluate)
+import Control.Monad.Except (ExceptT(..), runExceptT, throwError)
+import Control.Monad.IO.Class (liftIO)
 import Data.Bifunctor (first)
 import Data.ByteString (ByteString)
 import qualified Data.ByteString as B
 import qualified Data.ByteString.Char8 as C
 import Data.Char (toLower)
+import Data.IORef (newIORef, readIORef, writeIORef)
+import qualified Exclusions as X
+import qualified GitDirectory
 import qualified Data.Map.Strict as Map
 import Data.Maybe (fromMaybe, isJust)
 import qualified Data.Set as Set
-import GHC.Foreign (peekCStringLen, withCStringLen)
-import GHC.IO.Encoding (TextEncoding, getFileSystemEncoding, getForeignEncoding)
+import FileNames (argument, asBytes, fileName)
 import System.Directory (doesFileExist)
 import System.Environment (getEnvironment)
 import System.Exit (ExitCode(..))
@@ -40,9 +44,33 @@ data Git = Git
   , variables :: Policy.Environment
   , original :: Policy.Environment
   , protectedAddresses :: [Address]
+  , exclusions :: X.Rules
+  , denied :: IO ()
   , checkOwner :: IO (Either Trouble ())
   , checkWrite :: IO (Either Trouble ())
   }
+
+-- Git can decline to answer a secondary settings query. A scope veto
+-- instead refuses the entire job, even for an inactive submodule.
+watchScope :: Git -> (Git -> IO a) -> IO (Either Trouble a)
+watchScope how action = do
+  blocked <- newIORef False
+  answer <- action how { denied = writeIORef blocked True }
+  veto <- readIORef blocked
+  return (if veto then Left (C.pack X.refusal) else Right answer)
+
+-- Attach the exact paths before their quoting or NUL framing. This
+-- permission composes with the selected owner, inside the launch lock.
+withOperands :: X.LinkUse -> FilePath -> [Path] -> Git -> Git
+withOperands use directory paths how
+  | not (X.active (exclusions how)) = how
+  | otherwise = how { checkOwner = runExceptT $ do
+      ExceptT (checkOwner how)
+      mapM_ check paths }
+  where
+    check bytes = do
+      name <- liftIO (fileName bytes) >>= maybe (throwError "Cannot check discovery exclusions") return
+      ExceptT (first C.pack <$> X.permitFile (exclusions how) use (directory </> name))
 
 guardedBy :: IO (Either Trouble ()) -> Git -> Git
 guardedBy guard how = how { checkOwner = guard }
@@ -197,15 +225,24 @@ diagnosticText labelSingle captured =
 -- out, so that each command works on the repository it is started in; Git itself names them, and the known ones go
 -- even if it does not. The ones that carry configuration stay.
 openGit :: IO (Either Trouble Git)
-openGit = getEnvironment >>= openGitIn "git"
+openGit = openScoped X.none
+
+openScoped :: X.Rules -> IO (Either Trouble Git)
+openScoped rules = getEnvironment >>= acquire rules "git"
 
 openGitIn :: FilePath -> [(String, String)] -> IO (Either Trouble Git)
-openGitIn executable inherited = do
-  safe <- materialized (Policy.protected inherited)
-  let initial = Git executable safe inherited [] (return (Right ())) (return (Right ()))
+openGitIn = acquire X.none
+
+acquire :: X.Rules -> FilePath -> [(String,String)] -> IO (Either Trouble Git)
+acquire rules executable inherited = do
+  -- Inventory is itself a launch. Do not select an inherited store even
+  -- for this first question. Still validate Git's complete list below.
+  let applicable (name,_) = not (X.active rules) || notElem name knownToSelect
+  safe <- materialized (filter applicable (Policy.protected inherited))
+  let initial = Git executable safe inherited [] rules (return ()) (return (Right ())) (return (Right ()))
   result <- askingValidatedAs RefLines initial "." ["rev-parse", "--local-env-vars"] parseVariableNames
   case result of
-    Left trouble -> return (Left trouble)
+    Left trouble -> return (Left (if X.active rules then trouble <> ". Start in an allowed directory." else trouble))
     Right names -> do
       -- Materialize the machine reply and its selected environment at this
       -- acquisition. Parallel candidates and later previews share the result.
@@ -236,38 +273,22 @@ runGit how directory arguments input mode = do
       let preflight = case mode of
             MachineStdout -> return (Right ())
             Diagnostics -> checkWrite how
-          permitted = first C.unpack <$> (preflight >>= either (return . Left) (const (checkOwner how)))
+          -- Keep scope separate from replaceable ownership callbacks.
+          -- This runs under the launch lock and never starts another Git.
+          check = do
+            owner <- checkOwner how
+            case owner of
+              Left why -> return (Left why)
+              Right () -> do
+                result <- GitDirectory.allowed (exclusions how) directory (environmentOf how "GIT_DIR")
+                either (const (denied how)) (const (return ())) result
+                return result
+          permitted = first C.unpack <$> (preflight >>= either (return . Left) (const check))
       result <- captureStaged unstaged { permission = permitted } (protectedAddresses how) (Feed input) mode (gitCommand how directory strings)
       -- A mutation's own receipt must survive a later ownership failure.
       case mode of
         Diagnostics -> return result
-        MachineStdout -> either (LaunchFailed . C.unpack) (const result) <$> checkOwner how
-
--- | The string that becomes exactly these bytes as an argument of a process; none when there is no such string.
--- Arguments are encoded with the foreign encoding, which leaves out what it cannot represent without a word: a branch
--- name would lose a byte and could become the name of another branch.
-argument :: ByteString -> IO (Maybe String)
-argument bytes = getForeignEncoding >>= exactly bytes
-
--- | The string that names this path to the file system.
-fileName :: ByteString -> IO (Maybe FilePath)
-fileName bytes = getFileSystemEncoding >>= exactly bytes
-
-exactly :: ByteString -> TextEncoding -> IO (Maybe String)
-exactly bytes encoding
-  | C.all (< '\x80') bytes = return (Just (C.unpack bytes))
-  | otherwise = do
-      attempt <- try $ do
-        string <- B.useAsCStringLen bytes (peekCStringLen encoding) >>= \s -> evaluate (length s) >> return s
-        back <- withCStringLen encoding string B.packCStringLen
-        return (string, back)
-      return $ case attempt :: Either IOException (String, ByteString) of
-        Right (string, back) | back == bytes -> Just string
-        _                                    -> Nothing
-
--- | A string that was read from the terminal as the bytes that were typed.
-asBytes :: String -> IO ByteString
-asBytes string = getFileSystemEncoding >>= \encoding -> withCStringLen encoding string B.packCStringLen
+        MachineStdout -> either (LaunchFailed . C.unpack) (const result) <$> check
 
 -- ---------------------------------------------------------------------------
 -- Observing a repository
@@ -287,7 +308,11 @@ observe acquired directory = do
   where
     located root = fileName root >>= \name -> case name of
       Nothing   -> return (Left "the repository's location cannot be handled exactly in this locale")
-      Just path -> either (Left . C.pack) (\same -> Right (if same then AtCandidate else Elsewhere root)) <$> sameDirectory directory path
+      Just path -> do
+        permission' <- X.permit (exclusions acquired) path
+        case permission' of
+          Left why -> return (Left (C.pack why))
+          Right () -> either (Left . C.pack) (\same -> Right (if same then AtCandidate else Elsewhere root)) <$> sameDirectory directory path
 
 -- | Facts of which nothing is known. A decision that needs one of them refuses.
 nothingRead :: Facts
@@ -343,7 +368,7 @@ readOperations how directory = do
   case answer of
     Left trouble -> return (Left trouble)
     Right paths -> do
-      found <- mapM (uncurry (markerFile directory)) (zip markers paths)
+      found <- mapM (uncurry (markerFile how directory)) (zip markers paths)
       return (merge <$> sequence found <*> sequence references)
   where
     locateMarkers text
@@ -378,27 +403,35 @@ fileMarkers =
   [("rebase-merge", Rebase), ("rebase-apply", RebaseOrApplyPatches), ("sequencer", Sequence), ("BISECT_LOG", Bisect)]
 
 -- | Looks for a marker at its path, which Git may give relative to the directory.
-markerFile :: FilePath -> Marker -> ByteString -> IO (Either Trouble [InProgress])
-markerFile directory (marker, operation) path = do
+markerFile :: Git -> FilePath -> Marker -> ByteString -> IO (Either Trouble [InProgress])
+markerFile how directory (marker, operation) path = do
   there <- exists path
   case there of
     Right True | operation == RebaseOrApplyPatches -> do
       applying <- exists (path <> "/applying")
       rebasing <- exists (path <> "/rebasing")
-      return . Right . (: []) . (`InProgress` marker) $ case (applying, rebasing) of
-        (Right True, Right False) -> ApplyPatches
-        (Right False, Right True) -> Rebase
-        _                         -> RebaseOrApplyPatches
+      return $ case (applying, rebasing) of
+        (Right True, Right False) -> found ApplyPatches
+        (Right False, Right True) -> found Rebase
+        (Left why, _) | X.active (exclusions how) -> Left why
+        (_, Left why) | X.active (exclusions how) -> Left why
+        _ -> found RebaseOrApplyPatches
     _ -> return ((\is -> [InProgress operation marker | is]) <$> there)
   where
+    found kind = Right [InProgress kind marker]
     exists place = fileName place >>= \name -> case name of
       Nothing     -> return (Left "the location of the Git directory cannot be handled exactly in this locale")
       Just string -> do
-        presence <- pathPresence (directory </> string)
-        return $ case presence of
-          Present        -> Right True
-          Absent         -> Right False
-          Unknown reason -> Left (C.pack reason)
+        let file = directory </> string
+        checked <- X.permitFile (exclusions how) X.FollowLink file
+        case checked of
+          Left why -> return (Left (C.pack why))
+          Right () -> do
+            presence <- pathPresence file
+            return $ case presence of
+              Present        -> Right True
+              Absent         -> Right False
+              Unknown reason -> Left (C.pack reason)
 
 readUpstream :: Git -> FilePath -> Ref -> CommitId -> IO (Either Trouble Upstream, Either Trouble Route)
 readUpstream how directory branch commit = do
@@ -470,7 +503,8 @@ readChanges how directory status = do
       (\raw -> (,) raw <$> parseChanges raw)
     sameContent [] = return (Right Set.empty)
     sameContent open = do
-      result <- runGit how directory ["hash-object", "--stdin-paths"]
+      let checking = withOperands X.FollowLink directory (map fst open) how
+      result <- runGit checking directory ["hash-object", "--stdin-paths"]
         (C.unlines (map (quotedPath . fst) open)) MachineStdout
       return $ do
         (code, text) <- machineResponseAs ObjectLines result
@@ -488,11 +522,15 @@ ignoredSubmodules how directory status
   | null moved = return (False, Right Set.empty)
   | otherwise = do
       everywhere <- askingConfig how directory ["--get", "diff.ignoreSubmodules"]
-      described <- doesFileExist (directory </> ".gitmodules")
-      perModule <- if described
-        then askingConfigValidated ConfigRecords how directory
-          ["-z", "--file", ".gitmodules", "--get-regexp", "^submodule\\..*\\.(path|ignore)$"] [] parseConfigRecords
-        else return (Right [])
+      let file = directory </> ".gitmodules"
+      checked <- X.permitFile (exclusions how) X.FollowLink file
+      perModule <- case checked of
+        Left why -> return (Left (C.pack why))
+        Right () -> do
+          described <- doesFileExist file
+          if described then askingConfigValidated ConfigRecords (withOperands X.FollowLink directory [".gitmodules"] how) directory
+            ["-z", "--file", ".gitmodules", "--get-regexp", "^submodule\\..*\\.(path|ignore)$"] [] parseConfigRecords
+          else return (Right [])
       return $ (,) True $ do
         setting <- everywhere
         modules <- perModule

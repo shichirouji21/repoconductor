@@ -1,7 +1,7 @@
 -- | Observe once for the dashboard. For an edit, work only from the latest
 -- complete file under the writer lock, keeping the original scan identities.
 module Taggy
-  ( Scan(..), Observations, View, scan, discover, verify, load, initialView, edit, editView
+  ( Scan(..), Observations, View, scan, scanWith, discover, discoverWith, verify, load, initialView, edit, editView
   , Review, review, reviewView, describe, adopt, adoptView, tagPath ) where
 
 import Control.Exception (IOException, try)
@@ -14,8 +14,9 @@ import Data.List (intercalate)
 import qualified Data.Set as S
 import System.FilePath ((</>), isAbsolute)
 import Dashboard (TagEdit)
+import qualified Exclusions as X
 import OS (getConfigPath)
-import Publish.Git (asBytes, fileName)
+import FileNames (asBytes, fileName)
 import Publish.Text (pathBytes, pathString)
 import Tags.Format
 import Tags.Match
@@ -26,7 +27,9 @@ import Tags.Store
 -- Keep confirmed spelling evidence for unbound sources, not their labels.
 -- A rescan alone discards the original directory observations.
 data Scan = Scan
-  { discovered :: Observations
+  { exclusions :: X.Rules
+  , pruned :: S.Set FilePath
+  , discovered :: Observations
   , priorNames :: Claims
   , priorPaths :: Claims
   }
@@ -42,19 +45,28 @@ observe action = do
   where showError e = show (e :: IOException)
 
 discover :: FilePath -> IO (Either String Directory)
-discover path = observe $ do
+discover = discoverWith X.none
+
+discoverWith :: X.Rules -> FilePath -> IO (Either String Directory)
+discoverWith rules path = observe $ do
+  X.requireFile rules X.FollowLink path
   first <- fingerprint path
   resolved <- realPath path
+  X.require rules resolved
   identity <- fingerprint resolved
+  X.requireFile rules X.FollowLink path
   latest <- fingerprint path
   unless (first == identity && latest == identity) $
     fail "directory changed during discovery"
   Directory <$> (pathString <$> asBytes resolved) <*> pure identity
 
 scan :: [FilePath] -> IO Scan
-scan paths = do
-  roots <- traverse discover (M.fromList [(p,p) | p <- paths])
-  return (Scan roots M.empty M.empty)
+scan = scanWith X.none
+
+scanWith :: X.Rules -> [FilePath] -> IO Scan
+scanWith rules paths = do
+  roots <- traverse (discoverWith rules) (M.fromList [(p,p) | p <- paths])
+  return (Scan rules S.empty roots M.empty M.empty)
 
 -- Discovery failures never turn into new identities in this dashboard.
 checked :: Scan -> Observations -> FilePath -> Either String Directory
@@ -66,7 +78,7 @@ checked roots now p = do
 
 verify :: Scan -> FilePath -> IO (Either String ())
 verify roots p = do
-  now <- discover p
+  now <- discoverWith (exclusions roots) p
   return (() <$ checked roots (M.singleton p now) p)
 
 -- A saved path is a sequence of bytes, not a string to be re-encoded in
@@ -76,14 +88,20 @@ observeStore roots store = do
   let rows = records store
       paths = S.fromList (filter isAbsolute (map keyOf rows))
       names = S.fromList [spelling name | Pending _ name _ <- rows, not (isAbsolute name)]
+      rules = exclusions roots
+      inspect = discoverWith rules
       saved p = do
         native <- fileName (pathBytes p)
-        maybe (return (Left "cannot decode saved path")) discover native
+        maybe (return (Left "cannot decode saved path")) inspect native
   known <- traverse saved (M.fromSet id paths)
-  current <- traverse discover (M.mapWithKey const (discovered roots))
-  let fresh = claims (discovered roots) current known rows
+  current <- traverse inspect (M.mapWithKey const (discovered roots))
+  -- An omitted owner cannot free a historical name for adoption. Include
+  -- explicit descendants even when discovery pruned a higher directory.
+  let unavailable = M.fromList [(spelling p, S.singleton Nothing)
+                               | p <- X.spellings rules ++ S.toList (pruned roots)]
+      fresh = M.unionWith S.union unavailable (claims (discovered roots) current known rows)
       pathsNow = M.unionWith S.union fresh (M.restrictKeys (priorPaths roots) (S.map spelling paths))
-  namesNow <- basenameClaims pathsNow names
+  namesNow <- basenameClaims rules pathsNow names
   let combined = M.unionWith S.union namesNow (M.restrictKeys (priorNames roots) names)
   return (Evidence current known pathsNow combined)
 

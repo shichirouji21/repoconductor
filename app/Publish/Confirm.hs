@@ -44,7 +44,7 @@ confirm targets how limit charset repositories message = ask TrackedOnly
             acting <- authorize targets how OwnWorktree directory
             decision <- liftIO (decide inclusion <$> observe acting directory)
             routes <- case decision of
-              Publish plan -> Just <$> ExceptT (receivers directory (planPushAddresses plan))
+              Publish plan -> Just <$> ExceptT (receivers (exclusions how) directory (planPushAddresses plan))
               _ -> return Nothing
             current targets directory
             return (decision,routes)

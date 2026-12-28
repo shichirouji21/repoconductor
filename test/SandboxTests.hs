@@ -31,6 +31,7 @@ import Publish.Model
 import Publish.Run
 import Fixtures
 import Sandbox
+import ScopedTagTests (scopedTagTests)
 import TagStoreTests (tagStoreTests)
 import TagProcessTests (tagProcessTests)
 import Test.Tasty hiding (after)
@@ -38,7 +39,7 @@ import Test.Tasty.HUnit
 
 sandboxTests :: TestTree
 sandboxTests = testGroup "sandbox"
-  [ OverlapTests.tests, EvidenceTests.tests, tagStoreTests, tagProcessTests, harnessTests, writeFreeTests, operationTests, placeTests, upstreamTests, contentTests, nameTests
+  [ OverlapTests.tests, EvidenceTests.tests, scopedTagTests, tagStoreTests, tagProcessTests, harnessTests, writeFreeTests, operationTests, placeTests, upstreamTests, contentTests, nameTests
   , commitTests, recheckTests, heldBackTests, pushTests ]
 
 -- ---------------------------------------------------------------------------

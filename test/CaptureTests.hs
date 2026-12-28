@@ -4,7 +4,7 @@ module CaptureTests (captureTests, captureHost, isolationWorker) where
 
 import Capture
 import Control.Concurrent (threadDelay)
-import Control.Concurrent.Async (AsyncCancelled(..), cancel, mapConcurrently, mapConcurrently_, wait, waitCatch, withAsync)
+import Control.Concurrent.Async (asyncThreadId, AsyncCancelled(..), cancel, mapConcurrently, mapConcurrently_, wait, waitCatch, withAsync)
 import Control.Concurrent.MVar (newEmptyMVar, putMVar, readMVar, takeMVar, tryPutMVar)
 import Control.Exception (ErrorCall, IOException, bracket, finally, fromException, try)
 import Control.Monad (filterM, forM_, unless, void, when)
@@ -18,12 +18,14 @@ import Foreign.C.Types (CInt(..))
 import Foreign.Marshal.Array (allocaArray)
 import Foreign.Ptr (Ptr)
 import Foreign.Storable (peekElemOff)
+import qualified Exclusions as X
+import GHC.Conc (BlockReason(BlockedOnMVar), ThreadStatus(ThreadBlocked), threadStatus)
 import GHC.Clock (getMonotonicTime)
 import Publish.Git (beforeMutation, complaint, gitAction, guardedBy, openGitIn, readbackComplaint)
 import Publish.Text (Charset(Utf8))
-import Sandbox (Repo(..), Sandbox(..), endedByRelease, eventually, fixtureGit, fixtureProcess, holdCommand, newRepo, productEnvironment,
+import Sandbox (Repo(..), Sandbox(..), endedByRelease, eventually, fixtureGit, fixtureProcess, home, scanRoot, holdCommand, newRepo, productEnvironment,
                 recordedCalls, releaseCommand, stillHeld, waitHeld, withSandbox)
-import System.Directory (doesFileExist, listDirectory)
+import System.Directory (doesFileExist, listDirectory, removeFile)
 import System.Environment (getExecutablePath)
 import System.Exit (ExitCode(..))
 import System.FilePath ((</>))
@@ -371,6 +373,31 @@ captureTests = testGroup "capture"
         writeIORef allowed True
         _ <- expectExit ExitSuccess =<< within "the next launch" waiting
         void (fixtureGit sandbox (repoPath repo) ["update-ref", "-d", "refs/heads/late"])
+  , testCase "Manual checks a newly created exclusion after waiting for the launch lock" $ withSandbox $ \box -> do
+      let rule = home box </> "future"
+          directory = scanRoot box
+          marker = directory </> "ran"
+          command = (fixtureCommand box "/bin/sh" ["-c", "pwd > ran"]) { cwd = Just directory }
+      rules <- X.validate [rule]
+      inside <- newEmptyMVar
+      release <- newEmptyMVar
+      let hold = unstaged { permission = Right () <$ (putMVar inside () >> takeMVar release) }
+          launch = captureManual (X.permit rules directory) command
+      X.permit rules directory >>= (@?= Right ())
+      withAsync (captureStaged hold [] (Feed "") Diagnostics (fixtureCommand box "/bin/sh" ["-c", ":"])) $ \slow -> do
+        within "the held launch" (takeMVar inside)
+        withAsync launch $ \late -> do
+          within "Manual waiting behind it" $ eventually "launch lock" $ do
+            state <- threadStatus (asyncThreadId late)
+            return (if state == ThreadBlocked BlockedOnMVar then Just () else Nothing)
+          createSymbolicLink directory rule
+          putMVar release ()
+          void (expectExit ExitSuccess =<< within "the held launch" (wait slow))
+          within "the refused launch" (wait late) >>= (@?= LaunchFailed X.refusal)
+      doesFileExist marker >>= (@?= False)
+      removeFile rule
+      void (expectExit ExitSuccess =<< within "the allowed launch" launch)
+      readFile marker >>= (@?= directory ++ "\n")
   , testCase "a cancelled or failed launch lets the next one start" $ withSandbox $ \sandbox -> do
       let next = expectExit ExitSuccess =<< within "the next launch" (runShell sandbox Diagnostics "exit 0")
           stuck stages = do

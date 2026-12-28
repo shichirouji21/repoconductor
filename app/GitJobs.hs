@@ -20,7 +20,7 @@ import GitEvidence (Evidence, Part(..), elsewhere, gather, holds, wrote)
 import GitOverlap (Overlap, Reached(..), keys, recursive, recursiveWith)
 import GitReach (Store(..), reached)
 import Measure (Scope(..))
-import Publish.Git (Git, asBytes, beforeMutation, contacting, forAction, forObservation, forStore, gitAction, guardedBy)
+import Publish.Git (Git, exclusions, asBytes, beforeMutation, contacting, forAction, forObservation, forStore, gitAction, guardedBy)
 import Publish.Model (Ref, Trouble)
 import Publish.Run (Authority(..), Write(..))
 import Tags.Format (Stamp)
@@ -45,11 +45,11 @@ freeze scan permit paths = Targets . Map.fromList <$> mapM bind paths
                 return (either (const (Left "Selected directory changed or unavailable")) Right verified)
           begin = do
             ExceptT permission
-            original <- ExceptT (snapshot path)
+            original <- ExceptT (snapshot (Taggy.exclusions scan) path)
             refusal <- liftIO (newIORef Nothing)
             let inspect = do
                   ExceptT permission
-                  now <- ExceptT (snapshot path)
+                  now <- ExceptT (snapshot (Taggy.exclusions scan) path)
                   unless (original == now) (throwError "Repository identity changed since selection")
                 check = do
                   prior <- readIORef refusal
@@ -186,7 +186,7 @@ transports :: Check () -> Git -> Git -> RepoAction -> FilePath -> Reached -> Che
 transports same local acting action path found
   | null (submodules found) && null (possible found) = return acting
   | otherwise = do
-      top <- ExceptT (snapshot path)
+      top <- ExceptT (snapshot (exclusions local) path)
       selected <- known top
       others <- mapM known (Map.elems (Map.fromList [(adminPath binding, binding) | binding <- submodules found]))
       let judge = either Left (forStore acting . fst) . snd

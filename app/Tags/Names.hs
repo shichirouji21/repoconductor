@@ -7,7 +7,8 @@ import Control.Exception (IOException, try)
 import Data.Char (toLower)
 import qualified Data.Map.Strict as M
 import qualified Data.Set as S
-import Publish.Git (fileName)
+import FileNames (fileName)
+import qualified Exclusions as X
 import Publish.Text (pathBytes)
 import System.FilePath ((</>), dropTrailingPathSeparator, takeDirectory)
 import System.Posix.Files (deviceID, fileID, isDirectory, isSymbolicLink)
@@ -20,10 +21,11 @@ type Entries = M.Map FilePath Entry
 
 -- A failed alternate lookup is different from a missing sibling. A known
 -- file, or an unrelated symlink, cannot be a directory entry of the scan.
-probe :: FilePath -> FilePath -> IO (Either IOException (Maybe Entry))
-probe parent name = try $ do
+probe :: X.Rules -> FilePath -> FilePath -> IO (Either IOException (Maybe Entry))
+probe rules parent name = try $ do
   native <- fileName (pathBytes (parent </> name))
   path <- maybe (fail "cannot decode sibling name") return native
+  X.requireFile rules X.FollowLink path
   found <- entry path
   return $ case found of
     Just s | isDirectory s || isSymbolicLink s -> Just (deviceID s,fileID s)
@@ -57,15 +59,15 @@ missingNames parents = S.fromList
 
 -- Probe each spelling once per parent, even for hundreds of nearby rows.
 -- Only a parent with a positive match needs the extra collision check.
-basenameClaims :: Claims -> S.Set FilePath -> IO Claims
-basenameClaims paths names
+basenameClaims :: X.Rules -> Claims -> S.Set FilePath -> IO Claims
+basenameClaims rules paths names
   | S.null names = return M.empty
   | otherwise = do
       let groups = M.fromListWith (M.unionWith S.union)
             [(takeDirectory (dropTrailingPathSeparator p),M.singleton (baseName p) owners)
             | (p,owners) <- M.toList paths, ordinary (baseName p)]
           look parent keys = do
-            answers <- traverse (probe parent) (M.fromSet id (S.filter ordinary keys))
+            answers <- traverse (probe rules parent) (M.fromSet id (S.filter ordinary keys))
             return (M.mapMaybe (either (const Nothing) id) answers,
                     M.keysSet (M.filter (either (const True) (const False)) answers))
           observe parent group = do

@@ -14,6 +14,7 @@ import Test.Tasty (TestTree, testGroup)
 import Test.Tasty.HUnit
 import Dashboard (RepoAction(..))
 import Fixtures (withSubmodule)
+import qualified Exclusions as X
 import qualified GitBinding as Binding
 import GitOverlap (Overlap, keys, receivers, recursive)
 import Publish.Git (Git, forObservation, openGitIn)
@@ -77,8 +78,8 @@ tests = testGroup "local Git overlaps"
       library <- newRepo box "external"
       _ <- fixtureGit box child ["submodule", "--quiet", "add", repoRemote library, "vendor/deep"]
       commitAll box child "nested gitlink"
-      childStore <- Binding.store <$> success (Binding.snapshot child)
-      deepStore <- Binding.store <$> success (Binding.snapshot deep)
+      childStore <- Binding.store <$> success (Binding.snapshot X.none child)
+      deepStore <- Binding.store <$> success (Binding.snapshot X.none deep)
       let expected = Set.fromList [childStore, deepStore]
       how <- observer box
       before <- success (recursive how parent Fetch)
@@ -92,7 +93,7 @@ tests = testGroup "local Git overlaps"
       parent <- repoPath <$> newRepo box "parent"
       let linked = scanRoot box </> "linked"
       _ <- fixtureGit box parent ["worktree", "add", "-q", "-b", "side", linked]
-      binding <- success (Binding.snapshot linked)
+      binding <- success (Binding.snapshot X.none linked)
       let directory = Binding.adminPath binding </> "modules"
           stored = directory </> "space" </> "child"
       createDirectoryIfMissing True stored
@@ -113,7 +114,7 @@ tests = testGroup "local Git overlaps"
           refusedWith why path make = within path make >>= either (@?= why) (const (assertFailure ("admitted " ++ path)))
           unfinished = "Cannot use an unfinished submodule directory"
           unverified = "Cannot verify the local Git directories this action may change"
-      child <- Binding.store <$> success (Binding.snapshot (parent </> "sub"))
+      child <- Binding.store <$> success (Binding.snapshot X.none (parent </> "sub"))
       plain <- success look
       let unchangedBy name found = assertBool ("changed by " ++ name) (found == plain)
       keys plain @?= Set.singleton child
@@ -122,7 +123,7 @@ tests = testGroup "local Git overlaps"
         within (modules </> name) (`B.writeFile` content) >>= success . return >>= unchangedBy name
       -- A file that names a repository is one, and what it names is claimed.
       other <- repoPath <$> newRepo box "other"
-      named <- Binding.store <$> success (Binding.snapshot other)
+      named <- Binding.store <$> success (Binding.snapshot X.none other)
       claimed <- within (modules </> "file") (`B.writeFile` ("gitdir: " <> C.pack (other </> ".git") <> "\n")) >>= success . return
       keys claimed @?= Set.fromList [child, named]
       assertBool "a file that becomes a store went unnoticed" (claimed /= plain)
@@ -158,7 +159,7 @@ tests = testGroup "local Git overlaps"
       other <- repoPath <$> newRepo box "other"
       let linked = scanRoot box </> "linked"
           alias = scanRoot box </> "alias"
-          check = success . receivers sender
+          check = success . receivers X.none sender
           keySet addresses = keys <$> check addresses
       _ <- fixtureGit box direct ["worktree", "add", "-q", "-b", "side", linked]
       createSymbolicLink linked alias
@@ -179,7 +180,7 @@ tests = testGroup "local Git overlaps"
       sender <- repoPath <$> newRepo box "sender"
       let base = scanRoot box </> "future"
           bare = base ++ ".git"
-          lookupName = success (receivers sender ["../future"])
+          lookupName = success (receivers X.none sender ["../future"])
       absent <- lookupName
       keys absent @?= Set.empty
       createDirectoryIfMissing True bare
@@ -195,5 +196,5 @@ tests = testGroup "local Git overlaps"
       keys <$> lookupName >>= (@?= Set.fromList [primary, expected])
       forM_ [[], [""], ["~user/repo"], ["file://missing-path"], ["file://localhost/a%00b"],
              ["file:///a%"], ["file:///a%ZZ"], ["../future\nextra"], ["../future\0"]] $ \addresses ->
-        refuses (receivers sender addresses)
+        refuses (receivers X.none sender addresses)
   ]

@@ -22,7 +22,7 @@ import System.Exit (ExitCode(..))
 import System.FilePath ((</>), takeDirectory)
 import Capture (MachineFormat(OpaqueFacts))
 import GitBinding (Binding, Version, adminPath, commonPath, pathReply, versionOf)
-import Publish.Git (Git, askingConfigValidated, environmentOf, fileMarkers, fileName, git, inByteLocale, machineResponse, referenceMarkers, silentReply, withVariable)
+import Publish.Git (Git, exclusions, watchScope, askingConfigValidated, environmentOf, fileMarkers, fileName, git, inByteLocale, machineResponse, referenceMarkers, silentReply, withVariable)
 import Publish.Model (Ref, Trouble)
 import System.Posix.Files (FileStatus, fileSize, getFileStatus, isRegularFile)
 
@@ -59,11 +59,11 @@ gather how directory binding references = runExceptT $ do
     common = commonPath binding
     tables = "reftable" </> "tables.list"
     markers = map (C.unpack . fst) (referenceMarkers ++ fileMarkers)
-    versions = mapM (\path -> (,) path <$> versionOf path)
+    versions = mapM (\path -> (,) path <$> versionOf (exclusions how) path)
 
     -- A branch can be a symbolic reference. Its own file then stays as it is when the branch moves.
     reference depth path = do
-      version <- versionOf path
+      version <- versionOf (exclusions how) path
       next <- symbolic path
       rest <- case next of
         Just name | depth > 0 -> reference (depth - 1) (common </> name)
@@ -114,8 +114,8 @@ elsewhere :: Git -> FilePath -> Binding -> IO (Either Trouble (Either Trouble ([
 elsewhere how directory binding = runExceptT $ do
   bytewise <- withVariable "GIT_DIR" (adminPath binding) <$> liftIO (inByteLocale how)
   let own = [commonPath binding </> "config", adminPath binding </> "config.worktree", adminPath binding </> "HEAD"]
-      look files = readable (mapM (\path -> (,) path <$> versionOf path) (nub (own ++ files)))
-      ask = liftIO (runExceptT (settings how directory bytewise))
+      look files = readable (mapM (\path -> (,) path <$> versionOf (exclusions how) path) (nub (own ++ files)))
+      ask = ExceptT (watchScope bytewise (runExceptT . settings how directory))
   -- Also if they cannot be read, the files must be the same after the question.
   alone <- look []
   first' <- ask
@@ -131,8 +131,8 @@ elsewhere how directory binding = runExceptT $ do
       unless (Right before == after) (throwError (changed Settings))
       compared seen
       -- Where Git finds no repository it answers from the other files alone, and says nothing about it.
-      mine <- readable (versionOf (commonPath binding </> "config"))
-      read' <- readable (mapM versionOf files)
+      mine <- readable (versionOf (exclusions how) (commonPath binding </> "config"))
+      read' <- readable (mapM (versionOf (exclusions how)) files)
       unless (mine `elem` read') (throwError "Cannot verify the settings of a submodule")
       return (Right (values, runExceptT (compared seen)))
 

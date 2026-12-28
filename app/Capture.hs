@@ -6,7 +6,7 @@
 module Capture
   ( Input(..), InputStatus(..), StdoutMode(..), CommandResult(..), Captured(..), Stream(..), StreamEnd(..)
   , LineSample(..), MachineFormat(..), streamImportant, streamDisplayPieces, streamExtraSamples, streamKnownLines
-  , capture, captureMasked, captureStaged, Stages(..), unstaged, machineFailureDiagnostics, retainedBytes, drainGrace, LostChild(..)
+  , capture, captureManual, captureMasked, captureStaged, Stages(..), unstaged, machineFailureDiagnostics, retainedBytes, drainGrace, LostChild(..)
   ) where
 
 import Control.Concurrent (threadDelay)
@@ -215,6 +215,11 @@ retainedBytes = prefixBytes + suffixBytes + lineBytes * importantLines
 -- gets /dev/null. Only an explicit test of terminal inheritance uses Inherit.
 capture :: Input -> StdoutMode -> CreateProcess -> IO CommandResult
 capture = captureWith unstaged Nothing
+
+-- Keep the isolated shell's streams unmasked. The permission check,
+-- like Git's, belongs inside the final launch lock.
+captureManual :: IO (Either String ()) -> CreateProcess -> IO CommandResult
+captureManual check = captureWith unstaged { permission = check } Nothing IsolatedInput Diagnostics
 
 captureMasked :: [ByteString] -> Input -> StdoutMode -> CreateProcess -> IO CommandResult
 captureMasked = captureStaged unstaged

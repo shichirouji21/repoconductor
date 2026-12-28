@@ -12,9 +12,11 @@ import System.Directory (createDirectoryIfMissing, doesFileExist, removeFile, re
 import System.FilePath ((</>))
 import Test.Tasty (TestTree, testGroup)
 import Test.Tasty.HUnit
+import qualified Exclusions as X
 import GitBinding (snapshot)
 import GitEvidence
-import Publish.Git (Git, forObservation, openGitIn)
+import System.Posix.Files (createSymbolicLink)
+import Publish.Git (Git, acquire, exclusions, forObservation, openGitIn)
 import Publish.Model (Trouble)
 import Sandbox hiding (holds, snapshot)
 
@@ -33,7 +35,7 @@ open box environment = do
 
 gathered :: Git -> FilePath -> IO (Either Trouble Evidence)
 gathered how path = do
-  binding <- success (snapshot path)
+  binding <- success (snapshot (exclusions how) path)
   gather how path binding ["refs/heads/main", "refs/remotes/origin/main"]
 
 everything :: [Part]
@@ -50,7 +52,28 @@ noticed label part evidence change = do
 
 tests :: TestTree
 tests = testGroup "local Git evidence"
-  [ testCase "every file that settings can come from counts, also before it exists" $ withSandbox $ \box -> do
+  [ testCase "changing only scope stops reads before and after a write, including symbolic references" $
+      withSandbox $ \box -> do
+        path <- repoPath <$> newRepo box "one"
+        let rule = home box </> "future"
+            store = path </> ".git"
+            refs = store </> "refs/heads"
+        void (fixtureGit box path ["symbolic-ref","refs/heads/alias","refs/heads/main"])
+        rules <- X.validate [rule]
+        requireSafeRepositories box (productEnvironment box) path
+        how <- success (acquire rules (sandboxRoot box </> "bin/git") (productEnvironment box)) >>= forObservation
+        binding <- success (snapshot rules path)
+        let check = gather how path binding ["refs/heads/alias"]
+        evidence <- success check
+        success (holds everything evidence)
+        createSymbolicLink refs rule
+        holds [References] evidence >>= assertBool "held ignored refs" . isLeft
+        wrote [References] evidence >>= assertBool "renewed ignored refs" . isLeft
+        check >>= assertBool "gathered ignored refs" . isLeft
+        removeFile rule
+        success (holds everything evidence)
+        void (success (wrote [References] evidence))
+  , testCase "every file that settings can come from counts, also before it exists" $ withSandbox $ \box -> do
       path <- repoPath <$> newRepo box "one"
       let git = void . fixtureGit box path
           own = path </> ".git"

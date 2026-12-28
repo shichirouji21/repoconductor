@@ -13,6 +13,7 @@ import Data.Char (toLower)
 import qualified Data.Set as Set
 import Capture (CommandResult(..), Captured(..), InputStatus(..), LostChild(..), MachineFormat(..))
 import System.Exit (ExitCode(..))
+import qualified Exclusions as X
 import Publish.Decide
 import Publish.Git
 import Publish.Model
@@ -88,7 +89,11 @@ publishReporting lastEffect report authority inclusion message directory plan = 
                 _ -> return ()
               report (label stage) result
         -- The command can have ended and still have left a writer behind. Then its result is all there is to say.
-        result <- gitAction acting directory arguments input
+        let checked = case stage of
+              Adding -> withOperands X.LinkEntry directory added acting
+              Cleaning _ -> withOperands X.LinkEntry directory added acting
+              _ -> acting
+        result <- gitAction checked directory arguments input
           `catch` \problem@(LostChild _ known) -> mapM_ ended known >> throwIO problem
         case result of
           LaunchFailed reason -> record prior >> throwIO (Refusal (C.pack reason))

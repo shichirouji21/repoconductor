@@ -6,6 +6,7 @@ import Control.Monad (unless, when)
 import Control.Monad.State (evalStateT)
 import Dashboard (emptyResults)
 import qualified Taggy
+import qualified Exclusions
 import Core (runConductor, ConductorState(..))
 import Data.List (isPrefixOf)
 import Data.Version (showVersion)
@@ -72,16 +73,17 @@ main = do
   case parsedCommand of
     RunConductor userOptions -> do
       mapM_ checkPath (optionPath userOptions)
-      evalStateT runConductor (initialState userOptions)
+      rules <- Exclusions.load >>= either die return
+      evalStateT runConductor (initialState rules userOptions)
   where
     opts = info (helper <*> versionOption <*> conductorCommandParser)
       ( fullDesc
      <> progDesc "Manage multiple Git repositories from a terminal dashboard"
      <> footer "Scan only trusted directories. By default the scan includes hidden directories and Git can run configured programs during refresh."
      <> header   ("RepoConductor " ++ showVersion version ++ " - multi-repo dashboard") )
-    initialState userOptions = ConductorState {
+    initialState rules userOptions = ConductorState {
       repoMap      = mempty,
-      tagScan      = Taggy.Scan mempty mempty mempty,
+      tagScan      = Taggy.Scan rules mempty mempty mempty mempty,
       filters      = RepoFilters {
         filterDirty = False,
         filterName = mempty,

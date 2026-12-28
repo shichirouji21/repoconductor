@@ -8,12 +8,15 @@
 module Measure (Looking, lookingWith, measure, Scope(..), Own(..), ownRepository, troubleReport) where
 
 import Control.Exception (IOException, try)
-import Control.Monad.Except (ExceptT(..), runExceptT)
+import Control.Monad (unless)
+import Control.Monad.Except (ExceptT(..), runExceptT, throwError)
+import Control.Monad.IO.Class (liftIO)
 import Data.Bifunctor (first)
 import Data.ByteString (ByteString)
 import qualified Data.ByteString as B
 import qualified Data.ByteString.Char8 as C
 import Data.List (nub)
+import qualified Exclusions as X
 import System.Directory (doesDirectoryExist)
 import System.Exit (ExitCode(..))
 import System.FilePath ((</>))
@@ -78,13 +81,19 @@ ownRepository (Looking how _) directory scope = do
       Just path | not (B.null path) -> Right path
       _ -> Left "Git did not name the repository's directory"
     -- Its own is the @.git@ directory, or the one that the @.git@ file names.
-    belongs path = do
+    belongs path = runExceptT $ do
       let own = directory </> ".git"
-      isDirectory <- doesDirectoryExist own
-      named <- if isDirectory then return (Just own) else gitFile own
+          check p = ExceptT (first C.pack <$> X.permitFile (exclusions how) X.FollowLink p)
+      check own
+      isDirectory <- liftIO (doesDirectoryExist own)
+      named <- if isDirectory then return (Just own) else liftIO (gitFile own)
       case named of
-        Nothing -> return (Left "Its .git cannot be read")
-        Just place -> either (Left . C.pack) (\same -> if same then Right () else Left elsewhere) <$> sameDirectory place path
+        Nothing -> throwError "Its .git cannot be read"
+        Just place -> do
+          check place
+          check path
+          same <- ExceptT (first C.pack <$> sameDirectory place path)
+          unless same (throwError elsewhere)
     gitFile own = do
       content <- beginningOf 65536 own
       case C.dropWhileEnd (`elem` ("\r\n" :: String)) <$> B.stripPrefix "gitdir: " content of
@@ -146,17 +155,22 @@ measure charset looking@(Looking how byBytes) directory = runExceptT $ do
         else Right (not (null names))
 
     operationsAt place files = do
-      found <- mapM (\marker -> markerFile directory marker (place <> "/" <> fst marker)) (referenceMarkers ++ fileMarkers)
+      found <- mapM (\marker -> markerFile how directory marker (place <> "/" <> fst marker)) (referenceMarkers ++ fileMarkers)
       -- MERGE_HEAD is a file in every format.
       asked <- if files then return [] else mapM (markerReference how directory) (filter ((/= "MERGE_HEAD") . fst) referenceMarkers)
       case concat <$> sequence (found ++ asked) of
         Left trouble -> return (Left trouble)
-        Right operations -> Right . nub <$> mapM (refine place) operations
+        Right operations -> runExceptT (nub <$> mapM (refine place) operations)
 
     -- Between the steps of a series only its list is left, and its first word says what it is a series of.
     refine place unfinished@(InProgress Sequence marker) = do
-      name <- fileName (place <> "/sequencer/todo")
-      start <- maybe (return "") (beginningOf 64 . (directory </>)) name
+      name <- liftIO (fileName (place <> "/sequencer/todo"))
+      start <- case name of
+        Nothing -> return ""
+        Just file -> do
+          let path = directory </> file
+          ExceptT (first C.pack <$> X.permitFile (exclusions how) X.FollowLink path)
+          liftIO (beginningOf 64 path)
       return $ case C.words start of
         word : _ : _ | word `elem` ["pick", "p"] -> InProgress CherryPick marker
                      | word == "revert"          -> InProgress Revert marker
@@ -208,7 +222,7 @@ data Stderr = SilentStderr | AnyStderr
 query :: Charset -> Git -> FilePath -> Stderr -> MachineFormat -> String -> [String] -> (Captured -> ByteString -> Either Trouble a)
       -> IO (Either Report a)
 query charset how directory allowed format label arguments validate = do
-  result <- captureMasked [] (Feed "") MachineStdout (gitCommand how directory arguments)
+  result <- git how directory (map C.pack arguments)
   let report = commandReport charset label (machineFailureDiagnostics format result)
       withheld = commandReport charset label (machineFailureDiagnostics OpaqueFacts result)
       unavailable diagnostic reasons compactReasons =

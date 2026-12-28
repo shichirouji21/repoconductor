@@ -23,7 +23,8 @@ import Capture (MachineFormat(OpaqueFacts))
 import Dashboard (RepoAction(..))
 import GitBinding (Binding, adminPath, commonPath, gitDirectory, inputs, pathReply, snapshot, store, validate)
 import OS (Presence(..), pathPresence)
-import Publish.Git (Git, asking, askingConfigValidated, fileName)
+import qualified Exclusions as X
+import Publish.Git (Git, exclusions, asking, askingConfigValidated, fileName)
 import Publish.Model (Address, Trouble)
 import Publish.Parse (parseStagedPaths)
 import Tags.Format (Stamp)
@@ -45,8 +46,11 @@ checked action = runExceptT action `catch` failed
     failed :: IOException -> IO (Either Trouble a)
     failed _ = return (Left "Cannot verify the local Git directories this action may change")
 
-present :: FilePath -> Check Bool
-present path = liftIO (pathPresence path) >>= \answer -> case answer of
+admit :: X.Rules -> FilePath -> Check ()
+admit rules path = ExceptT (either (Left . C.pack) Right <$> X.permitFile rules X.FollowLink path)
+
+present :: X.Rules -> FilePath -> Check Bool
+present rules path = admit rules path >> liftIO (pathPresence path) >>= \answer -> case answer of
   Present -> return True
   Absent -> return False
   Unknown _ -> throwError "Cannot check a possible local Git directory"
@@ -80,7 +84,7 @@ recursiveWith consult how top action = checked $ do
         Pull -> True
         _ -> False
   if fetch || checkout then do
-    binding <- ExceptT (snapshot top)
+    binding <- ExceptT (snapshot rules top)
     (observed, found, recheck) <- inspect checkout Set.empty top binding
     answer <- consult found
     -- Revalidate every earlier member after the last child's Git queries.
@@ -89,18 +93,19 @@ recursiveWith consult how top action = checked $ do
     return (Overlap checkout observed, answer)
   else (,) (Overlap False []) <$> consult (Reached [] [])
   where
+    rules = exclusions how
     boolean "true\n" = Right True
     boolean "false\n" = Right False
     boolean _ = Left "Git returned an invalid recursion setting"
 
     inspect checkout ancestors directory binding = do
-      path <- enter ancestors binding
-      beforeInputs <- ExceptT (inputs binding)
-      dormant <- modules path binding
+      path <- enter rules ancestors binding
+      beforeInputs <- ExceptT (inputs rules binding)
+      dormant <- modules rules path binding
       let verify = do
             checkAgain directory binding
-            afterInputs <- ExceptT (inputs binding)
-            actual <- modules path binding
+            afterInputs <- ExceptT (inputs rules binding)
+            actual <- modules rules path binding
             unless (beforeInputs == afterInputs && dormant == actual) (throwError "Git submodule membership changed")
       bare <- ExceptT (asking how directory ["rev-parse", "--is-bare-repository"])
       case bare of
@@ -110,28 +115,30 @@ recursiveWith consult how top action = checked $ do
           root <- ExceptT (asking how directory ["rev-parse", "--show-toplevel"])
           work <- either throwError exactPath (pathReply root)
           unless (isAbsolute work) (throwError "Git did not give an absolute working tree path")
+          admit rules work
           before <- liftIO (Native.fingerprint work)
           listing <- ExceptT (asking how directory ["ls-files", "--stage", "-z", "--full-name"])
           links <- either throwError (mapM exactPath) (gitlinks listing)
           children <- forM links $ \link -> do
-            child <- below work (splitDirectories link)
-            populated <- present (child </> ".git")
+            child <- below rules work (splitDirectories link)
+            populated <- present rules (child </> ".git")
             let sameEntry = do
-                  actual <- below work (splitDirectories link)
-                  there <- present (actual </> ".git")
+                  actual <- below rules work (splitDirectories link)
+                  there <- present rules (actual </> ".git")
                   unless (there == populated) (throwError "A submodule changed during discovery")
             if not populated then return ([],[],sameEntry) else do
-              nested <- ExceptT (snapshot child)
+              nested <- ExceptT (snapshot rules child)
               ExceptT (validate how child nested)
               (rest,below',revisit) <- inspect False path child nested
               checkAgain child nested
               return (Repository child nested : rest, nested : submodules below', sameEntry >> revisit)
-          extra <- if checkout then incoming path work else return []
+          extra <- if checkout then incoming rules path work else return []
           let revisit = do
+                admit rules work
                 after <- liftIO (Native.fingerprint work)
                 unless (before == after) (throwError "A submodule working tree changed during discovery")
                 when checkout $ do
-                  now <- incoming path work
+                  now <- incoming rules path work
                   unless (extra == now) (throwError "Incoming submodule targets changed")
                 mapM_ (\(_,_,again) -> again) children
                 verify
@@ -142,7 +149,7 @@ recursiveWith consult how top action = checked $ do
     bindings evidence = [binding | Repository _ binding <- evidence]
 
     checkAgain directory expected = do
-      current <- ExceptT (snapshot directory)
+      current <- ExceptT (snapshot rules directory)
       unless (current == expected) (throwError "A submodule changed during discovery")
 
 -- The same index grammar as publication readback. The mode is part of the
@@ -158,39 +165,43 @@ gitlinks listing = do
 
 -- Walk components individually. A symbolic link in the middle must not
 -- turn a tracked submodule path into a search outside its working tree.
-below :: FilePath -> [FilePath] -> Check FilePath
-below root [] = return root
-below root (name:rest) = do
+below :: X.Rules -> FilePath -> [FilePath] -> Check FilePath
+below _ root [] = return root
+below rules root (name:rest) = do
   let child = root </> name
-  exists <- present child
-  when exists (noLink child)
-  below child rest
+  exists <- present rules child
+  when exists (noLink rules child)
+  below rules child rest
 
-noLink :: FilePath -> Check ()
-noLink path = do
+noLink :: X.Rules -> FilePath -> Check ()
+noLink rules path = do
+  admit rules path
   linked <- liftIO (isSymbolicLink <$> getSymbolicLinkStatus path)
   when linked (throwError "Cannot safely follow a link in submodule storage")
 
 -- Only recursive checkout needs this walk. Look for existing repositories
 -- that a newly introduced gitlink could activate. Never run Git in an
 -- unindexed directory or descend through a symbolic link.
-incoming :: Set.Set Stamp -> FilePath -> Check [Evidence]
-incoming ancestors root = do
+incoming :: X.Rules -> Set.Set Stamp -> FilePath -> Check [Evidence]
+incoming rules ancestors root = do
+  admit rules root
   names <- liftIO (sort <$> listDirectory root)
   collect (filter (/= ".git") names) $ \name -> do
     let child = root </> name
     directory <- liftIO (isDirectory <$> getSymbolicLinkStatus child)
     if not directory then return [] else do
-      found <- present (child </> ".git")
-      if not found then incoming ancestors child else do
-        binding <- ExceptT (snapshot child)
-        path <- enter ancestors binding
-        stored <- modules path binding
-        nested <- incoming path child
+      admit rules child
+      found <- present rules (child </> ".git")
+      if not found then incoming rules ancestors child else do
+        binding <- ExceptT (snapshot rules child)
+        path <- enter rules ancestors binding
+        stored <- modules rules path binding
+        nested <- incoming rules path child
         return (Repository child binding : stored ++ nested)
 
-enter :: Set.Set Stamp -> Binding -> Check (Set.Set Stamp)
-enter ancestors binding = do
+enter :: X.Rules -> Set.Set Stamp -> Binding -> Check (Set.Set Stamp)
+enter rules ancestors binding = do
+  admit rules (adminPath binding)
   stamp <- liftIO (Native.fingerprint (adminPath binding))
   when (Set.member stamp ancestors) (throwError "Cycle in submodule storage")
   return (Set.insert stamp ancestors)
@@ -199,17 +210,18 @@ enter ancestors binding = do
 -- directories. Stop walking at a repository and inspect only its modules.
 -- Other programs leave files of their own in between, which hold no store.
 -- A store that is unfinished or damaged is not taken for one of these.
-modules :: Set.Set Stamp -> Binding -> Check [Evidence]
-modules ancestors binding = collect (nub [adminPath binding, commonPath binding]) $ \base -> do
+modules :: X.Rules -> Set.Set Stamp -> Binding -> Check [Evidence]
+modules rules ancestors binding = collect (nub [adminPath binding, commonPath binding]) $ \base -> do
   let directory = base </> "modules"
-  exists <- present directory
-  if exists then noLink directory >> walk directory else return []
+  exists <- present rules directory
+  if exists then noLink rules directory >> walk directory else return []
   where
     walk directory = do
+      admit rules directory
       names <- liftIO (sort <$> listDirectory directory)
       entries <- forM names $ \name -> do
-        noLink (directory </> name)
-        (,) name <$> kindOf (directory </> name)
+        noLink rules (directory </> name)
+        (,) name <$> kindOf rules (directory </> name)
       when (unfinished entries) (throwError "Cannot use an unfinished submodule directory")
       collect entries $ \(name,kind) -> do
         let child = directory </> name
@@ -217,32 +229,34 @@ modules ancestors binding = collect (nub [adminPath binding, commonPath binding]
           File -> return []
           Folder -> walk child
           Admin -> do
-            nested <- ExceptT (gitDirectory child)
-            path <- enter ancestors nested
-            rest <- modules path nested
+            nested <- ExceptT (gitDirectory rules child)
+            path <- enter rules ancestors nested
+            rest <- modules rules path nested
             return (Repository child nested : rest)
     unfinished entries = any (`elem` entries) [(name,File) | name <- ["config","description","packed-refs","HEAD.lock"]] ||
       all (`elem` entries) [("objects",Folder),("refs",Folder)]
 
 data Entry = Admin | Folder | File deriving Eq
 
-isAdmin :: FilePath -> Check Bool
-isAdmin path = (== Admin) <$> kindOf path
+isAdmin :: X.Rules -> FilePath -> Check Bool
+isAdmin rules path = (== Admin) <$> kindOf rules path
 
 -- A possible bare Git directory or a gitfile. A working tree is tested
 -- separately by its own .git entry.
-kindOf :: FilePath -> Check Entry
-kindOf path = do
+kindOf :: X.Rules -> FilePath -> Check Entry
+kindOf rules path = do
+  admit rules path
   status <- liftIO (getFileStatus path)
   if isDirectory status then do
     let headPath = path </> "HEAD"
-    found <- present headPath
+    found <- present rules headPath
     admin <- if found then liftIO (not . isDirectory <$> getSymbolicLinkStatus headPath) else return False
     return (if admin then Admin else Folder)
   else if isRegularFile status then liftIO $ fmap (\gitfile -> if gitfile then Admin else File) $ do
     -- A plain file beside a repository named NAME.git does not make
     -- NAME an alternative receiver. Inspect just the gitfile prefix.
     resolved <- Native.realPath path
+    X.require rules resolved
     bracket (Native.openInput resolved) closeFd $ \fd -> do
       opened <- getFdStatus fd
       unless (isRegularFile opened) (fail "Expected a regular file")
@@ -254,8 +268,8 @@ kindOf path = do
 
 -- The caller intersects these keys with the selected stores. Two senders
 -- with a common remote alone must not become one scheduling group.
-receivers :: FilePath -> [Address] -> IO (Either Trouble Overlap)
-receivers directory addresses = checked $ do
+receivers :: X.Rules -> FilePath -> [Address] -> IO (Either Trouble Overlap)
+receivers rules directory addresses = checked $ do
   when (null addresses) (throwError "Git did not name a push destination")
   Overlap False <$> collect addresses (\address -> case local address of
     Left why -> throwError why
@@ -266,12 +280,13 @@ receivers directory addresses = checked $ do
       -- Native receive-pack also tries shorthand names. Check every
       -- plausible spelling, including both worktrees and bare receivers.
       collect [base, base ++ ".git"] $ \candidate -> do
-        exists <- present candidate
+        exists <- present rules candidate
         if not exists then return [] else do
-          work <- present (candidate </> ".git")
-          direct <- isAdmin candidate
+          folder <- liftIO (isDirectory <$> getFileStatus candidate)
+          work <- if folder then present rules (candidate </> ".git") else return False
+          direct <- isAdmin rules candidate
           collect ([candidate </> ".git" | work] ++ [candidate | direct]) $ \target -> do
-            answer <- liftIO (gitDirectory target)
+            answer <- liftIO (gitDirectory rules target)
             case answer of
               Left _ -> throwError "Cannot determine a local push destination"
               Right binding -> return [Repository target binding])

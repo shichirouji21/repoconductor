@@ -16,6 +16,7 @@ import Sandbox
 import System.Directory hiding (isSymbolicLink)
 import System.FilePath
 import System.Posix.Files
+import qualified Exclusions as X
 import Taggy
 import Tags.Format
 import System.Posix.IO (closeFd)
@@ -172,7 +173,7 @@ ownership = testGroup "owners"
       conflict
       B.readFile f >>= (@?= "repo/red\n")
   , testCase "missing birth evidence is distinct from a new or empty store" $ fixture $ \r f -> do
-      let noProof = Scan (M.singleton r (Left "birth unavailable")) mempty mempty
+      let noProof = Scan X.none S.empty (M.singleton r (Left "birth unavailable")) mempty mempty
       load f noProof >>= (@?= M.singleton r (Left "birth unavailable"))
       edit quiet f noProof [r] (AddTag "x") >>= refused
       doesPathExist f >>= (@?= False)

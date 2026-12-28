@@ -94,5 +94,6 @@ jobs:
             --cabal-option="--index-state=$INDEX_STATE" \
             --cabal-option=--constraint=async==2.2.6 \
             --cabal-option=--constraint=optparse-applicative==0.18.1.0 \
+            --cabal-option=--constraint=toml-parser==2.0.2.0 \
             --cabal-option=--constraint=tasty==1.5.3 \
             --cabal-option=--constraint=tasty-hunit==0.10.2

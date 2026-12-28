@@ -20,7 +20,7 @@ import Foreign.Marshal.Alloc (free)
 import Foreign.Marshal.Array (allocaArray)
 import Foreign.Ptr (Ptr)
 import Foreign.Storable (peekElemOff)
-import Publish.Git (asBytes, fileName)
+import FileNames (asBytes, fileName)
 import System.Posix.Types (Fd(..))
 import Tags.Format (Stamp(..))
 

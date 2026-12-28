@@ -2,6 +2,10 @@ module Main (main) where
 
 import CaptureTests (captureHost, captureTests, isolationWorker)
 import Control.Monad (forM_, unless, when)
+import ScopedOperandTests (scopedOperandTests)
+import ScopedGitTests (scopedGitTests)
+import ScopedDispatchTests (scopedDispatchTests)
+import ConfigTests (configTests)
 import DiscoveryTests (discoveryTests)
 import DashboardTests (dashboardTests)
 import Foreign.C.Types (CInt)
@@ -88,4 +92,4 @@ main = do
       withSharedTools $ defaultMain (testGroup "repoconductor"
         [unitTests, dashboardTests, statusTests, sandboxTests, captureTests
         , terminalTests [jobTests, bindingTests, authTests, transportTests, parallelTests, publicationJobs, interruptTests
-                        , menuTests, discoveryTests, statusTerminalTests, tagDashboardTests, tagReadTests, tagEditorTests]])
+                        , menuTests, scopedOperandTests, scopedGitTests, scopedDispatchTests, configTests, discoveryTests, statusTerminalTests, tagDashboardTests, tagReadTests, tagEditorTests]])

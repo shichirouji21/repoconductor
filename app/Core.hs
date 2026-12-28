@@ -20,7 +20,7 @@ import Data.Ord (Down(..))
 import qualified Data.Set as Set
 import System.Directory (doesDirectoryExist, doesPathExist, getCurrentDirectory, listDirectory, makeAbsolute, pathIsSymbolicLink)
 import System.FilePath ((</>))
-import System.Exit (ExitCode(..), exitWith)
+import System.Exit (ExitCode(..), die, exitWith)
 import System.IO (hFlush, hPutStr, stderr, stdout)
 import System.IO.Error (eofErrorType, mkIOError)
 import System.Process (CreateProcess(..), proc, shell, waitForProcess, withCreateProcess)
@@ -32,15 +32,16 @@ import qualified GitPolicy
 import Dashboard
 import Measure (Scope(..), lookingWith, measure, troubleReport)
 import qualified Taggy
+import qualified Exclusions as X
 import Tags.Store (Result(..), Stage(..))
 import OS (getKeyAtQuestion, getFreshKey, getSingleChar, terminalSize, withTerminalModes, whileBusy)
 import Publish.Confirm (Confirmed(..), confirm, terminalCharset)
 import Publish.Decide (usableMessage)
-import Publish.Git (Git, asBytes, beforeMutation, openGit)
+import Publish.Git (Git, asBytes, beforeMutation, openScoped, exclusions)
 import Publish.Model (Decision(..), Outcome(..), Plan, planBranch, planPushAddresses, planUpstream, PushFailure(..))
 import Publish.Run (Authority(..), publishReporting)
 import Publish.Screen (compactOutcome, identities, noPublication, outcomeLines, reportLines)
-import Publish.Text (Charset(..), pathBytes, showRepository, showText)
+import Publish.Text (Charset(..), pathBytes, showName, showRepository, showText)
 import Purity
   ( usesTags, tagCaption, TableWidths(..), tableHeader, displayStatusText, cellWidth, lineWidth, takeCells
   , filterMap, getRepoName, getPrint, safeInit, selectionLine, shareCells, showCount )
@@ -78,18 +79,23 @@ fire root = do
   let opts = options conductorState
   absoluteRoot <- liftIO $ makeAbsolute root
   put conductorState { scanRoot = absoluteRoot }
-  gitFolders <- liftIO $ discoverGitRepos (optionRecurse opts) root
+  let rules = Taggy.exclusions (tagScan conductorState)
+  (gitFolders, skipped) <- liftIO $ discoverGitRepos rules (optionRecurse opts) absoluteRoot
   case Map.null gitFolders of
-    True -> liftIO $ putStrLn $ "No Git repositories found under " ++ root
+    True -> liftIO $ do
+      charset <- terminalCharset
+      let place = showName charset (pathBytes root)
+      putStrLn $ if Set.member absoluteRoot skipped then "Scan root excluded: " ++ place
+                 else "No Git repositories found under " ++ place
     False -> do
-      initialize gitFolders
+      initialize (tagScan conductorState) { Taggy.discovered = gitFolders, Taggy.pruned = skipped }
       process (startupChoice (optionStartupRefresh opts))
 
-initialize :: Taggy.Observations -> ConductorStateT ()
-initialize roots = do
+initialize :: Taggy.Scan -> ConductorStateT ()
+initialize initial = do
   state <- get
   config <- liftIO (try Taggy.tagPath)
-  let initial = Taggy.Scan roots mempty mempty
+  let roots = Taggy.discovered initial
   (frozen, tags) <- liftIO $ case config of
     Left e -> return (initial, Map.map (const (Left (show (e :: IOException)))) roots)
     Right path -> Taggy.initialView path initial
@@ -104,20 +110,21 @@ applyView tags = Map.mapWithKey update
       Just (Left why) -> status { tagProblem = Just why }
       Nothing -> status { tagProblem = Just "missing scan identity" }
 
-discoverGitRepos :: Bool -> FilePath -> IO Taggy.Observations
-discoverGitRepos recurse root = makeAbsolute root >>= go
+-- The same decision precedes a marker in all three cases: the root,
+-- a recursive step, and an immediate child with recursion turned off.
+discoverGitRepos :: X.Rules -> Bool -> FilePath -> IO (Taggy.Observations, Set.Set FilePath)
+discoverGitRepos rules recurse = visit True
   where
-    go dir = do
-      found <- immediate dir
-      if not (Map.null found)
-        then return found
-        else do
-          childDirs <- listChildDirectories dir
-          Map.unions <$> mapM (if recurse then go else immediate) childDirs
-
-    immediate path = do
-      found <- doesPathExist (path </> ".git")
-      if found then Map.singleton path <$> Taggy.discover path else return Map.empty
+    visit descend path = do
+      ignored <- X.excluded rules path >>= either die return
+      if ignored then return (Map.empty, Set.singleton path) else do
+        found <- doesPathExist (path </> ".git")
+        if found then do
+          identity <- Taggy.discoverWith rules path
+          return (Map.singleton path identity, Set.empty)
+        else if not descend then return mempty else do
+          childDirs <- listChildDirectories path
+          mconcat <$> mapM (visit recurse) childDirs
 
     listChildDirectories dir = do
       result <- try (listDirectory dir) :: IO (Either SomeException [FilePath])
@@ -134,21 +141,22 @@ discoverGitRepos recurse root = makeAbsolute root >>= go
           return (not isLink)
 
 -- Manual and lazygit retain their own terminal and scheduling rules.
-runManual :: Charset -> String -> FilePath -> IO Report
-runManual charset text directory =
-  commandReport charset (actionName (Manual text)) <$> capture IsolatedInput Diagnostics (shell text) { cwd = Just directory }
+runManual :: Charset -> Dispatch -> String -> FilePath -> IO Report
+runManual charset permit text directory =
+  commandReport charset (actionName (Manual text)) <$> captureManual (permit directory) (shell text) { cwd = Just directory }
 
 -- One after the other. The next one needs a terminal that is in order.
 runLazygit :: Charset -> Dispatch -> [FilePath] -> ConductorStateT [(FilePath, Either String Report)]
 runLazygit _ _ [] = return []
 runLazygit charset permit (directory : rest) = do
-  allowed <- liftIO (permit directory)
-  (report, trouble) <- case allowed of
-    Left why -> return (internalFailure charset label why, Nothing)
-    Right () -> liftIO $ do
-      (invoked, trouble) <- withTerminalModes $ tryIO $
-        withCreateProcess (proc "lazygit" []) { cwd = Just directory } $ \_ _ _ child -> waitForProcess child
-      return (commandReport charset label (either (LaunchFailed . show) (\code -> Exited code noOutput) invoked), trouble)
+  (report, trouble) <- liftIO $ withTerminalModes $ do
+    allowed <- permit directory
+    case allowed of
+      Left why -> return (internalFailure charset label why)
+      Right () -> do
+        invoked <- tryIO $
+          withCreateProcess (proc "lazygit" []) { cwd = Just directory } $ \_ _ _ child -> waitForProcess child
+        return (commandReport charset label (either (LaunchFailed . show) (\code -> Exited code noOutput) invoked))
   unsafe trouble
   others <- if trouble == Nothing then runLazygit charset permit rest
     else return [(path, Right (troubleReport charset label "Not started")) | path <- rest]
@@ -176,10 +184,10 @@ leaveIfUnsafe charset = do
     _ <- tryIO (hPutStr stderr (unlines ("" : map stripColors text)) >> hFlush stderr)
     exitWith (ExitFailure 1)
 
-runBuiltIn :: Charset -> Jobs.Targets -> RepoAction -> [FilePath] -> ConductorStateT [(FilePath, Either String Report)]
-runBuiltIn charset selected action paths =
+runBuiltIn :: X.Rules -> Charset -> Jobs.Targets -> RepoAction -> [FilePath] -> ConductorStateT [(FilePath, Either String Report)]
+runBuiltIn rules charset selected action paths =
   withProgress label paths reportState $ \limit start finish -> do
-    acquired <- openGit
+    acquired <- openScoped rules
     let prepare path = runExceptT $ do
           how <- ExceptT (return acquired)
           overlap <- Jobs.discover selected how action path
@@ -381,7 +389,7 @@ commitAndPush permit candidates = do
     else if null candidates then notify ["Commit & Push: no repository is shown.", noPublication]
     else do
       charset <- liftIO terminalCharset
-      (opened, unrestored) <- liftIO (whileBusy openGit)
+      (opened, unrestored) <- liftIO (whileBusy (openScoped (rulesOf state)))
       unsafe unrestored
       leaveIfUnsafe charset
       case opened of
@@ -410,7 +418,7 @@ carryOut selected charset how message names (Confirmed inclusion decisions claim
          Just overlap -> flip (Jobs.scheduled selected True directory overlap) stopped $ do
           let report label command = modifyIORef' captured (credentialAdvice (commandReport charset label command) :)
               destination = do
-                now <- ExceptT (receivers directory (planPushAddresses plan))
+                now <- ExceptT (receivers (exclusions how) directory (planPushAddresses plan))
                 unless (now == overlap) (throwError "Local push destination changed since preview")
               reaching permit = runExceptT $ do
                 acting <- ExceptT permit
@@ -572,8 +580,16 @@ changeTags charset targets request = do
 -- before the dashboard next draws. Keep it through repeated previews too.
 type Dispatch = FilePath -> IO (Either String ())
 
+rulesOf :: ConductorState -> X.Rules
+rulesOf = Taggy.exclusions . tagScan
+
 dispatch :: ConductorState -> TVar (Map.Map FilePath String) -> Dispatch
-dispatch state refused p
+dispatch state refused p = do
+  allowed <- X.permitDirectory (rulesOf state) p
+  either (return . Left) (const (checkTags state refused p)) allowed
+
+checkTags :: ConductorState -> TVar (Map.Map FilePath String) -> Dispatch
+checkTags state refused p
   | not (usesTags (filters state)) = return (Right ())
   | otherwise = do
       prior <- Map.lookup p <$> readTVarIO refused
@@ -604,21 +620,16 @@ process choice = do
     EditTags edit -> changeTags charset targets (Just edit) >> return Nothing
     ReviewTags -> changeTags charset targets Nothing >> return Nothing
     Run action -> do
-      let run text p = do
-            allowed <- permit p
-            case allowed of
-              Left why -> return (internalFailure charset (actionName action) why)
-              Right () -> runManual charset text p
       result <- case action of
         Lazygit -> runLazygit charset permit targets
         Manual text -> runWithProgress "Running" targets reportState (stoppedReport charset (actionName action))
-          (reportingLoss charset (actionName action) . run text)
+          (reportingLoss charset (actionName action) . runManual charset permit text)
         _ -> do
           selected <- bind
           requested <- case action of
             Switch _ -> liftIO $ putStrLn "Branch: " >> Switch <$> getLine
             _ -> return action
-          runBuiltIn charset selected requested targets
+          runBuiltIn (rulesOf state) charset selected requested targets
       let recorded = Map.fromList
             [(path, Just (either (internalFailure charset (actionName action)) id outcome)) | (path, outcome) <- result]
       modify (\now -> now { outcomes = recordActions recorded (outcomes now) })
@@ -639,7 +650,7 @@ refresh :: Charset -> [FilePath] -> ConductorStateT ()
 refresh _ [] = return ()
 refresh charset targets = do
   state <- get
-  (acquired, trouble) <- liftIO (whileBusy (openGit >>= traverse lookingWith))
+  (acquired, trouble) <- liftIO (whileBusy (openScoped (rulesOf state) >>= traverse lookingWith))
   unsafe trouble
   leaveIfUnsafe charset
   -- A queued worker can start on a different directory, or finish on the

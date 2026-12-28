@@ -4,6 +4,7 @@
 import collections
 import contextlib
 import io
+import json
 import os
 import pathlib
 import re
@@ -742,7 +743,7 @@ sys.path.insert(0, {str(pathlib.Path(verify.__file__).parent)!r})
 import verify
 class StandIn(verify.Verification):
     def verify(self):
-        self.record["options"] = [self.options.commit, self.options.pull_request_head, self.options.platform, self.options.ghc, len(self.options.cabal_option)]
+        self.record["options"] = [self.options.commit, self.options.pull_request_head, self.options.platform, self.options.ghc, self.options.cabal_option]
         self.run(["/bin/sh", "-c", 'echo $$ > "$0"; exec sleep 60', {{place!r}} + "/started"], "suite", 60)
 verify.Verification = StandIn
 verify.main()"""
@@ -770,7 +771,12 @@ PATH={os.environ['PATH']}; export PATH; exec {sys.executable} -B "$AT/inner.py" 
                     verify.end(child)
                 said = (place / "said").read_text()
                 self.assertRegex(said, rf"FAILED: told to stop by {number.name}\n(.*\n)*Outcome: failed\n$")
-                self.assertRegex(said, r'"a{40}",\n +"b{40}",\n +"linux-x86_64",\n +"9.10.3",\n +5\n')
+                options, _ = json.JSONDecoder().raw_decode(said.split('"options": ', 1)[1])
+                self.assertEqual(options, [
+                    "a" * 40, "b" * 40, "linux-x86_64", "9.10.3",
+                    ["--index-state=2026-12-20T00:00:00Z", "--constraint=async==2.2.6",
+                     "--constraint=optparse-applicative==0.18.1.0", "--constraint=toml-parser==2.0.2.0",
+                     "--constraint=tasty==1.5.3", "--constraint=tasty-hunit==0.10.2"]])
                 self.assertEqual(list((place / "tmp").iterdir()), [])
 
     def test_the_limits_leave_time_for_the_report(self):
