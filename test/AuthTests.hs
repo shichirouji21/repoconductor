@@ -171,11 +171,9 @@ pair linked single debug left right = withSandbox $ \box -> do
         quietFor t 5
         untouched box
         frame <- screen t
-        let rows = map C.words (C.lines frame)
-            marked name mark = any (\row -> take 1 row == [name] && mark `elem` row) rows
         when ("(Q)uit" `B.isInfixOf` frame && not ("(C)ommit & Push" `B.isInfixOf` frame))
           (assertFailure ("Fetch settled before the transport hold\n" ++ C.unpack frame))
-        return (if marked "alpha" "run" && marked "beta" (if overlap then "run" else "wait") then Just () else Nothing)
+        return (if jobAt frame "1" "alpha" "run" && jobAt frame "2" "beta" (if overlap then "run" else "wait") then Just () else Nothing)
       -- An unsafe environment ends the transport before it is held. Say that, and do not wait for the hold.
       eventually "the transports" $ do
         quietFor t 5
@@ -199,8 +197,8 @@ pair linked single debug left right = withSandbox $ \box -> do
       new <- fixtureGit box (repoRemote repo) ["rev-parse","main"]
       assertBool "the origin has new work" (new /= old)
       ref repo >>= (@?= (if route == Missing then old else new))
-      row <- rowOf t name
-      ("err" `elem` row) @?= (route == Missing)
+      frame <- screen t
+      assertBool (C.unpack frame) (jobAt frame (if name == "alpha" then "1" else "2") name (if route == Missing then "err" else ""))
       when (route == Missing) (settled t [name <> " | Fetch | err","terminal prompts disabled","credential helper"])
     when (right == Missing) $ do
       readDetails t ["terminal prompts disabled", "credential helper", "SSH agent", "beta.invalid", "Exited with status 128"]

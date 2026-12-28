@@ -269,12 +269,14 @@ chain box = do
       -- Holds for as long as one of the two owners is at work.
       alone = do
         order <- C.lines <$> B.readFile (root </> "order")
+        assertBool ("a held owner expired: " ++ show order) (not (any ("expired " `B.isPrefixOf`) order))
         order <$ assertBool ("started beside an owner of its stores: " ++ show order) ("in a2" `notElem` order)
       rowsAre t wanted = eventually ("rows " ++ show wanted) $ do
         quietFor t 5
         _ <- alone
-        rows <- map C.words . C.lines <$> screen t
-        return (if and [any (\row -> take 1 row == [name] && take 1 (reverse row) == [mark]) rows | (name,mark) <- wanted] then Just () else Nothing)
+        frame <- screen t
+        let matches (number,name,mark) = jobAt frame number name mark
+        return (if all matches wanted then Just () else Nothing)
   void $ git a1 ["worktree","add","-q","-b","side",a2,"main"]
   void $ git a1 ["remote","add","peer",c]
   void $ git a1 ["config","push.default","upstream"]
@@ -286,7 +288,8 @@ chain box = do
     [ "name=${PWD##*/}"
     , "if [ \"$1\" = commit ]; then"
     , "  echo \"in $name\" >> \"$root/order\""
-    , "  n=0; while [ -f \"$root/wait-$name\" ]; do n=$((n+1)); [ $n -lt 1000 ] || exit 98; sleep .02; done"
+    , "  n=0; while [ -f \"$root/wait-$name\" ]; do n=$((n+1)); [ $n -lt 1000 ] || { echo \"expired $name\" >> \"$root/order\"; exit 98; }; sleep .02; done"
+    , "  if [ \"$name\" != a2 ]; then echo \"released $name\" >> \"$root/order\"; fi"
     , "fi"
     , "if [ \"$1\" = push ]; then \"$root/bin/git-recorder\" \"$@\"; status=$?; echo \"out $name\" >> \"$root/order\"; exit $status; fi" ]
   forM_ ["a1","c"] $ \name -> writeFile (latch name) ""
@@ -301,14 +304,15 @@ chain box = do
         quietFor t 5
         order <- alone
         return (if sort order == ["in a1","in c"] then Just () else Nothing)
-      rowsAre t [("a1","run"),("a2","wait"),("c","run")]
+      rowsAre t [("1","a1","run"),("2","a2","wait"),("3","c","run")]
       removePathForcibly (latch "a1")
-      rowsAre t [("a1","ok"),("a2","wait"),("c","run")]
+      rowsAre t [("1","a1","ok"),("2","a2","wait"),("3","c","run")]
+      drop 2 <$> alone >>= (@?= ["released a1","out a1"])
       git c ["rev-parse","topic"] >>= (@?= topic)
       removePathForcibly (latch "c")
       menu t
     order <- C.lines <$> B.readFile (root </> "order")
-    drop 2 order @?= ["out a1","out c","in a2","out a2"]
+    drop 2 order @?= ["released a1","out a1","released c","out c","in a2","out a2"]
     settled t ["(Q)uit"]
     forM_ [(a1,repoRemote first,"main"),(c,repoRemote last',"main"),(a2,c,"topic")] $ \(path,receiver,branch) -> do
       new <- git path ["rev-parse","HEAD"]

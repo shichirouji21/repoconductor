@@ -954,8 +954,7 @@ draw charset fresh view previous = do
       case navigate shown key of
         Just next | key == 'n' || key == 'p' -> draw charset False next cached
                   | otherwise -> redraw charset False next
-        Nothing | key `elem` ("fautq" :: String) -> mainKey key
-                | otherwise -> redraw charset False shown
+        Nothing -> mainKey key
 
     editFilter label field change = do
       state <- get

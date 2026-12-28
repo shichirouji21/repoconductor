@@ -73,10 +73,10 @@ exercise trial box = do
             release "qB"
             held box terminal ["qC"] [] []
             release "qC"
-          held box terminal ["A","B"] ["S","C"] [("[#1]","run"),("sibling","wait"),("[#3]","run"),("later","wait")]
+          held box terminal ["A","B"] ["S","C"] [("1","twin","run"),("2","sibling","wait"),("3","twin","run"),("4","later","wait")]
           during
           release "B"
-          held box terminal ["A","C"] ["S"] [("[#1]","run"),("sibling","wait"),("later","run")]
+          held box terminal ["A","C"] ["S"] [("1","twin","run"),("2","sibling","wait"),("4","later","run")]
           release "C"
           release "A"
     -- If the ordering assertion fails, unblock every Git first and let
@@ -90,11 +90,10 @@ exercise trial box = do
     refreshes box >>= (@?= sort paths)
     check
     frame <- screen terminal
-    forM_ ["[#1]", "sibling", "[#3]", "later"] $ \name -> do
-      row <- rowOf terminal name
-      let failed = (trial == LateFailure && name == "[#1]") ||
-            (trial `elem` [Switch, Publish True] && name == "sibling")
-      assertBool (C.unpack frame) (if failed then "err" `elem` row else "err" `notElem` row && "warn" `notElem` row)
+    forM_ [("1","twin"), ("2","sibling"), ("3","twin"), ("4","later")] $ \(number,name) -> do
+      let failed = (trial == LateFailure && number == "1") ||
+            (trial `elem` [Switch, Publish True] && number == "2")
+      assertBool (C.unpack frame) (jobAt frame number name (if failed then "err" else ""))
     case trial of
       LateFailure -> settled terminal ["Fetch | err", "late fetch failure"]
       Switch -> do
@@ -262,18 +261,18 @@ type Record = [B.ByteString]
 events :: Sandbox -> IO [Record]
 events box = map C.words . C.lines <$> B.readFile (sandboxRoot box </> "events")
 
-held :: Sandbox -> Terminal -> [B.ByteString] -> [B.ByteString] -> [(B.ByteString,B.ByteString)] -> Assertion
+held :: Sandbox -> Terminal -> [B.ByteString] -> [B.ByteString] -> [(B.ByteString,B.ByteString,B.ByteString)] -> Assertion
 held box terminal wanted waiting rows = eventually ("held " ++ show wanted) $ do
   quietFor terminal 2
   frame <- screen terminal
   logLines <- events box
-  let says name state = any (\row -> take 1 row == [name] && state `elem` row) (map C.words (C.lines frame))
+  let says (number,name,state) = jobAt frame number name state
       present token = ["hold",token] `elem` logLines
       early = [name | ["start",name,_] <- logLines, name `elem` waiting]
       lost = [name | ["end",name,op,_] <- logLines, name `elem` wanted, op `notElem` ["review","commit"]]
   unless (null early && null lost) $
     assertFailure ("wrong admission or missing hold: " ++ show logLines ++ "\n" ++ C.unpack frame)
-  return (if all present wanted && all (uncurry says) rows then Just () else Nothing)
+  return (if all present wanted && all says rows then Just () else Nothing)
 
 -- Check every recorded interval and result, including the first common
 -- directory queries. Two active jobs are required in each measured phase.

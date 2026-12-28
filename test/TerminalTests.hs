@@ -5,7 +5,7 @@ module TerminalTests
   -- Driving the dashboard, for the other terminal tests.
   , productExecutable, withProduct, withProductOn, withProductWindow, menu, promptBy, ask, question, confirmed, about, assertPublished, takesKeys
   , act, filterBy, toggleDirty, clearFilters, manualByMenu, addDashboardTag
-  , settled, rowOf, numberedRows, refreshes, readDetails, linesOfDetails, linesOfJournal, screenLineCount
+  , settled, rowOf, numberedRows, jobAt, refreshes, readDetails, linesOfDetails, linesOfJournal, screenLineCount
   ) where
 
 import Control.Concurrent (threadDelay)
@@ -1522,8 +1522,13 @@ runTests = testGroup "run"
         report <- reportOn terminal
         length (about "repo" report) @?= 1
         waitKeyRead terminal
+        before <- recordedCalls sandbox
+        forM_ ["d","n","p","j","j"] $ \key -> send terminal key >> menu terminal
+        reportOn terminal >>= (@?= report)
         send terminal "x" >> menu terminal
         reportOn terminal >>= (@?= [])
+        settled terminal ["repo | Commit & Push", "and pushed to origin/main"]
+        recordedCalls sandbox >>= (@?= before)
   , testCase "a push that fails is reported, and the other repository is published" $ withSandbox $ \sandbox -> do
       [good, bad] <- mapM (newRepo sandbox) ["good", "bad"]
       writeHook (repoRemote bad) "pre-receive" ["echo not today >&2", "exit 1"]
@@ -3061,6 +3066,20 @@ numberedRows frame = do
       assertBool (C.unpack frame) (nub ids == ids)
       return table
 
+-- These fixtures use single-word ASCII names and an ASCII table.
+-- Match the five cells below Job, including a deliberately blank cell.
+-- While polling, a frame or a row can still be arriving.
+jobAt :: ByteString -> ByteString -> ByteString -> ByteString -> Bool
+jobAt frame number name mark = case dropWhile ((/= ["#", "Name"]) . take 2 . C.words) (C.lines frame) of
+  header : rest ->
+    let (before,suffix) = B.breakSubstring "Job" header
+        rows = takeWhile (not . B.null) (dropWhile B.null rest)
+        named = [row | row <- rows, take 2 (C.words row) == [number,name]]
+    in case named of
+      [row] -> not (B.null suffix) && B.take 5 (B.drop (B.length before) row) == mark <> B.replicate (5 - B.length mark) 32
+      _ -> False
+  [] -> False
+
 checkRow :: Terminal -> ByteString -> ByteString -> Assertion
 checkRow terminal name expected = do
   row <- rowOf terminal name
@@ -3330,7 +3349,17 @@ publishTransportTests = testGroup "publication transport"
           withHolderCleanup sandbox $ do
             promptBy terminal [("a", "(S)witch"), ("s", "Branch:")]
             send terminal "topic\r" >> menu terminal
+            settled terminal ["alpha | Switch | warn", "Exited successfully (capture incomplete)",
+                              "stderr | diagnostic before exit", "stderr | capture incomplete: pipe still open after exit"]
+            checkRow terminal "alpha" "warn"
+            full <- screen terminal
+            assertBool (C.unpack full) (screenLineCount 80 full < 13)
+            resizeTerminal terminal 10 80
+            send terminal "x" >> menu terminal
             settled terminal ["alpha | Switch | warn | Succeeded (capture incomplete)"]
+            short <- screen terminal
+            assertBool (C.unpack short) (screenLineCount 80 short < 10)
+            resizeTerminal terminal 13 80
             holderLive sandbox
             checkRow terminal "alpha" "warn"
             fixtureGit sandbox path ["branch", "--show-current"] >>= (@?= "topic")
