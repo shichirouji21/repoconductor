@@ -7,7 +7,7 @@
 module Terminal
   ( Terminal, onTerminal
   , send, waitFor, waitForAll, waitKeySign, waitKeyRead, waitLineRead, quietFor, waitExit, closeTerminal, interrupt
-  , echoing, inputModes, ownedProgram
+  , echoing, inputModes, ownedProgram, resizeTerminal
   , waitAnswered, withholdAnswers, waitRequest, answerWith, readUpTo
   , screen, transcript, plain
   ) where
@@ -52,6 +52,13 @@ data Terminal = Terminal
   , withheld :: IORef Bool           -- ^ requests are not answered but kept
   , unanswered :: IORef (Maybe [ByteString])  -- ^ the reports that the last request is waiting for
   }
+
+foreign import ccall unsafe "resize_terminal" resize :: Fd -> CInt -> CInt -> IO CInt
+
+resizeTerminal :: Terminal -> Int -> Int -> IO ()
+resizeTerminal terminal rows columns = do
+  result <- resize (master terminal) (fromIntegral rows) (fromIntegral columns)
+  when (result /= 0) $ getErrno >>= \e -> ioError (errnoToIOError "resize PTY" e Nothing Nothing)
 
 foreign import ccall unsafe "new_terminal" newTerminalPair :: Ptr CInt -> Ptr CInt -> IO CInt
 

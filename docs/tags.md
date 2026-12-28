@@ -21,7 +21,7 @@ A question mark in the Tag column can mean the labels are unavailable. Check the
 **Close older versions before you edit.** They can rewrite the file on startup and destroy converted records. Check which build you use. This change is unreleased and the version number alone cannot identify it.
 
 1. Open the intended directory with the command above. Opening, filtering and reviewing leave the file alone. A missing file means no labels.
-2. Press `t`, then `v`. If several repositories are selected, enter the number of the one to review. Check the original keys, resolved directory and ordered labels. For instance, `["a|b"]` is one label and `["a","b"]` is two. `[]` and `[""]` differ too.
+2. Press `t`, then `v`. If several repositories are selected, enter the number from the dashboard’s `#` column. Filtering keeps the original numbers. Only numbers in the displayed selection can open a review. Check the original keys, resolved directory and ordered labels. For instance, `["a|b"]` is one label and `["a","b"]` is two. `[]` and `[""]` differ too.
 3. Wait for the question, then press `y` only if every listed record belongs to that directory. Any other key cancels. Linux also requires the terminal to answer cursor-position requests, as for [Commit & Push](git-actions.md#commit--push). A changed source, destination or conflict can make a preview stale. Review it again.
 4. After binding, try the filter and check the count. If you defer, those records remain pending, even when you edit a different repository.
 

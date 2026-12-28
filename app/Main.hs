@@ -7,6 +7,7 @@ import Control.Monad.State (evalStateT)
 import Dashboard (emptyResults)
 import qualified Taggy
 import qualified Exclusions
+import qualified Journal
 import Core (runConductor, ConductorState(..))
 import Data.List (isPrefixOf)
 import Data.Version (showVersion)
@@ -50,7 +51,7 @@ optionsParser = ConductorOptions
        <> help "Skip the initial status refresh" )
   <*> switch
         ( long "debug"
-       <> help "Show all retained stdout and stderr, with capture limits marked" )
+       <> help "Show extra diagnostics. Successful Manual output stays in Journal" )
 
 conductorCommandParser :: Parser ConductorCommand
 conductorCommandParser = RunConductor <$> optionsParser
@@ -83,6 +84,8 @@ main = do
      <> header   ("RepoConductor " ++ showVersion version ++ " - multi-repo dashboard") )
     initialState rules userOptions = ConductorState {
       repoMap      = mempty,
+      numbers      = mempty,
+      history      = Journal.empty,
       tagScan      = Taggy.Scan rules mempty mempty mempty mempty,
       filters      = RepoFilters {
         filterDirty = False,

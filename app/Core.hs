@@ -6,7 +6,9 @@ import Control.Concurrent (threadDelay)
 import Control.Concurrent.Async (link, withAsync)
 import Control.Monad.Except (ExceptT(..), runExceptT, throwError)
 import Control.Concurrent.STM (TVar, atomically, newTVarIO, readTVarIO, modifyTVar')
-import Control.Exception (IOException, SomeException, catch, try)
+import Control.Exception (IOException, SomeException, catch, evaluate, try)
+import GHC.Clock (getMonotonicTimeNSec)
+import qualified Journal
 import Control.Monad (filterM, unless, when)
 import Control.Monad.State (StateT, get, liftIO, modify, put)
 import Data.ByteString (ByteString)
@@ -30,11 +32,12 @@ import qualified GitJobs as Jobs
 import GitOverlap (receivers)
 import qualified GitPolicy
 import Dashboard
+import Navigation
 import Measure (Scope(..), lookingWith, measure, troubleReport)
 import qualified Taggy
 import qualified Exclusions as X
 import Tags.Store (Result(..), Stage(..))
-import OS (getKeyAtQuestion, getFreshKey, getSingleChar, terminalSize, withTerminalModes, whileBusy)
+import OS (getKeyAtQuestion, getMenuKey, getFreshLine, getFreshChar, getSingleChar, terminalSize, withTerminalModes, whileBusy)
 import Publish.Confirm (Confirmed(..), confirm, terminalCharset)
 import Publish.Decide (usableMessage)
 import Publish.Git (Git, asBytes, beforeMutation, openScoped, exclusions)
@@ -43,7 +46,7 @@ import Publish.Run (Authority(..), publishReporting)
 import Publish.Screen (compactOutcome, identities, noPublication, outcomeLines, reportLines)
 import Publish.Text (Charset(..), pathBytes, showName, showRepository, showText)
 import Purity
-  ( usesTags, tagCaption, TableWidths(..), tableHeader, displayStatusText, cellWidth, lineWidth, takeCells
+  ( usesTags, tagCaption, TableWidths(..), tableHeader, displayStatusText, lineWidth, takeCells
   , filterMap, getRepoName, getPrint, safeInit, selectionLine, shareCells, showCount )
 import Reading
 import Static
@@ -51,6 +54,8 @@ import Types (RepoFilters(..), RepoMap, RepoStatus(..), unavailableTags, JobStat
 
 data ConductorState = ConductorState {
   repoMap      :: RepoMap,
+  numbers      :: Numbers,
+  history      :: !Journal.History,
   tagScan      :: Taggy.Scan,
   filters      :: RepoFilters,
   mode         :: String,
@@ -100,7 +105,7 @@ initialize initial = do
     Left e -> return (initial, Map.map (const (Left (show (e :: IOException)))) roots)
     Right path -> Taggy.initialView path initial
   let fresh _ = RepoStatus NotRead [] Nothing Nothing JobIdle
-  put state { repoMap = applyView tags (Map.map fresh roots), tagScan = frozen }
+  put state { repoMap = applyView tags (Map.map fresh roots), numbers = pathReferences roots, tagScan = frozen }
 
 applyView :: Taggy.View -> RepoMap -> RepoMap
 applyView tags = Map.mapWithKey update
@@ -141,9 +146,44 @@ discoverGitRepos rules recurse = visit True
           return (not isLink)
 
 -- Manual and lazygit retain their own terminal and scheduling rules.
-runManual :: Charset -> Dispatch -> String -> FilePath -> IO Report
-runManual charset permit text directory =
-  commandReport charset (actionName (Manual text)) <$> captureManual (permit directory) (shell text) { cwd = Just directory }
+runManual :: Dispatch -> String -> FilePath -> IO (Journal.Work, Maybe String)
+runManual permit text directory = do
+  started <- getMonotonicTimeNSec
+  denial <- newIORef Nothing
+  let check = do
+        answer <- permit directory
+        case answer of
+          Left why -> writeIORef denial (Just why)
+          Right () -> return ()
+        return answer
+      launch = captureManual check (shell text) { cwd = Just directory }
+      observe = do
+        result <- launch
+        refused <- readIORef denial
+        return (maybe (Journal.Observed result) Journal.Refused refused, Nothing)
+      lost (LostChild why known) =
+        return (maybe (Journal.Unknown "lost child process") Journal.Observed known, Just why)
+  (outcome,problem) <- observe `catch` lost
+  ended <- getMonotonicTimeNSec
+  return (Journal.Work (Just (ended - started)) outcome problem, problem)
+
+-- Completion order cannot change either the report association or the
+-- order in the Journal. Settle both before deciding whether it is safe
+-- to start the refresh or read another key.
+manual :: Charset -> Dispatch -> String -> [FilePath] -> ConductorStateT ()
+manual _ _ _ [] = modify (\s -> s { notice = Just (Notice ["No repositories selected. Manual did not run."]) })
+manual charset permit text targets = do
+  cmd <- liftIO (evaluate (Journal.command text))
+  let stopped started = Journal.Work Nothing (if started then Journal.Interrupted else Journal.Unstarted) Nothing
+      unknown why = Journal.Work Nothing (Journal.Unknown why) Nothing
+  finished <- runWithProgress "Running" targets (jobResult . Journal.stateOf) stopped (runManual permit text)
+  state <- get
+  let results = [(p,either unknown id answer) | (p,answer) <- finished]
+      reports' = Map.fromAscList [(p, Just $! Journal.report charset work) | (p,work) <- results]
+      (recent,message) = Journal.record cmd results (history state)
+  recent `seq` reports' `seq` put state
+    { history = recent, notice = Just (ManualSummary message)
+    , outcomes = recordActions reports' (outcomes state) }
 
 -- One after the other. The next one needs a terminal that is in order.
 runLazygit :: Charset -> Dispatch -> [FilePath] -> ConductorStateT [(FilePath, Either String Report)]
@@ -178,11 +218,14 @@ leaveIfUnsafe charset = do
   unless (null (faults state)) $ liftIO $ do
     let names = Map.fromList (identities charset (scanRoot state) (Map.keys (repoMap state)))
         text = ["RepoConductor stops here. It " ++ List.intercalate ", and it " (faults state) ++ "."]
-          ++ maybe [] noticeLines (notice state)
-          ++ concat [fullReport (names Map.! path ++ " | " ++ phaseTitle entry) entry | (path, entry) <- reports (outcomes state)]
+          ++ maybe [] stopped (notice state)
+          ++ concat [fullReport (reference (numbers state Map.! path) ++ " " ++ names Map.! path ++ " | " ++ phaseTitle entry) entry | (path, entry) <- reports (outcomes state)]
     _ <- tryIO (hFlush stdout)
     _ <- tryIO (hPutStr stderr (unlines ("" : map stripColors text)) >> hFlush stderr)
     exitWith (ExitFailure 1)
+  where
+    stopped (Notice text) = text
+    stopped (ManualSummary message) = [message ++ " Session ended. Journal unavailable."]
 
 runBuiltIn :: X.Rules -> Charset -> Jobs.Targets -> RepoAction -> [FilePath] -> ConductorStateT [(FilePath, Either String Report)]
 runBuiltIn rules charset selected action paths =
@@ -243,8 +286,11 @@ credentialAdvice report
       , "permission denied (publickey", "credential", "askpass", "interactive input"]
 
 reportState :: Report -> JobState
-reportState report = case resultState report of
-  Failed -> JobErr (operation report)
+reportState = jobResult . resultState
+
+jobResult :: ReportResult -> JobState
+jobResult result = case result of
+  Failed -> JobErr ""
   SucceededWithWarning -> JobWarn
   Succeeded -> JobOk
 
@@ -277,7 +323,7 @@ withProgress label targets jobState schedule
         let set key = atomically . modifyTVar' live . mark key
         -- A screen that cannot be written is no reason to interrupt Git.
         lost <- newIORef Nothing
-        let drawing = renderLoop label live `catch` \problem ->
+        let drawing = renderLoop (numbers state) label live `catch` \problem ->
               writeIORef lost (Just ("could not draw the dashboard (" ++ show (problem :: IOException) ++ ")"))
         ((settledJobs, reasons), trouble) <- whileBusy $ withAsync drawing $ \renderer -> do
           link renderer
@@ -293,28 +339,50 @@ jobCap opts = case optionJobs opts of
   Just userLimit | userLimit > 0 -> return userLimit
   _ -> jobLimit
 
-renderLoop :: String -> TVar RepoMap -> IO ()
-renderLoop label live = terminalCharset >>= \charset -> loop charset Nothing
+renderLoop :: Numbers -> String -> TVar RepoMap -> IO ()
+renderLoop ids label live = terminalCharset >>= \charset -> loop charset Nothing
   where
     loop charset previous = do
       snapshot <- readTVarIO live
       when (Just snapshot /= previous) $ do
         putStr clearScreen
-        (width, _) <- maybe (100, 40) id <$> terminalSize
+        (width, height) <- maybe (100, 40) id <$> terminalSize
         let (widths, captions, _) = tableLayout charset width snapshot snapshot
-        mapM_ putStrLn ([header, "", label ++ " ...", "", tableHeader widths, ""] ++ rows charset widths captions snapshot)
+            heading = [header, "", label ++ " ...", "", tableHeader widths, ""]
+            room = height - 1 - screenRows width heading
+            lines' = rows charset ids widths captions snapshot
+            priority (_,status) = case statusJob status of
+              JobRunning -> 0 :: Int
+              JobErr _ -> 1
+              JobWarn -> 2
+              JobPending -> 3
+              _ -> 4
+            ranked = [getPrint charset widths (ids Map.! path) (captions Map.! path) status
+                     | (path,status) <- sortOn priority (Map.toAscList snapshot)]
+            limit = max 0 (room - 1)
+            part = fitLines width limit ranked
+            amount = "Showing " ++ show (length part) ++ " of " ++ show (Map.size snapshot)
+            busy | room <= 1 = fitLines width (height - 1) [label ++ " ...", "Resize"]
+                 | screenRows width lines' <= room = heading ++ lines'
+                 | otherwise = heading ++ part ++ [clipLine width amount]
+        mapM_ putStrLn busy
         hFlush stdout
       threadDelay 100000
       loop charset (Just snapshot)
 
-rows :: Charset -> TableWidths -> Map.Map FilePath String -> RepoMap -> [String]
-rows charset widths names visible =
-  [getPrint charset widths (names Map.! path) value | (path, value) <- Map.toAscList visible]
+rows :: Charset -> Numbers -> TableWidths -> Map.Map FilePath String -> RepoMap -> [String]
+rows charset ids widths names visible =
+  [getPrint charset widths (ids Map.! path) (names Map.! path) value | (path, value) <- Map.toAscList visible]
 
 -- The scan fixes the path set before any action. Tags, status and filters
 -- change the view, so a reference continues to identify the same path.
-pathReferences :: RepoMap -> Map.Map FilePath String
-pathReferences repos = Map.fromList (zip (Map.keys repos) ["[#" ++ show n ++ "]" | n <- [1 :: Int ..]])
+type Numbers = Map.Map FilePath Int
+
+pathReferences :: Map.Map FilePath a -> Numbers
+pathReferences repos = Map.fromAscList (zip (Map.keys repos) [1..])
+
+reference :: Int -> String
+reference n = "[#" ++ show n ++ "]"
 
 duplicateNames :: RepoMap -> Map.Map String Int
 duplicateNames repos = Map.fromListWith (+) [(getRepoName path, 1) | path <- Map.keys repos]
@@ -328,24 +396,23 @@ tableLayout :: Charset -> Int -> RepoMap -> RepoMap
   -> (TableWidths, Map.Map FilePath String, [FilePath])
 tableLayout charset width allRepos visible = (widths, captions, map fst (filter needsDetails shown))
   where
-    references = pathReferences allRepos
+    digits = length (show (Map.size allRepos))
     duplicates = duplicateNames allRepos
     statuses = Map.elems visible
     observations = map statusObservation statuses
     -- In a narrow terminal the state needs the cells more than small numbers do.
     numberWidth = maximum ((if width < 60 then 2 else 4) : [length (showCount (cell observation)) | observation <- observations
                                                          , cell <- [behindCell, aheadCell, changedCell]])
-    referenceWidth = maximum (4 : [lineWidth (references Map.! path) | path <- Map.keys visible])
     branchName = displayStatusText charset . branchText . statusObservation
     tagNames = displayStatusText charset . tagCaption
     widest title texts = maximum (map lineWidth (title : texts))
-    wantedName = widest "Name" [if duplicated path then references Map.! path ++ " " ++ plain path else plain path | path <- Map.keys visible]
+    wantedName = widest "Name" (map plain (Map.keys visible))
     wantedBranch = widest "Branch" (map branchName statuses)
     wantedStatus = widest "Status" (map (fst . statusLabel maxBound) observations)
     wantedTag = widest "Tag" (map tagNames statuses)
     -- What tells a repository and its state apart comes first, and the rest of a long name last.
-    granted = shareCells (max referenceWidth (width - (3 * numberWidth + 5 + 7)))
-      [ (NameColumn, referenceWidth), (StatusColumn, min 11 wantedStatus), (NameColumn, min 16 wantedName)
+    granted = shareCells (max 4 (width - (digits + 3 * numberWidth + 5 + 8)))
+      [ (NameColumn, 4), (StatusColumn, min 11 wantedStatus), (NameColumn, min 16 wantedName)
       , (BranchColumn, min 8 wantedBranch), (TagColumn, min 5 wantedTag), (StatusColumn, min 24 wantedStatus)
       , (BranchColumn, min 15 wantedBranch), (TagColumn, min 12 wantedTag), (NameColumn, wantedName) ]
     cells column = Map.findWithDefault 0 column granted
@@ -353,16 +420,10 @@ tableLayout charset width allRepos visible = (widths, captions, map fst (filter 
     shown = Map.toAscList visible
     plain path = showRepository charset (pathBytes (getRepoName path))
     duplicated path = Map.findWithDefault 0 (getRepoName path) duplicates > 1
-    refer path = duplicated path || lineWidth (plain path) > nameLimit
-    caption path _
-      | not (refer path) = plain path
-      | otherwise =
-          let ref = references Map.! path
-              remainder = nameLimit - lineWidth ref - 1
-          in ref ++ if remainder > 0 then " " ++ clipLine remainder (plain path) else ""
-    captions = Map.mapWithKey caption visible
+    refer path = duplicated path || lineWidth (plain path) > nameLimit || plain path /= getRepoName path
+    captions = Map.mapWithKey (\path _ -> clipLine nameLimit (plain path)) visible
     nameWidth = maximum (4 : map lineWidth (Map.elems captions))
-    widths = TableWidths nameWidth branchWidth statusWidth numberWidth tagWidth
+    widths = TableWidths digits nameWidth branchWidth statusWidth numberWidth tagWidth
     needsDetails (path, status) = refer path
       || lineWidth (branchName status) > branchWidth
       || not (snd (statusLabel statusWidth (statusObservation status)))
@@ -378,12 +439,11 @@ internalFailure charset label reason = troubleReport charset label (pathBytes re
 -- as a value; no text that is typed or stored anywhere else leads to 'publish'.
 commitAndPush :: Jobs.Targets -> [FilePath] -> ConductorStateT (Maybe [FilePath])
 commitAndPush permit candidates = do
-  liftIO $ putStrLn "Message: "
-  message <- liftIO getLine
+  message <- liftIO (getFreshLine "Message: ")
   state <- get
   let notify :: [String] -> ConductorStateT (Maybe [FilePath])
       notify text = do
-        put state { notice = Just (Notice text True) }
+        put state { notice = Just (Notice text) }
         return Nothing
   if not (usableMessage message) then notify ["Commit & Push cancelled: no message.", noPublication]
     else if null candidates then notify ["Commit & Push: no repository is shown.", noPublication]
@@ -448,7 +508,7 @@ carryOut selected charset how message names (Confirmed inclusion decisions claim
       recorded = Map.fromList
         [ (directory, fmap (publicationReport plan outcome diagnostics) (publicationResult outcome))
         | (directory, _, plan, outcome, diagnostics) <- entries ]
-  put state { outcomes = recordActions recorded (outcomes state), notice = Just (Notice report True) }
+  put state { outcomes = recordActions recorded (outcomes state), notice = Just (Notice report) }
   leaveIfUnsafe charset
   where
     plans = Map.fromList [(directory, plan) | (directory, Publish plan) <- decisions]
@@ -493,14 +553,13 @@ publicationCauses charset plan outcome diagnostics = operationCause heading : ev
 -- Main loop
 
 -- | Selection of a review target gives no authority to adopt anything.
-chooseReview :: [FilePath] -> IO (Maybe FilePath)
-chooseReview [] = return Nothing
-chooseReview [one] = return (Just one)
-chooseReview targets = do
-  let choices = zip (map show [1::Int ..]) targets
+chooseReview :: Numbers -> [FilePath] -> IO (Maybe FilePath)
+chooseReview _ [] = return Nothing
+chooseReview _ [one] = return (Just one)
+chooseReview ids targets = do
+  let choices = [(show (ids Map.! p),p) | p <- targets]
   mapM_ (\(number,p) -> putStrLn (number ++ "  " ++ show p)) choices
-  putStrLn "Repository number to review (Enter cancels):"
-  (`lookup` choices) <$> getLine
+  (`lookup` choices) <$> getFreshLine "Repository number to review (Enter cancels):"
 
 -- No lock over input. Only a fresh yes at this preview binds these sources.
 askForReview :: Taggy.Review -> IO (Either String (Maybe Char))
@@ -516,7 +575,7 @@ changeTags charset targets request = do
   state <- get
   let roots = tagScan state
       notify :: ConductorState -> String -> ConductorStateT ()
-      notify current message = put current { notice = Just (Notice [message] True) }
+      notify current message = put current { notice = Just (Notice [message]) }
       safe = unwords . showText charset . pathBytes
       waiting Waiting = putStrLn "Waiting for another tag editor..." >> hFlush stdout
       waiting _ = return ()
@@ -569,7 +628,7 @@ changeTags charset targets request = do
       Right path -> case request of
         Just edit -> liftIO (Taggy.editView waiting path roots targets edit) >>= finish state path
         Nothing -> do
-          selection <- liftIO (tryIO (chooseReview targets))
+          selection <- liftIO (tryIO (chooseReview (numbers state) targets))
           case selection of
             Left e -> notify state ("Tag review refused. " ++ safe (show e))
             Right Nothing -> notify state "Tag review cancelled"
@@ -620,19 +679,20 @@ process choice = do
     EditTags edit -> changeTags charset targets (Just edit) >> return Nothing
     ReviewTags -> changeTags charset targets Nothing >> return Nothing
     Run action -> do
-      result <- case action of
-        Lazygit -> runLazygit charset permit targets
-        Manual text -> runWithProgress "Running" targets reportState (stoppedReport charset (actionName action))
-          (reportingLoss charset (actionName action) . runManual charset permit text)
+      case action of
+        Manual text -> manual charset permit text targets
         _ -> do
-          selected <- bind
-          requested <- case action of
-            Switch _ -> liftIO $ putStrLn "Branch: " >> Switch <$> getLine
-            _ -> return action
-          runBuiltIn (rulesOf state) charset selected requested targets
-      let recorded = Map.fromList
-            [(path, Just (either (internalFailure charset (actionName action)) id outcome)) | (path, outcome) <- result]
-      modify (\now -> now { outcomes = recordActions recorded (outcomes now) })
+          result <- case action of
+            Lazygit -> runLazygit charset permit targets
+            _ -> do
+              selected <- bind
+              requested <- case action of
+                Switch _ -> liftIO $ Switch <$> getFreshLine "Branch: "
+                _ -> return action
+              runBuiltIn (rulesOf state) charset selected requested targets
+          let recorded = Map.fromList
+                [(path, Just (either (internalFailure charset (actionName action)) id outcome)) | (path, outcome) <- result]
+          modify (\now -> now { outcomes = recordActions recorded (outcomes now) })
       leaveIfUnsafe charset
       return Nothing
     CommitAndPush -> bind >>= (\selected -> commitAndPush selected targets)
@@ -642,7 +702,7 @@ process choice = do
     let mark row why = row { tagProblem = Just why }
     put latest { repoMap = Map.intersectionWith mark (repoMap latest) refused `Map.union` repoMap latest }
   refresh charset (refreshTargets choice (Map.keys (repoMap state)) targets confirmed)
-  redraw charset (choice /= NoWork) 0
+  redraw charset False Overview
 
 -- | Measures these repositories once. Each settles by itself: a success replaces its reading and clears its status
 -- error, and a failure leaves the last reading, marked as stale.
@@ -707,8 +767,11 @@ fullReport :: String -> Recent -> [String]
 fullReport title entry = title : map ("  " ++) (if null (detail report) then visibleSummary report else detail report)
   where report = latestReport entry
 
-redraw :: Charset -> Bool -> Int -> ConductorStateT ()
-redraw charset fresh page = do
+redraw :: Charset -> Bool -> View -> ConductorStateT ()
+redraw charset fresh view = draw charset fresh view Nothing
+
+draw :: Charset -> Bool -> View -> Maybe PageCount -> ConductorStateT ()
+draw charset fresh view previous = do
   state <- get
   size <- liftIO terminalSize
   let (width, height) = maybe (100, 40) id size
@@ -720,19 +783,22 @@ redraw charset fresh page = do
         SucceededWithWarning -> JobWarn
         Succeeded -> JobIdle }
       marked = Map.mapWithKey (\path old -> mark old (settledResult path)) visible
-      entries = reports (outcomes state)
+      isManual = (== "Manual") . operation . latestReport
+      entries = [(p,e) | (p,e) <- reports (outcomes state), not (isManual e && resultState (latestReport e) == Succeeded)]
       names = Map.fromList (identities charset (scanRoot state) (Map.keys allRepos))
-      references = pathReferences allRepos
+      references = Map.map reference (numbers state)
       (widths, captions, tableDetails) = tableLayout charset width allRepos marked
       duplicate = duplicateNames allRepos
       needsTableReference path = Map.findWithDefault 0 (getRepoName path) duplicate > 1
-      rowLines = rows charset widths captions marked
+      rowLines = rows charset (numbers state) widths captions marked
       uncertain = [(path, why) | (path, status) <- Map.toList allRepos, Just why <- [unavailableTags status]]
       tagCauses = maybe [] (:[]) (tagWarning state) ++
         [names Map.! path ++ " | Tags unavailable. " ++ unwords (showText charset (pathBytes why))
         | (path,why) <- uncertain]
         ++ ["Tag filters exclude unavailable rows. Use T to review or check tags.shi and rescan."
            | not (null uncertain)]
+      noticeLines (Notice text) = text
+      noticeLines (ManualSummary message) = [message ++ " j for Journal."]
       detailNotice = maybe [] noticeLines (notice state) ++ tagCauses
       entryTitle path entry = names Map.! path ++ " | " ++ phaseTitle entry
       referencedTitle path entry = references Map.! path ++ " " ++ entryTitle path entry
@@ -749,32 +815,42 @@ redraw charset fresh page = do
       expanded title (path, entry) = fullReport (title path entry) entry
       inOrder = sortOn (\(_, entry) -> (earlier entry, Down (resultState (latestReport entry)))) entries
       (attention, good) = partition ((/= Succeeded) . resultState . latestReport . snd) inOrder
-      body = concatMap (expanded entryTitle) attention ++ detailNotice ++ concatMap (expanded entryTitle) good
-      menu = lines mainOptions ++ [""]
-      tightMenu = filter (not . null) menu
+      compact (path, entry) =
+        let heading = compactTitle path entry
+            causes = explanations (latestReport entry)
+            ranked = case causes of
+              first : rest | causeSource first == OperationCause -> first : rankCauses rest
+              _ -> rankCauses causes
+            -- Retain boundary context from either stream, but don't
+            -- promote interior chatter beside a diagnostic.
+            concise | isManual entry && any ((<= DiagnosticForm) . importance) ranked =
+                        filter ((<= InitialLine) . importance) ranked
+                    | otherwise = ranked
+            (row, remaining) = compactCauses width heading (distinctCauses concise)
+            extra = if isManual entry then take 2 remaining else remaining
+        in (row, [(cause, associated path entry (labelCause cause)) | cause <- extra])
+      associated path entry fact =
+        let heading = compactTitle path entry
+            room = width - lineWidth heading - 3
+        in heading ++ " | " ++ clipLine (max 1 room) fact
+      -- Manual keeps the complete failure report in Details only.
+      -- Use the same ranked row even when the terminal has room to spare.
+      overview item@(_,entry)
+        | isManual entry =
+            let report = latestReport entry
+            in fst (compact item) : map (("  " ++) . clipLine (width - 2))
+                   (outcomeFacts report ++ captureWarnings report)
+        | otherwise = expanded entryTitle item
+      body = concatMap overview attention ++ detailNotice ++ concatMap (expanded entryTitle) good
       tableHead = [header, "", tableHeader widths, ""]
       -- Printing the last newline advances the cursor to a further row.
       frameRoom = max 0 (height - 1)
-      hasDetails = not (null tagCauses) || not (null tableDetails) || any (not . null . detail . latestReport . snd) entries
-      detailsLink = "(D)etails"
-      fullFrame = tableHead ++ rowLines ++ [""] ++ body ++ [detailsLink | hasDetails] ++ menu
+      menu = controls width frameRoom
+      fullFrame = tableHead ++ rowLines ++ [""] ++ body ++ menu
       (dashboard, overflow)
         | fits width frameRoom fullFrame = (fullFrame, False)
         | otherwise =
-            let compact (path, entry) =
-                  let heading = compactTitle path entry
-                      causes = explanations (latestReport entry)
-                      ranked = case causes of
-                        first : rest | causeSource first == OperationCause -> first : rankCauses rest
-                        _ -> rankCauses causes
-                      distinct = distinctCauses ranked
-                      (row, remaining) = compactCauses width heading distinct
-                  in (row, [(cause, associated path entry (labelCause cause)) | cause <- remaining])
-                associated path entry fact =
-                  let heading = compactTitle path entry
-                      room = width - lineWidth heading - 3
-                  in heading ++ " | " ++ clipLine (max 1 room) fact
-                (current, older) = partition (not . earlier . snd) attention
+            let (current, older) = partition (not . earlier . snd) attention
                 (currentRows, otherCauses) = unzip (map compact current)
                 (noticeHead, publicationNotice) = case detailNotice of
                   "Commit & Push:" : _ -> ([], True)
@@ -787,14 +863,14 @@ redraw charset fresh page = do
                   let report = latestReport entry
                       shown = Set.fromList (summary report ++ captureWarnings report ++ outcomeFacts report)
                   in map (associated path entry) (filter (`Set.notMember` shown) (detail report))
-                previews = if optionDebug (options state) then concatMap extra (current ++ good) else []
+                previews = if optionDebug (options state) then concatMap extra (filter (not . isManual . snd) (current ++ good)) else []
                 (additional, supplemental) = partition ((< RepeatedLine) . importance . fst) (concat otherCauses)
                 supporting = map snd additional ++ concatMap (facts captureWarnings) current ++ olderUnits
                 metadata = map snd supplemental ++ concatMap (facts outcomeFacts) current ++ previews
                   ++ map (clipLine width) (concatMap brief good)
                 orderedRows = sortOn (Down . settledResult . fst) (Map.toAscList marked)
                 prioritized = map printRow orderedRows
-                printRow (path, row) = getPrint charset widths (captions Map.! path) row
+                printRow (path, row) = getPrint charset widths (numbers state Map.! path) (captions Map.! path) row
                 tableCost = screenRows width prioritized
                 firstRowCost = screenRows width (take 1 prioritized)
                 markedCost = screenRows width (map printRow (takeWhile ((/= Succeeded) . settledResult . fst) orderedRows))
@@ -803,7 +879,7 @@ redraw charset fresh page = do
                   ["Showing " ++ show (length table) ++ " of " ++ show (length rowLines)
                     ++ " selected repositories" | length table < length rowLines]
                 layout heading gap footer =
-                  let available = frameRoom - screenRows width (heading ++ gap ++ [detailsLink] ++ footer)
+                  let available = frameRoom - screenRows width (heading ++ gap ++ footer)
                       place countSpace =
                         let room = max 0 (available - screenRows width countSpace)
                             primary = fitLines width (room - firstRowCost) (currentUnits ++ noticeTitle)
@@ -825,17 +901,19 @@ redraw charset fresh page = do
                               , publicationNotice && "Commit & Push:" `elem` displayed
                               , not (null displayed)
                               , not (null table) )
-                  in (score, heading ++ table ++ scope table ++ gap ++ displayed ++ [detailsLink] ++ footer)
+                  in (score, heading ++ table ++ scope table ++ gap ++ displayed ++ footer)
                 choose best smaller = if fst smaller > fst best then smaller else best
                 spaced = layout tableHead [""] menu
-                tighter = [ layout tableHead [""] tightMenu, layout tableHead [] tightMenu
-                          , layout (filter (not . null) tableHead) [] tightMenu ]
+                tighter = [layout tableHead [] menu, layout (filter (not . null) tableHead) [] menu]
             in (snd (List.foldl' choose spaced tighter), True)
-      more = overflow || hasDetails
-      referencedPaths = concatMap repositoryDetails tableDetails
+      paths = Set.toAscList (Set.fromList (tableDetails ++ map fst entries ++ map fst uncertain
+                               ++ if overflow then Map.keys visible else []))
+      referencedPaths = concatMap repositoryDetails paths
+      named path = references Map.! path ++ " " ++ names Map.! path
       repositoryDetails path =
-        let status = visible Map.! path
-        in [ references Map.! path ++ " " ++ names Map.! path
+        let status = allRepos Map.! path
+        in [ named path
+           , "  " ++ showName charset (pathBytes path)
            , "  Branch " ++ displayStatusText charset (branchText (statusObservation status))
            , "  Status " ++ statusDetail (statusObservation status)
            , "  Tag " ++ displayStatusText charset (tagCaption status) ]
@@ -845,32 +923,19 @@ redraw charset fresh page = do
         ++ concatMap (expanded referencedTitle) good
         ++ (if overflow then "Repositories" : map stripColors rowLines else [])
         ++ (if null referencedPaths then [] else "Repository paths" : referencedPaths))
-      controls = "(N)ext, (P)revious, (D)ashboard"
-      pageTitle n m = "Details " ++ show n ++ "/" ++ show m
-      styledHead title = [header, "", title, ""]
-      tightHead title = [header, title]
-      styledFooter = ["", controls] ++ menu
-      tightFooter = controls : tightMenu
-      detailRoom heading footer = frameRoom - screenRows width (heading (pageTitle textLimit textLimit) ++ footer)
-      textLimit = max 1 (length detailBody)
-      (detailHeading, detailFooter)
-        | detailRoom styledHead styledFooter > 0 = (styledHead, styledFooter)
-        | detailRoom styledHead tightFooter > 0 = (styledHead, tightFooter)
-        | otherwise = (tightHead, tightFooter)
-      pageRoom = max 1 (detailRoom detailHeading detailFooter)
-      lastPage = max 1 ((length detailBody + pageRoom - 1) `div` pageRoom)
-      pageNumber = min lastPage page
-      top
-        | pageNumber > 0 = detailHeading (pageTitle pageNumber lastPage)
-            ++ take pageRoom (drop ((pageNumber - 1) * pageRoom) detailBody)
-            ++ detailFooter
-        | otherwise = dashboard
+      small = fitLines width frameRoom (["Resize" | frameRoom > length menu] ++ menu)
+      (shownView,count,top) = case view of
+        Overview
+          | width < 24 || not (fits width frameRoom dashboard) -> (Overview, Nothing, small)
+          | otherwise -> (Overview, Nothing, dashboard)
+        Details _ -> pageFrame width frameRoom view previous (if null detailBody then ["No additional details."] else detailBody)
+        Journal _ -> pageFrame width frameRoom view previous (concatMap (wrap width) (Journal.render charset named (history state)))
   liftIO $ do
     putStr clearScreen
     if mode state == "normal" then mapM_ putStrLn top
       else mapM_ putStrLn (tableHead ++ rowLines)
     hFlush stdout
-  getFeedback more pageNumber (mode state)
+  count `seq` getFeedback shownView count (mode state)
   where
     fits width = withinRoom
       where
@@ -878,80 +943,31 @@ redraw charset fresh page = do
         withinRoom _ [] = True
         withinRoom room (line : more) =
           withinRoom (room - screenRows width [line]) more
-    screenRows width = sum . map (length . wrap width . stripColors)
-    fitLines _ remaining _ | remaining <= 0 = []
-    fitLines _ _ [] = []
-    fitLines width remaining (line : rest)
-      | used <= remaining = line : fitLines width (remaining - used) rest
-      | otherwise = []
-      where used = length (wrap width (stripColors line))
 
-    getFeedback :: Bool -> Int -> String -> ConductorStateT ()
-    getFeedback _ _ "fName" = do
-      conductorState <- get
-      let currentFilters = filters conductorState
-      liftIO $ putStrLn ("\nName: " ++ filterName currentFilters)
-      userAction <- liftIO getSingleChar
-      case userAction of
-        char | isEnter char -> do
-          put conductorState { mode = "normal" }
-          process NoWork
-        '\DEL' -> do
-          put conductorState { filters = currentFilters { filterName = safeInit (filterName currentFilters) } }
-          process NoWork
-        '\BS'  -> do
-          put conductorState { filters = currentFilters { filterName = safeInit (filterName currentFilters) } }
-          process NoWork
-        _ -> do
-          put conductorState { filters = currentFilters { filterName = filterName currentFilters ++ [userAction] } }
-          process NoWork
-    getFeedback _ _ "fBranch" = do
-      conductorState <- get
-      let currentFilters = filters conductorState
-      liftIO $ putStrLn ("\nBranch: " ++ filterBranch currentFilters)
-      userAction <- liftIO getSingleChar
-      case userAction of
-        char | isEnter char -> do
-          put conductorState { mode = "normal" }
-          process NoWork
-        '\DEL' -> do
-          put conductorState { filters = currentFilters { filterBranch = safeInit (filterBranch currentFilters) } }
-          process NoWork
-        '\BS'  -> do
-          put conductorState { filters = currentFilters { filterBranch = safeInit (filterBranch currentFilters) } }
-          process NoWork
-        _ -> do
-          put conductorState { filters = currentFilters { filterBranch = filterBranch currentFilters ++ [userAction] } }
-          process NoWork
-    getFeedback _ _ "fTag" = do
-      conductorState <- get
-      let currentFilters = filters conductorState
-      liftIO $ putStrLn ("\nTag: " ++ unwords (showText charset (pathBytes (filterTag currentFilters))))
-      userAction <- liftIO getSingleChar
-      case userAction of
-        char | isEnter char -> do
-          put conductorState { mode = "normal" }
-          process NoWork
-        '\DEL' -> do
-          put conductorState { filters = currentFilters { filterTag = safeInit (filterTag currentFilters) } }
-          process NoWork
-        '\BS'  -> do
-          put conductorState { filters = currentFilters { filterTag = safeInit (filterTag currentFilters) } }
-          process NoWork
-        _ -> do
-          put conductorState { filters = currentFilters { filterTag = filterTag currentFilters ++ [userAction] } }
-          process NoWork
-    getFeedback more pageNumber _ = do
-      shown <- notice <$> get
-      userAction <- liftIO $ if fresh || maybe False noticeFreshKey shown
-        then getFreshKey >>= maybe (ioError (mkIOError eofErrorType "the main menu" Nothing Nothing)) return
-        else getSingleChar
-      if userAction == 'd' && (pageNumber > 0 || more)
-        then redraw charset False (if pageNumber > 0 then 0 else 1)
-        else case userAction of
-          'n' | pageNumber > 0 -> redraw charset False (pageNumber + 1)
-          'p' | pageNumber > 0 -> redraw charset False (max 1 (pageNumber - 1))
-          _ -> mainKey userAction
+    freshKey = getMenuKey >>= maybe (ioError (mkIOError eofErrorType "menu" Nothing Nothing)) return
+    getFeedback :: View -> Maybe PageCount -> String -> ConductorStateT ()
+    getFeedback _ _ "fName" = editFilter "Name" filterName (\f t -> f { filterName = t })
+    getFeedback _ _ "fBranch" = editFilter "Branch" filterBranch (\f t -> f { filterBranch = t })
+    getFeedback _ _ "fTag" = editFilter "Tag" filterTag (\f t -> f { filterTag = t })
+    getFeedback shown cached _ = do
+      key <- liftIO freshKey
+      case navigate shown key of
+        Just next | key == 'n' || key == 'p' -> draw charset False next cached
+                  | otherwise -> redraw charset False next
+        Nothing | key `elem` ("fautq" :: String) -> mainKey key
+                | otherwise -> redraw charset False shown
+
+    editFilter label field change = do
+      state <- get
+      let current = filters state
+          value = field current
+      liftIO $ putStrLn ("\n" ++ label ++ ": " ++ unwords (showText charset (pathBytes value)))
+      key <- liftIO (if fresh then getFreshChar else getSingleChar)
+      if isEnter key then put state { mode = "normal" }
+        else do
+          let new = if key == '\DEL' || key == '\BS' then safeInit value else value ++ [key]
+          put state { filters = change current new }
+      redraw charset False Overview
 
     mainKey userAction = do
       state <- (\current -> current { notice = Nothing }) <$> get
@@ -960,7 +976,7 @@ redraw charset fresh page = do
       case userAction of
         'f' -> do
           liftIO $ putStrLn filterOptions
-          key <- liftIO getSingleChar
+          key <- liftIO freshKey
           case key of
             'a' -> put state { filters = RepoFilters False mempty mempty mempty }
             'd' -> put state { filters = currentFilters { filterDirty = not (filterDirty currentFilters) } }
@@ -968,24 +984,27 @@ redraw charset fresh page = do
             'b' -> put state { mode = "fBranch" }
             't' -> put state { mode = "fTag" }
             _ -> return ()
-          process NoWork
+          redraw charset True Overview
         'a' -> do
           liftIO $ putStrLn (selectionLine (repoMap state) currentFilters)
           liftIO $ putStrLn actionOptions
-          key <- liftIO getSingleChar
+          key <- liftIO freshKey
           choice <- case actionSelection key of
             Chosen chosen -> return chosen
             EnterBranch -> return (Run (Switch ""))
             EnterManual -> do
               liftIO $ putStrLn "Manual runs without terminal input. Use a shell or lazygit for interactive work."
-              liftIO $ putStrLn "Output can contain sensitive data. Command:"
-              manualChoice <$> liftIO getLine
+              liftIO $ putStrLn "Commands, output, screen and scrollback can contain sensitive data."
+              liftIO $ putStrLn "Ctrl-C or exit can end the session without a report."
+              text <- liftIO (getFreshLine "Command:")
+              when (null text) $ put state { notice = Just (Notice ["Manual cancelled. No command entered."]) }
+              return (manualChoice text)
           process choice
         'u' -> process Update
         't' -> do
           liftIO $ putStrLn (selectionLine (repoMap state) currentFilters)
           liftIO $ putStrLn "(A)dd, (R)emove, (C)lear, (V)iew and review old tags"
-          key <- liftIO getSingleChar
+          key <- liftIO freshKey
           choice <- case key of
             'a' -> tagInput AddTag
             'r' -> tagInput RemoveTag
@@ -996,9 +1015,7 @@ redraw charset fresh page = do
         'q' -> liftIO $ putStrLn goodbye
         _ -> process NoWork
 
-    tagInput edit = do
-      liftIO $ putStrLn "Tag:"
-      EditTags . edit <$> liftIO getLine
+    tagInput edit = EditTags . edit <$> liftIO (getFreshLine "Tag:")
 
 -- | Fit brief causes to one row so a long line cannot bury the other stream.
 -- Detail pages keep every retained byte's rendered form.
@@ -1113,21 +1130,3 @@ compactCauses width heading causes = case partition ((< RepeatedLine) . importan
           | lineWidth text <= cells = text
           | cells > 3 = "..." ++ reverse (takeCells (cells - 3) (reverse text))
           | otherwise = reverse (takeCells cells (reverse text))
-
--- | Conservative cell widths for viewport budgeting. ANSI colors in table rows
--- are accounted for separately, while command output has already been escaped.
-wrap :: Int -> String -> [String]
-wrap width = split
-  where
-    split text = let (line, rest) = go 0 text
-                 in line : if null rest then [] else split rest
-    go _ [] = ([], [])
-    go used text@(char : rest)
-      | used > 0 && used + cells > width = ([], text)
-      | otherwise = let (before, after) = go (used + cells) rest in (char : before, after)
-      where cells = cellWidth char
-
-stripColors :: String -> String
-stripColors ('\ESC' : '[' : rest) = stripColors (drop 1 (dropWhile (/= 'm') rest))
-stripColors (char : rest) = char : stripColors rest
-stripColors [] = []

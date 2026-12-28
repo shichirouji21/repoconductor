@@ -1,0 +1,132 @@
+{-# LANGUAGE OverloadedStrings #-}
+
+module JournalTests (journalTests) where
+
+import Capture
+import Control.Monad (forM_, unless)
+import qualified Data.ByteString as B
+import Data.List (isInfixOf, isPrefixOf)
+import qualified Dashboard as D
+import qualified Journal as J
+import Navigation
+import Publish.Text (Charset(Utf8))
+import System.Exit (ExitCode(..))
+import Test.Tasty
+import Test.Tasty.HUnit
+
+payload :: B.ByteString -> Stream
+payload bytes = Stream [bytes | not (B.null bytes)] [] False Complete (0,True) (not (B.null bytes))
+
+work :: ExitCode -> Stream -> Stream -> J.Work
+work code out err = J.Work (Just 12345678) (J.Observed (Exited code (Captured out err Nothing NoFeed))) Nothing
+
+record :: String -> [J.Work] -> J.History -> J.History
+record text results = fst . J.record (J.command text) (zip (map show [1::Int ..]) results)
+
+display :: J.History -> [String]
+display = J.render Utf8 (\name -> "[#" ++ name ++ "]")
+
+journalTests :: TestTree
+journalTests = testGroup "Journal retention"
+  [ testCase "switching views resets pages and the same key returns" $ do
+      forM_ [Overview, Details 2, Journal 3] $ \view -> do
+        navigate view 'd' @?= Just (if view == Details 2 then Overview else Details 1)
+        navigate view 'j' @?= Just (if view == Journal 3 then Overview else Journal 1)
+        map (navigate view) "DJfautq" @?= replicate 7 Nothing
+      navigate (Journal 1) 'p' @?= Just (Journal 1)
+      navigate (Details 4) 'n' @?= Just (Details 5)
+      navigate Overview 'p' @?= Nothing
+  , testCase "a page reserves control rows and the final newline at each size" $ do
+      forM_ [8,12,24,30,44,50,59,80,120] $ \width ->
+        forM_ [3,5,7,10,12,40] $ \height -> do
+          let content = concatMap (wrap width) (replicate 25 "long line with spaces here")
+              (view,_,frame) = pageFrame width (height - 1) (Journal 10000) Nothing content
+          assertBool (show (width,height,frame)) (screenRows width frame < height)
+          case view of
+            Journal n -> assertBool (show n) (n > 0 && n <= length content)
+            _ -> assertFailure "changed view"
+          unless (width < 44 || height < 10) $ do
+            assertBool (show frame) (last content `elem` frame)
+            assertBool (show frame) (all (`isInfixOf` unlines frame) ["(D)etails","(J)ournal","(Q)uit"])
+  , testCase "a page turn uses the count without forcing later output and resize invalidates it" $ do
+      let body = map show [1..100::Int]
+          (_,count,_) = pageFrame 80 14 (Journal 1) Nothing body
+          (next,_,visible) = pageFrame 80 14 (Journal 2) count (take 20 body ++ error "rescanned later pages")
+          (resized,_,allLines) = pageFrame 80 130 (Journal 2) count body
+      next @?= Journal 2
+      assertBool "wrong page" ("8" `elem` visible && "14" `elem` visible)
+      resized @?= Journal 1
+      assertBool "wrong size" (all (`elem` allLines) body)
+  , testCase "the command limit counts bytes, preserves spaces and escapes partial UTF-8" $ do
+      let run text = record text [work ExitSuccess (payload "") (payload "")] J.empty
+          exact = run (replicate 2048 'é')
+          split = run (replicate 4095 'x' ++ "ésecret")
+      map J.sizes [exact,split] @?= replicate 2 [(4096,[0,0])]
+      assertBool "exact command marked short" (not (any (isInfixOf "shortened") (display exact)))
+      assertBool "lost fragment or suffix leaked" (any (isInfixOf "\\xc3") (display split)
+        && any (isInfixOf "shortened") (display split) && not (any (isInfixOf "secret") (display split)))
+      assertBool "trimmed or unsafe command" (any (isInfixOf "\"  x\\x1b\\n \"") (display (run "  x\ESC\n ")))
+  , testCase "small streams return slack and ties follow stream order" $ do
+      J.allocate 0 [0,5,4] @?= [0,0,0]
+      J.allocate 13 [0,1,7,9,10,2] @?= [0,1,4,3,3,2]
+      J.allocate 8 [3,0,5] @?= [3,0,5]
+      J.allocate 2 [3,4,5,6] @?= [1,1,0,0]
+  , testCase "at and one byte over 4 MiB across 171 targets" $ do
+      let full = payload (B.replicate 12288 120)
+          pair = work ExitSuccess full full
+          make n = record "test" (replicate 170 pair ++ [work ExitSuccess full (payload (B.replicate n 121))]) J.empty
+      J.sizes (make 4096) @?= [(4,replicate 341 12288 ++ [4096])]
+      J.sizes (make 4097) @?= [(4,replicate 340 12288 ++ [12287,4097])]
+  , testCase "repeated eviction bounds every invocation and never drops a target" $ do
+      let many = replicate 1024 (work ExitSuccess (payload (B.replicate 12288 65)) (payload (B.replicate 12288 66)))
+          latest = foldl' (\prior n -> record (replicate n 'c') many prior) J.empty [1..8]
+      J.sizes latest @?= [(n,replicate 2048 2048) | n <- [8,7,6]]
+      let first = takeWhile (not . isPrefixOf "[#2]") (display latest)
+      assertBool "lost omission" (any (isInfixOf "output omitted by Journal limit") first)
+      assertBool "lost eviction" (any (isInfixOf "5 older") first)
+  , testCase "overlapping samples keep gaps and are not extra complete occurrences" $ do
+      let front = "error: repeated\nerror: repeated\n"
+          tailBytes = "last\n"
+          sample at text = LineSample at text False False True Nothing
+          out = Stream [front,tailBytes] [sample 0 "error: repeated", sample 128 "fatal: middle"]
+                       True Complete (512,True) True
+          history = record "show" [work ExitSuccess out (payload "")] J.empty
+          lines' = display history
+      J.sizes history @?= [(4,[B.length front + B.length tailBytes + 13,0])]
+      length (filter (isInfixOf "error: repeated") lines') @?= 2
+      let fragments = filter (isInfixOf "stdout |") lines'
+      map (drop 11) fragments @?= ["error: repeated","error: repeated","output omitted between retained portions",
+                                   "sample at byte 128 (may overlap retained portions)","fatal: middle","last","output truncated"]
+  , testCase "success with incomplete capture shows state alone outside the Journal" $ do
+      let left = (payload "PRIVATE-L") { streamEnd = PipeStillOpen }
+          right = (payload "PRIVATE-R") { streamEnd = ReadFailed "unreadable" }
+          success = work ExitSuccess left right
+          failed = J.report Utf8 (work (ExitFailure 9) left right)
+          summary = J.report Utf8 success
+          journal = unlines (display (record "script" [success] J.empty))
+      D.resultState summary @?= D.SucceededWithWarning
+      assertBool "leaked output" (not ("PRIVATE" `isInfixOf` show summary))
+      forM_ ["stdout | capture incomplete: pipe still open","stderr | capture incomplete: unreadable"] $ \line ->
+        assertBool line (line `isInfixOf` show summary && line `isInfixOf` journal)
+      forM_ ["PRIVATE-L","PRIVATE-R"] $ \line ->
+        assertBool line (line `isInfixOf` show failed && line `isInfixOf` journal)
+  , testCase "unstarted, interrupted and unknown work never invent an exit or duration" $ do
+      let outcomes = [J.Unstarted, J.Interrupted, J.Unknown "worker", J.Refused "changed", J.Observed (LaunchFailed "missing")]
+          history = record "x" [J.Work Nothing outcome Nothing | outcome <- outcomes] J.empty
+          rendered = unlines (display history)
+      forM_ ["Not started","Interrupted","Outcome unknown","Refused","Could not start"] $ \line ->
+        assertBool line (line `isInfixOf` rendered)
+      forM_ ["Exited"," ms","stdout |","stderr |"] $ \line -> assertBool line (not (line `isInfixOf` rendered))
+  , testCase "fatal settlement retains a known exit and its independent custody warning" $ do
+      let J.Work duration result _ = work (ExitFailure 37) (payload "known") (payload "")
+          lost = J.Work duration result (Just "lost custody")
+          journal = unlines (display (record "x" [lost] J.empty))
+          failed = J.report Utf8 lost
+      D.resultState failed @?= D.Failed
+      forM_ ["Exited with status 37","lost custody","stdout | known"] $ \line ->
+        assertBool line (line `isInfixOf` journal && line `isInfixOf` show failed)
+      assertBool "elapsed milliseconds" ("12 ms" `isInfixOf` journal)
+      let unknown = J.report Utf8 (J.Work Nothing (J.Unknown "unconfirmed") (Just "lost custody"))
+      assertBool "lost uncertainty in the fatal report"
+        (all (`isInfixOf` unlines (D.detail unknown)) ["Outcome unknown", "lost custody"])
+  ]

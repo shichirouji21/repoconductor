@@ -33,8 +33,8 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 
 # The groups of the suite and the least number of cases in each. Raise a number when cases are added; lowering one
 # means that coverage was given up. Two cases are about a question that the program asks the terminal on Linux only.
-LEAST_CASES = {"unit": 122, "dashboard decisions": 14, "status": 43, "sandbox": 227, "capture": 42,
-               "terminal": 421 if sys.platform.startswith("linux") else 419}
+LEAST_CASES = {"unit": 122, "dashboard decisions": 25, "status": 43, "sandbox": 227, "capture": 42,
+               "terminal": 436 if sys.platform.startswith("linux") else 434}
 
 # Run timing-sensitive cases again, along with two cases that failed once
 # for an unknown reason (the merge and the push to two addresses).
@@ -43,6 +43,8 @@ AGAIN = [
     ("terminal", "driver"),
     ("terminal", "discovery"),
     ("terminal", "startup exclusions"),
+    ("terminal", "navigation"),
+    ("terminal", "Manual Journal"),
     ("terminal", "scoped dispatch"),
     ("terminal", "scoped Git"),
     ("terminal", "scoped operands"),
@@ -61,6 +63,7 @@ AGAIN = [
     ("terminal", "submodule transports"),
     ("terminal", "parallel Git actions"),
     ("terminal", "publication jobs"),
+    ("terminal", "publication transport", "a multi-digit warning fits above a wrapped menu and retains the hidden target"),
     ("terminal", "Git interruption"),
     ("terminal", "tag editors"),
     ("terminal", "tag dashboard"),

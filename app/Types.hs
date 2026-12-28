@@ -53,11 +53,8 @@ data ConductorOptions = ConductorOptions {
   optionDebug            :: Bool
 } deriving (Eq, Show)
 
--- | Lines that stay on the dashboard until the next key.
-data Notice = Notice {
-  noticeLines    :: [String],
-  noticeFreshKey :: Bool        -- ^ whether keys typed before it was shown are discarded
-} deriving (Eq, Show)
+-- | View switches and page turns preserve the current notice.
+data Notice = Notice [String] | ManualSummary String deriving (Eq, Show)
 
 defaultOptions :: ConductorOptions
 defaultOptions = ConductorOptions {

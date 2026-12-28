@@ -5,6 +5,8 @@ import Control.Monad (forM_, unless, when)
 import ScopedOperandTests (scopedOperandTests)
 import ScopedGitTests (scopedGitTests)
 import ScopedDispatchTests (scopedDispatchTests)
+import NavigationTests (navigationTests)
+import JournalTerminalTests (journalTerminalTests)
 import ConfigTests (configTests)
 import DiscoveryTests (discoveryTests)
 import DashboardTests (dashboardTests)
@@ -92,4 +94,4 @@ main = do
       withSharedTools $ defaultMain (testGroup "repoconductor"
         [unitTests, dashboardTests, statusTests, sandboxTests, captureTests
         , terminalTests [jobTests, bindingTests, authTests, transportTests, parallelTests, publicationJobs, interruptTests
-                        , menuTests, scopedOperandTests, scopedGitTests, scopedDispatchTests, configTests, discoveryTests, statusTerminalTests, tagDashboardTests, tagReadTests, tagEditorTests]])
+                        , menuTests, navigationTests, journalTerminalTests, scopedOperandTests, scopedGitTests, scopedDispatchTests, configTests, discoveryTests, statusTerminalTests, tagDashboardTests, tagReadTests, tagEditorTests]])

@@ -20,7 +20,7 @@ import System.FilePath (isAbsolute, takeDirectory, (</>))
 import System.IO.Error (isDoesNotExistError, isPermissionError, tryIOError)
 import System.Posix.Files
 import Terminal
-import TerminalTests (addDashboardTag, clearFilters, filterBy, menu, refreshes, settled, withProductOn)
+import TerminalTests (numberedRows, addDashboardTag, clearFilters, filterBy, menu, refreshes, settled, withProductOn)
 import Test.Tasty
 import Test.Tasty.HUnit
 
@@ -55,8 +55,8 @@ type Rows = [(ByteString,[ByteString])]
 rows :: Terminal -> Bool -> Rows -> Assertion
 rows terminal refresh expected = do
   frame <- screen terminal
-  let actual = map C.words (takeWhile (not . B.null) (drop 4 (C.lines frame)))
-      status = if refresh then ["main","ok"] else ["not","read","?","?","?"]
+  actual <- map (drop 1) <$> numberedRows frame
+  let status = if refresh then ["main","ok"] else ["not","read","?","?","?"]
   assertEqual (C.unpack frame) [name : status ++ labels | (name,labels) <- expected] actual
 
 -- Look up a negative term absent from every fixture. Unknown labels must

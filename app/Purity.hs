@@ -58,7 +58,8 @@ matchesFilterText filterText target = all matchesToken (words filterText)
     matchesToken token       = toLowerCase token `isInfixOf` loweredTarget
 
 data TableWidths = TableWidths
-  { nameCells :: Int
+  { numberCells :: Int
+  , nameCells :: Int
   , branchCells :: Int
   , statusCells :: Int
   , countCells :: Int
@@ -67,17 +68,18 @@ data TableWidths = TableWidths
 
 tableHeader :: TableWidths -> String
 tableHeader widths = cursive ++ tableLine widths
-  [("", "Name"), ("", "Branch"), ("", "Status"), ("", "<-"), ("", "->"), ("", "M"), ("", "Job"), ("", "Tag")] ++ reset
+  [("", "#"), ("", "Name"), ("", "Branch"), ("", "Status"), ("", "<-"), ("", "->"), ("", "M"), ("", "Job"), ("", "Tag")] ++ reset
 
-getPrint :: Charset -> TableWidths -> String -> RepoStatus -> String
-getPrint charset widths repoName status =
+getPrint :: Charset -> TableWidths -> Int -> String -> RepoStatus -> String
+getPrint charset widths scanNumber repoName status =
   let observation = statusObservation status
       pulls = behindCell observation
       modified = changedCell observation
       repoColor = getRepoColor (counted pulls) (counted modified)
       (jobColor, jobText) = renderJob (statusJob status)
   in tableLine widths
-       [ (repoColor, repoName)
+       [ (reset, show scanNumber)
+       , (repoColor, repoName)
        , (repoColor, displayStatusText charset (branchText observation))
        , (toneColor (statusTone observation), fst (statusLabel (statusCells widths) observation))
        , (if counted pulls == 0 then reset else green, showCount pulls)
@@ -118,7 +120,7 @@ tableLine :: TableWidths -> [(String, String)] -> String
 tableLine widths values =
   intercalate " " [color ++ cell size text | (size, (color, text)) <- zip sizes values, size > 0]
   where
-    sizes = [nameCells widths, branchCells widths, statusCells widths, countCells widths, countCells widths, countCells widths, 5, tagCells widths]
+    sizes = [numberCells widths, nameCells widths, branchCells widths, statusCells widths, countCells widths, countCells widths, countCells widths, 5, tagCells widths]
     cell size text =
       let shown | lineWidth text <= size = text
                 | size >= 4 = takeCells (size - 3) text ++ "..."

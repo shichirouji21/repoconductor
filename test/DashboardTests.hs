@@ -4,6 +4,7 @@ module DashboardTests (dashboardTests) where
 
 import Capture (Captured(..), CommandResult(..), InputStatus(..), LineSample(..), Stream(..), StreamEnd(..))
 import Dashboard
+import JournalTests (journalTests)
 import Control.Monad (forM_)
 import qualified Data.ByteString as B
 import Data.List (isInfixOf)
@@ -16,7 +17,8 @@ import Test.Tasty.HUnit
 
 dashboardTests :: TestTree
 dashboardTests = testGroup "dashboard decisions"
-  [ testCase "action keys construct distinct choices" $
+  [ journalTests
+  , testCase "action keys construct distinct choices" $
       map actionSelection "fpsclmx" @?=
         [ Chosen (Run Fetch), Chosen (Run Pull), EnterBranch, Chosen CommitAndPush
         , Chosen (Run Lazygit), EnterManual, Chosen NoWork ]

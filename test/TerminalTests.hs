@@ -5,13 +5,13 @@ module TerminalTests
   -- Driving the dashboard, for the other terminal tests.
   , productExecutable, withProduct, withProductOn, withProductWindow, menu, promptBy, ask, question, confirmed, about, assertPublished, takesKeys
   , act, filterBy, toggleDirty, clearFilters, manualByMenu, addDashboardTag
-  , settled, rowOf, refreshes, readDetails, linesOfDetails, screenLineCount
+  , settled, rowOf, numberedRows, refreshes, readDetails, linesOfDetails, linesOfJournal, screenLineCount
   ) where
 
 import Control.Concurrent (threadDelay)
 import Control.Concurrent.Async (cancel, forConcurrently, race, wait, withAsync)
 import Control.Concurrent.MVar (modifyMVar, newEmptyMVar, newMVar, putMVar, readMVar, takeMVar)
-import Control.Exception (IOException, SomeException, bracket, handle, onException, throwIO, try)
+import Control.Exception (IOException, SomeException, bracket, finally, handle, onException, throwIO, try)
 import Control.Monad (forM, forM_, unless, void, when, (<=<))
 import Data.ByteString (ByteString)
 import qualified Data.ByteString as B
@@ -1167,7 +1167,7 @@ typeAheadTests = testGroup "h5-type-ahead"
           duringManualAndRefresh sandbox terminal failingManual burst burst
           waitFor terminal "(Q)uit"
           waitKeySign terminal
-          settled terminal ["repo | Manual | err", "stderr | fatal: held Manual failed on purpose", "Exited with status 37"]
+          settled terminal ["repo | Manual | err", "fatal: held Manual failed on purpose", "Exited with status 37"]
           checkRow terminal "repo" "err"
           frame <- screen terminal
           assertBool (C.unpack frame) (not (any (`B.isInfixOf` frame)
@@ -1177,6 +1177,8 @@ typeAheadTests = testGroup "h5-type-ahead"
           waitKeyRead terminal
           send terminal "x" >> menu terminal
           settled terminal ["repo | Manual | err", "held Manual failed on purpose"]
+          readDetails terminal ["repo | Manual | err", "stderr | fatal: held Manual failed on purpose", "Exited with status 37"]
+          send terminal "d" >> menu terminal
           refreshes sandbox >>= (@?= [repoPath repo])
           calls <- recordedCalls sandbox
           publishWrites calls @?= []
@@ -1195,15 +1197,17 @@ typeAheadTests = testGroup "h5-type-ahead"
             case result of
               Left (HUnitFailure _ _) -> return ()
               Right ()                -> assertFailure "the hold that ran out counted as one in force or released"
-  , testCase "the same keys in one burst before the program reads" $ typedAhead $ \_ terminal ->
-      send terminal "acmessage\ry"
+  , testCase "the same keys in one burst before the program reads" $ typedAhead $ \_ terminal -> do
+      promptBy terminal [("a", "(C)ommit & Push"), ("c", "Message:")]
+      send terminal "message\ry"
   , testCase "a key left over in the program's buffer does not reach the main menu after a cancel" $ withSandbox $ \sandbox -> do
       repo <- mixed sandbox "repo"
       withProduct sandbox [] $ \terminal -> do
         menu terminal
         before <- snapshot sandbox (repoPath repo)
-        -- One burst: the first read takes all of it into the buffer. The q would end the program.
-        send terminal "acmessage\rq"
+        -- The line and q arrive together. A q left in the buffer would end the program.
+        promptBy terminal [("a", "(C)ommit & Push"), ("c", "Message:")]
+        send terminal "message\rq"
         _ <- question terminal
         send terminal "n"
         waitFor terminal cancelledNotice
@@ -1662,11 +1666,11 @@ unchangedTests = testCase "fetch, pull, switch, manual, tags, filters and update
   _ <- fixtureGit sandbox (repoPath alpha) ["branch", "side"]
   advanceRemote sandbox alpha "theirs\n"
   withProduct sandbox [] $ \terminal -> do
-    let row name = do
-          text <- C.lines <$> screen terminal
-          let entries = takeWhile (not . B.null) (drop 4 text)
-          return (map C.words [line | line <- entries, take 1 (C.words line) == [name]])
-        rows = (,) <$> row "alpha" <*> row "beta"
+    let rows = do
+          table <- screen terminal >>= numberedRows
+          let row number name = sequence
+                [ (actual @?= number) >> return fields | actual : fields@(first:_) <- table, first == name ]
+          (,) <$> row "1" "alpha" <*> row "2" "beta"
     menu terminal
     rows >>= (@?= ([["alpha", "main", "ok"]], [["beta", "main", "ok"]]))
     act terminal "f"
@@ -1745,11 +1749,10 @@ dashboardIntegrationTests = testGroup "settled dashboard"
             settled terminal ["alpha | Manual | err | index-blocked", "alpha | Status | err | fatal: status-blocked"]
             let checkFrame expected = do
                   frame <- screen terminal
+                  table <- numberedRows frame
                   let lines' = C.lines frame
-                      table = takeWhile (\row -> not (B.null row || " | " `B.isInfixOf` row)
-                        && not (any (`B.isPrefixOf` row) ["Showing ", "(D)etails", "(F)ilter"])) (drop 4 lines')
                   assertBool (C.unpack frame) (screenLineCount 120 frame < height)
-                  assertBool (C.unpack frame) (any (\row -> "alpha " `B.isPrefixOf` row && "err" `elem` C.words row) table)
+                  assertBool (C.unpack frame) (any (\row -> take 2 row == ["1", "alpha"] && "err" `elem` row) table)
                   if expected > length table
                     then assertBool (C.unpack frame) (("Showing " <> C.pack (show (length table)) <> " of "
                       <> C.pack (show expected) <> " selected repositories") `elem` lines')
@@ -1808,11 +1811,21 @@ dashboardIntegrationTests = testGroup "settled dashboard"
           holdCommand sandbox "fetch"
           send terminal "a" >> waitFor terminal "(F)etch" >> waitKeyRead terminal
           send terminal "f"
-          waitForAll terminal ["Fetching", "wait", "run"]
-          _ <- waitHeld sandbox "fetch" 1
-          callsWhileHeld <- recordedCalls sandbox
-          length [() | Call _ ["fetch"] <- callsWhileHeld] @?= 1
-          releaseCommand sandbox "fetch"
+          flip finally (releaseCommand sandbox "fetch") $ do
+            waitForAll terminal ["Fetching", "wait", "run"]
+            [running] <- waitHeld sandbox "fetch" 1
+            callsWhileHeld <- recordedCalls sandbox
+            [p | Call p ["fetch"] <- callsWhileHeld] @?= [running]
+            -- A previous frame can contain "wait" while the new frame
+            -- is still arriving. Judge both jobs in the same frame.
+            busy <- eventually "both fetch jobs on screen" $ do
+              quietFor terminal 2
+              frame <- screen terminal
+              return (if all (`B.isInfixOf` frame) ["Fetching", "wait", "run"] then Just frame else Nothing)
+            table <- numberedRows busy
+            map (take 2) table @?= [["1", "bad-fetch"], ["2", "good-fetch"]]
+            forM_ (zip [bad, good] table) $ \(repo, fields) ->
+              assertBool (C.unpack busy) ((if repoPath repo == running then "run" else "wait") `elem` fields)
           menu terminal
           settled terminal ["bad-fetch | Fetch | err", "missing-remote-witness", "does not appear to be a git repository"]
           checkRow terminal "bad-fetch" "err"
@@ -1963,10 +1976,13 @@ dashboardIntegrationTests = testGroup "settled dashboard"
           send terminal "u" >> menu terminal
           settled terminal ["statusy | Status | err", "status injection witness"]
           manualByMenu terminal "printf 'action succeeded witness\\n'"
-          settled terminal ["statusy | Status | err", "status injection witness", "stdout | action succeeded witness"]
+          settled terminal ["statusy | Status | err", "status injection witness", "Manual #1", "1 succeeded"]
+          journalOnly terminal ["action succeeded witness"] [] ["stdout | action succeeded witness"]
           manualByMenu terminal "echo action stdout; echo action stderr >&2; exit 43"
           settled terminal ["statusy | Status | err", "status injection witness", "statusy | Manual | err"
             , "action stdout", "action stderr", "Exited with status 43"]
+          readDetails terminal ["stdout | action stdout", "stderr | action stderr", "Exited with status 43"]
+          send terminal "d" >> menu terminal
           removeFile failStatus
           send terminal "u" >> menu terminal
           settled terminal ["statusy | Manual | err", "action stderr"]
@@ -1976,7 +1992,8 @@ dashboardIntegrationTests = testGroup "settled dashboard"
           manualByMenu terminal "exit 17"
           settled terminal ["statusy | Manual | err", "Exited with status 17"]
           manualByMenu terminal "git commit -m empty"
-          settled terminal ["statusy | Manual | err", "stdout | nothing to commit"]
+          settled terminal ["statusy | Manual | err", "nothing to commit"]
+          readDetails terminal ["stdout | nothing to commit"]
   , testCase "failed status queries display genuine diagnostics without their raw machine records" $
       forM_ [False, True] $ \debug -> withSandbox $ \sandbox -> do
         repo <- newRepo sandbox "queried"
@@ -2112,10 +2129,7 @@ dashboardIntegrationTests = testGroup "settled dashboard"
             flag = sandboxRoot sandbox </> "cut-status"
             heading = "queried | Status | err"
             reasons = [heading, "git status: incomplete records", "stderr | error: status reply was cut"]
-            row terminal expected = do
-              frame <- screen terminal
-              let entries = takeWhile (not . B.null) (drop 4 (C.lines frame))
-              [C.words line | line <- entries, "queried " `B.isPrefixOf` line] @?= [expected]
+            row terminal expected = screen terminal >>= numberedRows >>= (@?= ["1" : expected])
         write path "a" "modified\n"
         write path "new" "untracked\n"
         installGitWrapper sandbox
@@ -2141,7 +2155,8 @@ dashboardIntegrationTests = testGroup "settled dashboard"
           refreshes sandbox >>= (@?= [path])
           forgetCalls sandbox
           manualByMenu terminal "echo successful action witness"
-          settled terminal ("stdout | successful action witness" : reasons)
+          settled terminal ("Manual #1" : "1 succeeded" : reasons)
+          journalOnly terminal ["successful action witness"] reasons ["stdout | successful action witness"]
           row terminal ["queried", "main", "stale,", "changed", "2", "err"]
           refreshes sandbox >>= (@?= [path])
           raw <- transcript terminal
@@ -2221,10 +2236,7 @@ dashboardIntegrationTests = testGroup "settled dashboard"
             badName = "Git did not name the exact tag"
             witness = "error: exact tag inspection failed"
             absentReason = "Git returned an empty exact-tag list with stderr output"
-            row terminal expected = do
-              frame <- screen terminal
-              let entries = takeWhile (not . B.null) (drop 4 (C.lines frame))
-              [C.words line | line <- entries, "queried " `B.isPrefixOf` line] @?= [expected]
+            row terminal expected = screen terminal >>= numberedRows >>= (@?= ["1" : expected])
             checkedCalls operations = do
               refreshes sandbox >>= (@?= [path])
               calls <- recordedCalls sandbox
@@ -2266,7 +2278,8 @@ dashboardIntegrationTests = testGroup "settled dashboard"
           checkedCalls ["describe", "tag"]
           forgetCalls sandbox
           manualByMenu terminal "echo exact-tag action witness"
-          settled terminal [heading, badName, witness, "stdout | exact-tag action witness"]
+          settled terminal [heading, badName, witness, "Manual #1", "1 succeeded"]
+          journalOnly terminal ["exact-tag action witness"] [heading, badName, witness] ["stdout | exact-tag action witness"]
           row terminal ["queried", "release-test", "stale,", "at", "tag", "-", "-", "2", "err"]
           checkedCalls ["describe", "tag"]
           writeFile flag "empty"
@@ -2425,7 +2438,9 @@ dashboardIntegrationTests = testGroup "settled dashboard"
           filterBy terminal "b" "main"
           forgetCalls sandbox
           manualByMenu terminal "./sync.sh"
-          settled terminal ["target-one | Manual | err", "stdout | sync ran", "Exited with status 11"]
+          settled terminal ["target-one | Manual | err", "sync ran", "Exited with status 11"]
+          readDetails terminal ["target-one | Manual | err", "stdout | sync ran", "Exited with status 11"]
+          send terminal "d" >> menu terminal
           refreshes sandbox >>= (@?= [repoPath one])
           fixtureGit sandbox (repoPath one) ["branch", "--show-current"] >>= (@?= "moved")
           fixtureGit sandbox (repoPath two) ["branch", "--show-current"] >>= (@?= "main")
@@ -2473,14 +2488,24 @@ dashboardIntegrationTests = testGroup "settled dashboard"
           manualByMenu terminal $ C.intercalate " "
             [ "case $PWD in */left/*) printf 'left stdout\\n'; printf 'left stderr\\n' >&2;;"
             , "*) printf 'right stdout\\n'; printf 'right stderr\\n' >&2; exit 29;; esac" ]
-          settled terminal ["left/project | Manual", "right/project | Manual | err"
-            , "stdout | left stdout", "stderr | left stderr", "stdout | right stdout", "stderr | right stderr"]
+          settled terminal ["Manual #1", "1 succeeded", "1 problem", "[#2] project | Manual | err", "right stderr"]
           frame <- screen terminal
-          let sections = C.lines frame
-              right = takeWhile (B.isPrefixOf "  ") (drop 1 (dropWhile (/= "right/project | Manual | err") sections))
-              left = takeWhile (B.isPrefixOf "  ") (drop 1 (dropWhile (/= "left/project | Manual") sections))
-          assertBool (C.unpack frame) (all (`elem` right) ["  stdout | right stdout", "  stderr | right stderr"])
-          assertBool (C.unpack frame) (all (`elem` left) ["  stdout | left stdout", "  stderr | left stderr"])
+          table <- numberedRows frame
+          sort (map (take 2) table) @?= [["1", "project"], ["2", "project"]]
+          details <- B.concat <$> linesOfDetails terminal
+          forM_ [frame, details] $ \view ->
+            assertBool (C.unpack view) (not (any (`B.isInfixOf` view) ["left stdout", "left stderr"]))
+          assertBool (C.unpack details) (all (`B.isInfixOf` details)
+            ["[#2] right/project | Manual | err", "stdout | right stdout", "stderr | right stderr", "Exited with status 29"])
+          journal <- B.concat <$> newestJournal terminal
+          let (left, right) = B.breakSubstring "[#2]" (snd (B.breakSubstring "[#1]" journal))
+              own side = ["stdout | " <> side <> " stdout", "stderr | " <> side <> " stderr"]
+              fullPath side = C.pack (scanRoot sandbox </> C.unpack side </> "project")
+          forM_ [(left, "left", "right"), (right, "right", "left")] $ \(section, here, other) ->
+            assertBool (C.unpack journal) (all (`B.isInfixOf` section) (fullPath here : own here)
+              && not (any (`B.isInfixOf` section) (fullPath other : own other)))
+          assertBool (C.unpack journal) ("Exited successfully (status 0)" `B.isInfixOf` left)
+          assertBool (C.unpack journal) ("Exited with status 29" `B.isInfixOf` right)
           refreshes sandbox >>= (@?= sort [scanRoot sandbox </> "left/project", scanRoot sandbox </> "right/project"
             , scanRoot sandbox </> "left/project", scanRoot sandbox </> "right/project"])
   , testCase "Manual reaches a fresh menu with EOF, no tty, and a live pipe holder" $
@@ -2502,8 +2527,7 @@ dashboardIntegrationTests = testGroup "settled dashboard"
           menu terminal
           (do
             manualByMenu terminal "sh hold"
-            settled terminal ["held-manual | Manual | warn", "Exited successfully (capture incomplete)"
-              , "stdout | EOF-and-no-tty", "stderr | descriptor-held-witness", "capture incomplete"]
+            settled terminal ["held-manual | Manual | warn", "Succeeded (capture incomplete)"]
             pid <- read <$> readFile (path </> "holder.pid")
             signalProcess nullSignal pid
             doesFileExist (path </> "retired") >>= (@?= False)
@@ -2511,6 +2535,9 @@ dashboardIntegrationTests = testGroup "settled dashboard"
             waitFor terminal "(M)anual"
             waitKeyRead terminal
             send terminal "x" >> menu terminal
+            journalOnly terminal ["EOF-and-no-tty", "descriptor-held-witness"]
+              ["Exited successfully (capture incomplete)", "capture incomplete: pipe still open after exit"]
+              ["stdout | EOF-and-no-tty", "stderr | descriptor-held-witness", "capture incomplete: pipe still open after exit"]
             ) `onException` void (try releaseHeld :: IO (Either SomeException ()))
           releaseHeld
   , testCase "Debug and Details retain repeated stream lines in order" $
@@ -2522,8 +2549,14 @@ dashboardIntegrationTests = testGroup "settled dashboard"
           let inOrder =
                 [ "  stdout | again\n  stdout | middle\n  stdout | again"
                 , "  stderr | error: repeated\n  stderr | other\n  stderr | error: repeated" ]
-          when debug (settled terminal inOrder)
+          frame <- screen terminal
+          assertBool (C.unpack frame) (not (any (`B.isInfixOf` frame) inOrder))
           readDetails terminal inOrder
+          journal <- newestJournal terminal
+          let streams = [line | raw <- journal, let line = C.dropWhile (== ' ') raw
+                              , any (`B.isPrefixOf` line) ["stdout | ", "stderr | "]]
+          streams @?= ["stdout | again", "stdout | middle", "stdout | again",
+                      "stderr | error: repeated", "stderr | other", "stderr | error: repeated"]
   , testCase "all selected rows are inspectable in a finite dashboard and paging changes no scope" $
       withSandbox $ \sandbox -> do
         repos <- mapM (newRepo sandbox . ("scope-" ++) . show) [10 .. 29 :: Int]
@@ -2533,7 +2566,10 @@ dashboardIntegrationTests = testGroup "settled dashboard"
           menu terminal
           settled terminal ["of 20 selected repositories", "(D)etails"]
           visible <- linesOfDetails terminal
-          assertBool (show visible) (any (\row -> "scope-29" `B.isPrefixOf` row && "1" `elem` C.words row) visible)
+          let listing = takeWhile (/= "Repository paths") (drop 1 (dropWhile (/= "Repositories") visible))
+              rows = [fields | entry <- listing, let fields = C.words entry, (_:name:_) <- [fields], "scope-" `B.isPrefixOf` name]
+          map (take 2) rows @?= [[C.pack (show n), "scope-" <> C.pack (show (n + 9))] | n <- [1 .. 20 :: Int]]
+          assertBool (show visible) (any (\row -> take 2 row == ["20", "scope-29"] && "1" `elem` drop 2 row) rows)
           send terminal "d" >> menu terminal
           filterBy terminal "n" "!scope-10"
           forgetCalls sandbox
@@ -2697,7 +2733,7 @@ dashboardIntegrationTests = testGroup "settled dashboard"
                       when (height == 13) $ do
                         let evidence = ["alpha | Manual | err", expected] ++ ["Closing database" | footer `elem` output]
                         assertBool (C.unpack frame) (any (\row -> all (`B.isInfixOf` row) evidence) (C.lines frame))
-                      when (height == 50) (settled terminal [ordered])
+                      assertBool (C.unpack frame) (not (ordered `B.isInfixOf` frame))
                       assertBool (C.unpack frame) (screenLineCount 80 frame <= height)
                       readDetails terminal [ordered, "Exited with status 31"]
                       send terminal "d" >> menu terminal
@@ -2715,8 +2751,7 @@ dashboardIntegrationTests = testGroup "settled dashboard"
               settled terminal ["alpha | Status | err", "status competition"]
               successful <- screen terminal
               assertBool (C.unpack successful) (not ("alpha | Manual | err" `B.isInfixOf` successful))
-              readDetails terminal ["alpha | Manual", "stderr | Permission denied"]
-              send terminal "d" >> menu terminal
+              journalOnly terminal ["Permission denied"] ["alpha | Status | err", "status competition"] ["stderr | Permission denied"]
               removeFile marker
   , testCase "finite table padding follows displayed paths and long selected names have references" $
       withSandbox $ \sandbox -> do
@@ -2746,13 +2781,17 @@ dashboardIntegrationTests = testGroup "settled dashboard"
             forgetCalls sandbox
             manualByMenu terminal "touch picked-long; echo 'fatal: long path action witness' >&2; exit 38"
             settled terminal ["[#2]", "Manual | err", "long path action witness", "Status | err", "status competition"]
-            checkRow terminal "[#2]" "err"
             narrowed <- screen terminal
+            table <- numberedRows narrowed
+            case table of
+              ["2" : name : fields] -> assertBool (C.unpack narrowed) ("z" `B.isPrefixOf` name && "err" `elem` fields)
+              _ -> assertFailure (C.unpack narrowed)
             assertBool (C.unpack narrowed) (screenLineCount 80 narrowed <= 13)
             refreshes sandbox >>= (@?= [repoPath long])
             doesFileExist (repoPath alpha </> "picked-long") >>= (@?= False)
             details <- B.concat <$> linesOfDetails terminal
-            assertBool (C.unpack details) (("[#2] " <> C.pack longName) `B.isInfixOf` details)
+            assertBool (C.unpack details) (all (`B.isInfixOf` details)
+              ["[#2] " <> C.pack longName, C.pack (repoPath long)])
             removeFile marker
   , testCase "compact references distinguish similar paths and survive filtering" $
       withSandbox $ \sandbox -> do
@@ -2765,13 +2804,13 @@ dashboardIntegrationTests = testGroup "settled dashboard"
             manualByMenu terminal "echo 'cannot open settings' >&2; exit 23"
             settled terminal ["[#1] project | Manual | err | cannot open settings",
               "[#2] project | Manual | err | cannot open settings"]
-            let table = takeWhile (not . B.null) . drop 4 . C.lines
-                linked frame = and $
-                  [("[#" <> C.pack (show n) <> "] " <> C.pack path) `B.isInfixOf` frame
+            let linked frame = and $
+                  [all (`B.isInfixOf` frame) ["[#" <> C.pack (show n) <> "] " <> C.pack path, C.pack (scanRoot sandbox </> path)]
                   | (n, path) <- zip [1 :: Int ..] directories]
             frame <- screen terminal
-            assertBool (C.unpack frame) (all (\identity -> any (B.isPrefixOf identity) (table frame))
-              ["[#1] project", "[#2] project"] && screenLineCount 80 frame <= 16)
+            table <- numberedRows frame
+            map (take 2) table @?= [["1", "project"], ["2", "project"]]
+            assertBool (C.unpack frame) (screenLineCount 80 frame <= 16)
             pages <- B.concat <$> linesOfDetails terminal
             assertBool (C.unpack pages) (linked pages)
             send terminal "d" >> menu terminal
@@ -2780,8 +2819,7 @@ dashboardIntegrationTests = testGroup "settled dashboard"
             filterBy terminal "b" "main"
             settled terminal ["[#1] project | Manual | err", "[#2] project | Manual | err"]
             narrowed <- screen terminal
-            assertBool (C.unpack narrowed) (any (B.isPrefixOf "[#1] project") (table narrowed)
-              && not (any (B.isPrefixOf "[#2] project") (table narrowed)))
+            numberedRows narrowed >>= (@?= [["1", "project"]]) . map (take 2)
             filteredPages <- B.concat <$> linesOfDetails terminal
             assertBool (C.unpack filteredPages) (linked filteredPages)
             fixtureGit sandbox (repoPath first) ["branch", "--show-current"] >>= (@?= "main")
@@ -2789,7 +2827,7 @@ dashboardIntegrationTests = testGroup "settled dashboard"
       forM_ ["", replicate 90 'p'] $ \suffix ->
         withSandbox $ \sandbox -> do
           let literalName = "[#2] project" ++ suffix
-              literalPrefix = if null suffix then "\"[#2] project\"" else "[#1]"
+              literalPrefix = if null suffix then "1 \"[#2] project\"" else "1 \"[#2] project"
           [literal, first, second] <- mapM (newRepo sandbox) [literalName, "a/project", "b/project"]
           forM_ [False, True] $ \debug ->
             withProductWindow 16 80 sandbox ["--debug" | debug] $ \terminal -> do
@@ -2797,22 +2835,27 @@ dashboardIntegrationTests = testGroup "settled dashboard"
               manualByMenu terminal "echo 'cannot open settings' >&2; exit 23"
               settled terminal ["[#2] project | Manual | err", "[#3] project | Manual | err", "cannot open settings"]
               frame <- screen terminal
-              let rowsInFrame = takeWhile (not . B.null) (drop 4 (C.lines frame))
-                  visibleLabel label = length (filter (B.isPrefixOf label) rowsInFrame) == 1
+              table <- numberedRows frame
+              let visibleLabel label = length (filter (B.isPrefixOf label . C.unwords) table) == 1
                   mapping text = all (`B.isInfixOf` text)
                     ["[#1] \"" <> C.pack literalName <> "\"", "[#2] a/project", "[#3] b/project"]
+                  labels = [literalPrefix, "2 project", "3 project"]
               assertBool (C.unpack frame) $
-                all visibleLabel [literalPrefix, "[#2] project"] && screenLineCount 80 frame <= 16
+                all visibleLabel labels && screenLineCount 80 frame <= 16
               detailLines <- linesOfDetails terminal
               let detailRows = takeWhile (/= "Repository paths") (drop 1 (dropWhile (/= "Repositories") detailLines))
-                  distinctRow mark = length (filter (B.isPrefixOf mark) detailRows) == 1
-              assertBool (show detailLines) $
-                mapping (B.concat detailLines) && all distinctRow [literalPrefix, "[#2] project", "[#3] project"]
+                  distinctRow mark = length (filter (B.isPrefixOf mark . C.unwords . C.words) detailRows) == 1
+                  fullPaths = map (C.pack . repoPath) [literal, first, second]
+              assertBool (show detailLines) (mapping (B.concat detailLines)
+                && all (`B.isInfixOf` B.concat detailLines) fullPaths)
+              when ("Repositories" `elem` detailLines) $ assertBool (show detailRows) (all distinctRow labels)
               send terminal "d" >> menu terminal
               filterBy terminal "n" "[#2]"
               forgetCalls sandbox
               manualByMenu terminal "touch picked-literal; echo 'fatal: literal selected witness' >&2; exit 27"
               settled terminal ["Manual | err", "literal selected witness"]
+              filtered <- screen terminal >>= numberedRows
+              assertBool (show filtered) (length filtered == 1 && all (B.isPrefixOf literalPrefix . C.unwords) filtered)
               refreshes sandbox >>= (@?= [repoPath literal])
               mapM (doesFileExist . (</> "picked-literal") . repoPath) [literal, first, second] >>= (@?= [True, False, False])
               filteredDetails <- B.concat <$> linesOfDetails terminal
@@ -2833,8 +2876,8 @@ dashboardIntegrationTests = testGroup "settled dashboard"
                 settled terminal ["alpha | Manual | err", reason, "(D)etails"]
                 let linesInOrder = B.intercalate "\n"
                       ["  " <> source <> " | " <> text | text <- ["loading", "checking", reason]]
-                when (height == 50) (settled terminal [linesInOrder])
                 frame <- screen terminal
+                assertBool (C.unpack frame) (not (linesInOrder `B.isInfixOf` frame))
                 assertBool (C.unpack frame) (screenLineCount width frame <= height)
                 readDetails terminal [linesInOrder, "Exited with status 1"]
                 send terminal "d" >> menu terminal
@@ -2971,8 +3014,10 @@ dashboardIntegrationTests = testGroup "settled dashboard"
           checkRow terminal "beta-bad" "err"
           frame <- screen terminal
           assertBool (C.unpack frame) (screenLineCount 68 frame <= 23)
-          readDetails terminal ["successful-output-line-49", "\\xff\\x1b[2J"]
-          send terminal "d" >> menu terminal
+          journalOnly terminal ["successful-output-line-"]
+            ["beta-bad | Manual | err", "\\xff\\x1b[2J", "Exited with status 36"]
+            (["stdout | successful-output-line-" <> C.pack (show n) | n <- [0 .. 49 :: Int]]
+             ++ ["stderr | \\xff\\x1b[2J"])
           send terminal "u" >> menu terminal
           settled terminal ["beta-bad | Manual | err"]
   ]
@@ -2999,33 +3044,47 @@ settled terminal expected = do
 screenLineCount :: Int -> ByteString -> Int
 screenLineCount width = sum . map (\line -> 1 + max 0 (B.length line - 1) `div` width) . C.lines
 
+-- Find the table by its header in ordinary, tight and progress frames.
+-- The scan number cannot satisfy an assertion about a change count.
+numberedRows :: ByteString -> IO [[ByteString]]
+numberedRows frame = do
+  let header fields = take 2 fields == ["#", "Name"]
+      decimal (number : _ : _) = case C.readInt number of
+        Just (index, "") -> index > 0 && C.pack (show index) == number
+        _ -> False
+      decimal _ = False
+  case dropWhile (not . header) (map C.words (C.lines frame)) of
+    [] -> assertFailure ("missing # and Name columns in:\n" ++ C.unpack frame)
+    _ : more -> do
+      let table = takeWhile decimal (dropWhile null more)
+          ids = [number | number : _ <- table]
+      assertBool (C.unpack frame) (nub ids == ids)
+      return table
+
 checkRow :: Terminal -> ByteString -> ByteString -> Assertion
 checkRow terminal name expected = do
-  frame <- screen terminal
-  let entries = takeWhile (not . B.null) (drop 4 (C.lines frame))
-  assertBool (C.unpack frame)
-    (any (\row -> name `B.isPrefixOf` row && expected `elem` C.words row) entries)
+  row <- rowOf terminal name
+  assertBool (show (expected, row)) (expected `elem` row)
 
--- | The words of the one table row that begins with this name. A name is followed by a space, so that no other fits.
+-- | Fields from Name onward, once the leading scan number has been verified.
 rowOf :: Terminal -> ByteString -> IO [ByteString]
 rowOf terminal name = do
   frame <- screen terminal
-  let entries = takeWhile (not . B.null) (drop 4 (C.lines frame))
-  case [C.words entry | entry <- entries, (name <> " ") `B.isPrefixOf` entry] of
+  table <- numberedRows frame
+  case [fields | _ : fields@(first:_) <- table, first == name] of
     [row] -> return row
     found -> assertFailure (show (length found) ++ " rows of " ++ C.unpack name ++ " in:\n" ++ C.unpack frame)
 
 checkActionSucceeded :: Terminal -> ByteString -> ByteString -> Assertion
 checkActionSucceeded terminal name operation = do
   frame <- screen terminal
-  let lines' = C.lines frame
-      heading = name <> " | " <> operation
-      tableRows = takeWhile (not . B.null) (drop 4 lines')
-      matching = [C.words row | row <- tableRows, take 1 (C.words row) == [name]]
-  assertBool (C.unpack frame) (heading `elem` lines' && (heading <> " | err") `notElem` lines')
-  case matching of
-    [row] -> assertBool (C.unpack frame) ("err" `notElem` row && "warn" `notElem` row)
-    _ -> assertFailure (C.unpack frame)
+  let heading = name <> " | " <> operation
+  if operation == "Manual"
+    then settled terminal ["Manual #", "1 succeeded", "(J)ournal"]
+    else assertBool (C.unpack frame) (heading `elem` C.lines frame)
+  row <- rowOf terminal name
+  assertBool (C.unpack frame) ("err" `notElem` row && "warn" `notElem` row
+    && not (any (`B.isInfixOf` frame) [heading <> " | err", heading <> " | warn"]))
 
 -- | The queries with which the dashboard measures a repository, as opposed to an action's or a preview's.
 measuring :: [ByteString] -> Bool
@@ -3060,27 +3119,65 @@ readDetails terminal expected = do
   visible <- B.intercalate "\n" <$> linesOfDetails terminal
   assertBool (C.unpack visible) (all (`B.isInfixOf` visible) expected)
 
-linesOfDetails :: Terminal -> IO [ByteString]
-linesOfDetails terminal = do
-  send terminal "d" >> waitFor terminal "Details 1/" >> waitKeyRead terminal
-  first <- screen terminal
-  let tailOfPages = case [count | row <- C.lines first, Just count <- [B.stripPrefix "Details 1/" row]] of
-        [count] -> C.readInt count
-        _ -> Nothing
-  total <- case tailOfPages of
-    Just (count, _) -> return count
-    Nothing -> assertFailure (C.unpack first)
-  following <- forM [2 .. total] $ \index -> do
-    send terminal "n"
-    waitFor terminal ("Details " <> C.pack (show index) <> "/")
-    waitKeyRead terminal
-    screen terminal
-  let pageBody = takeWhile (not . ("(N)ext" `B.isPrefixOf`)) . drop 4 . C.lines
-      withoutFooterGap frame = case reverse (pageBody frame) of
-        "" : body -> reverse body
-        _ -> pageBody frame
-  return (concatMap withoutFooterGap (first : following))
+-- | Read each page once and leave the last one visible. Find the title
+-- and the last navigation bar so that wrapped output is still evidence.
+linesOfDetails, linesOfJournal :: Terminal -> IO [ByteString]
+linesOfDetails = viewLines "d" "Details"
+linesOfJournal = viewLines "j" "Journal"
 
+viewLines :: ByteString -> ByteString -> Terminal -> IO [ByteString]
+viewLines key title terminal = do
+  (total, first) <- viewPage terminal key title 1
+  following <- forM [2 .. total] $ \index -> do
+    (count, body) <- viewPage terminal "n" title index
+    count @?= total
+    return body
+  return (concat (first : following))
+
+viewPage :: Terminal -> ByteString -> ByteString -> Int -> IO (Int, [ByteString])
+viewPage terminal key title index = do
+  let prefix = title <> " " <> C.pack (show index) <> "/"
+      dropGap ("":more) = more
+      dropGap other = other
+  send terminal key
+  waitForAll terminal [prefix, "(Q)uit"]
+  waitKeyRead terminal
+  frame <- screen terminal
+  case dropWhile (not . B.isPrefixOf prefix) (C.lines frame) of
+    heading : rest
+      | Just (count, "") <- C.readInt (B.drop (B.length prefix) heading)
+      , count >= index
+      , _ : content <- dropWhile (not . B.isPrefixOf "(N)ext") (reverse rest)
+      -> return (count, dropGap (reverse (dropGap content)))
+    _ -> assertFailure (C.unpack frame)
+
+-- Ignore the echoed command and its text in the Journal. Check only the
+-- newest invocation, even if an older one printed exactly the same bytes.
+newestJournal :: Terminal -> IO [ByteString]
+newestJournal terminal = do
+  body <- linesOfJournal terminal
+  send terminal "j" >> menu terminal
+  let invocation = B.isPrefixOf "Manual #"
+      target = B.isPrefixOf "[#" . C.dropWhile (== ' ')
+  case dropWhile (not . invocation) body of
+    _ : rest | targets@(_:_) <- dropWhile (not . target) (takeWhile (not . invocation) rest) -> return targets
+    _ -> assertFailure (show body)
+
+-- Check the content separately from the stream label. Losing the label
+-- must not be enough to hide a leak, nor may the command count as output.
+journalOnly :: Terminal -> [ByteString] -> [ByteString] -> [ByteString] -> Assertion
+journalOnly terminal private retained expected = do
+  frame <- screen terminal
+  details <- linesOfDetails terminal
+  forM_ [frame, B.concat details] $ \visible ->
+    assertBool (C.unpack visible) (not (any (`B.isInfixOf` visible) private))
+  assertBool (show details) (all (`B.isInfixOf` B.concat details) retained)
+  journal <- newestJournal terminal
+  let ordered [] _ = True
+      ordered (line : more) remaining =
+        let (_, found) = B.breakSubstring line remaining
+        in not (B.null found) && ordered more (B.drop (B.length line) found)
+  assertBool (show journal) (ordered expected (B.concat journal))
 
 manualCollisions :: TestTree
 manualCollisions = testGroup "Manual shell collisions" (map comparison cases)
@@ -3128,15 +3225,12 @@ manualCollisions = testGroup "Manual shell collisions" (map comparison cases)
         case code of
           ExitSuccess -> checkActionSucceeded terminal "actual" "Manual"
           ExitFailure n -> settled terminal ["actual | Manual | err", "Exited with status " <> C.pack (show n)]
-        let wanted = filter (not . null) (lines out ++ lines err)
-        frame <- screen terminal
-        case wanted of
-          [] -> return ()
-          _ -> do
-            body <- if all ((`B.isInfixOf` frame) . C.pack) wanted then return frame else do
-              send terminal "d" >> waitFor terminal "Details 1/" >> waitKeyRead terminal
-              screen terminal
-            assertBool (C.unpack body) (all ((`B.isInfixOf` body) . C.pack) wanted)
+        let wanted = [(source, C.pack line) | (source, output) <- [("stdout", out), ("stderr", err)]
+                                           , line <- lines output, not (null line)]
+            streamed = [source <> " | " <> text | (source, text) <- wanted]
+        case code of
+          ExitSuccess -> journalOnly terminal (map snd wanted) [] streamed
+          ExitFailure n -> journalOnly terminal [] ("Exited with status " <> C.pack (show n) : streamed) streamed
         refreshes sandbox >>= (@?= [path])
         calls <- recordedCalls sandbox
         let invocations = [args | Call directory args <- calls, directory == path, not (measuring args)]
@@ -3156,7 +3250,31 @@ manualCollisions = testGroup "Manual shell collisions" (map comparison cases)
 
 publishTransportTests :: TestTree
 publishTransportTests = testGroup "publication transport"
-  [ testCase "a successful Manual mutation with an incomplete capture warns beside a failed status" $
+  [ testCase "a multi-digit warning fits above a wrapped menu and retains the hidden target" $
+      withSandbox $ \sandbox -> do
+        forM_ [10..20::Int] $ \i -> void (newRepo sandbox ("aa-" ++ show i))
+        repo <- newRepo sandbox "work"
+        withProductWindow 11 50 sandbox ["--no-startup-refresh","--debug"] $ \terminal -> do
+          menu terminal
+          filterBy terminal "n" "work"
+          clearHolder sandbox
+          withHolderCleanup sandbox $ do
+            manualByMenu terminal ("root=$GIT_CEILING_DIRECTORIES; echo capture-probe; (" <> C.pack holder <>
+              ") >/dev/null & echo $! > \"$root/holder.pid\"; exit 0")
+            holderLive sandbox
+            frame <- screen terminal
+            table <- numberedRows frame
+            map (take 2) table @?= [["12","work"]]
+            checkRow terminal "work" "warn"
+            settled terminal ["Manual | warn","(D)etails","(J)ournal"]
+            assertBool (C.unpack frame) (screenLineCount 50 frame < 11 && not ("capture-probe" `B.isInfixOf` frame))
+            clearFilters terminal
+            filterBy terminal "n" "aa-10"
+            journalOnly terminal ["capture-probe"] ["[#12] work | Manual | warn", "stderr | capture incomplete"]
+              ["[#12] work", C.pack (repoPath repo), "stdout | capture-probe", "stderr | capture incomplete"]
+          refreshes sandbox >>= (@?= [repoPath repo])
+          send terminal "q" >> waitExit terminal >>= (@?= ExitSuccess)
+  , testCase "a successful Manual mutation with an incomplete capture warns beside a failed status" $
       withSandbox $ \sandbox -> do
         repo <- newRepo sandbox "alpha"
         let file = repoPath repo </> "a"
@@ -3183,17 +3301,17 @@ publishTransportTests = testGroup "publication transport"
               B.readFile file >>= (@?= original <> "mutated\n")
               ready <- screen terminal
               assertBool (C.unpack ready) (screenLineCount 80 ready <= 13)
-              readDetails terminal
-                [ "  Exited successfully (capture incomplete)\n  stdout | completed-work\n  stderr | noted-before-exit"
-                , "stderr | capture incomplete: pipe still open after exit" ]
-              send terminal "d" >> menu terminal
+              let warning = "stderr | capture incomplete: pipe still open after exit"
+              journalOnly terminal ["completed-work", "noted-before-exit"]
+                ["Exited successfully (capture incomplete)", warning]
+                ["stdout | completed-work", "stderr | noted-before-exit", warning]
             when competing $ do
               removeFile statusMarker
               send terminal "u" >> menu terminal
               checkRow terminal "alpha" "warn"
             manualByMenu terminal "printf 'clean replacement\\n'"
-            settled terminal ["alpha | Manual", "clean replacement"]
             checkActionSucceeded terminal "alpha" "Manual"
+            journalOnly terminal ["clean replacement"] [] ["stdout | clean replacement"]
           manualByMenu terminal "kill -TERM $$"
           settled terminal ["alpha | Manual | err", "Terminated by signal 15"]
   , testCase "a successful built-in switch warns, and incomplete status leaves earlier counts" $
@@ -4015,22 +4133,25 @@ publishTransportTests = testGroup "publication transport"
               (if cleanup then [["commit", "-a", "-m", "title preserved"], ["update-index", "--force-remove", "-z", "--stdin"]] else []))
             when unreadable $
               length [() | Call from ["ls-files", "-z", "--cached", "--stage"] <- calls, from == path] @?= 1
-            send terminal "d" >> waitFor terminal "Details 1/" >> waitKeyRead terminal
-            pages <- forM [2 .. 3 :: Int] $ \page -> do
-              current <- screen terminal
-              send terminal "n" >> waitFor terminal ("Details " <> C.pack (show page) <> "/") >> waitKeyRead terminal
-              return current
-            lastPage <- screen terminal
-            let evidence = B.intercalate "\n" (pages ++ [lastPage])
+            -- The old 13-row view gave four content rows per page.
+            -- Keep the same evidence budgets as the controls wrap.
+            (total, firstPage) <- viewPage terminal "d" "Details" 1
+            let capacity = max 1 (length firstPage)
+                through count = min total ((count + capacity - 1) `div` capacity)
+                pageBody number = do
+                  (count, body) <- viewPage terminal "n" "Details" number
+                  count @?= total
+                  return body
+            pages <- mapM pageBody [2 .. through 12]
+            let shown = firstPage ++ concat pages
+                evidence = B.intercalate "\n" (take 12 shown)
             assertBool (C.unpack evidence) ("Commit & Push:" `B.isInfixOf` evidence && "index-feed-witness" `B.isInfixOf` evidence)
             when cleanup $ assertBool (C.unpack evidence) (all (`B.isInfixOf` evidence) ["precommit-refusal", "review-the-title"])
             when unreadable $ do
               assertBool (C.unpack evidence) (("Index readback (git ls-files): " <> reason) `B.isInfixOf` B.concat (C.lines evidence))
               when (readbackFault == "long") $ do
-                following <- forM [4 .. 6 :: Int] $ \page -> do
-                  send terminal "n" >> waitFor terminal ("Details " <> C.pack (show page) <> "/") >> waitKeyRead terminal
-                  screen terminal
-                let observed = B.concat (concatMap (take 4 . drop 4 . C.lines) (pages ++ [lastPage] ++ following))
+                following <- mapM pageBody [through 12 + 1 .. through 24]
+                let observed = B.concat (take 24 (shown ++ concat following))
                 assertBool (C.unpack observed) ("Permission denied" `B.isInfixOf` observed)
               assertQueryCanariesHidden terminal
               raw <- transcript terminal

@@ -188,8 +188,8 @@ liveRows terminal other = eventually "running, queued and independent jobs in on
   quietFor terminal 5
   frame <- screen terminal
   let rows = map C.words (takeWhile (not . B.null) (drop 6 (C.lines frame)))
-      matches (name, state) = any (\row -> take 1 row == [name] && take 1 (reverse row) == [state]) rows
-  return (if all matches [("a1", "run"), ("a2", "wait"), ("b", other)] then Just () else Nothing)
+      matches (n, name, state) = any (\row -> take 2 row == [n,name] && take 1 (reverse row) == [state]) rows
+  return (if all matches [("1", "a1", "run"), ("2", "a2", "wait"), ("3", "b", other)] then Just () else Nothing)
 
 -- Only the wrapper itself sends a signal. Both the failed path and the
 -- independent one have completed real pulls before the signal is released.

@@ -149,7 +149,7 @@ readingTests = testGroup "rules"
       [text | text <- bad, not (refused text)] @?= []
   ]
   where
-    tableRow room state = drop 2 (plainText (getPrint Utf8 (TableWidths 1 0 room 0 0) "n" (RepoStatus state [] Nothing Nothing JobIdle)))
+    tableRow room state = drop 4 (plainText (getPrint Utf8 (TableWidths 1 1 0 room 0 0) 1 "n" (RepoStatus state [] Nothing Nothing JobIdle)))
     plainText ('\ESC' : more) = plainText (drop 1 (dropWhile (/= 'm') more))
     plainText (char : more) = char : plainText more
     plainText [] = []

@@ -35,6 +35,13 @@ int new_terminal(int *master, int *slave)
     return -1;
 }
 
+/* Resize only the pair held by the driver. Never reopen a terminal by name. */
+int resize_terminal(int master, int rows, int columns)
+{
+    struct winsize size = { .ws_row = rows, .ws_col = columns };
+    return ioctl(master, TIOCSWINSZ, &size);
+}
+
 static _Noreturn void refuse(const char *what, const char *why)
 {
     fprintf(stderr, "launcher: %s: %s\n", what, why);

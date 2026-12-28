@@ -15,7 +15,7 @@ common warnings
 common dashboard
     hs-source-dirs:   app
     c-sources:        app/terminal-size.c app/tag-files.c app/git-child.c
-    other-modules:    Exclusions, FileNames, Tags.Format, Tags.Native, Tags.Match, Tags.Names, Tags.Store,
+    other-modules:    Exclusions, FileNames, Journal, Navigation, Tags.Format, Tags.Native, Tags.Match, Tags.Names, Tags.Store,
                       GitBinding, GitDirectory, GitEvidence, GitJobs, GitOverlap, GitPolicy, GitReach,
                       Core, Purity, OS, Taggy, Static, Types, Concurrency, Capture, Dashboard, DiagnosticEvidence, Reading, Measure,
                       Publish.Model, Publish.Parse, Publish.Decide, Publish.Text, Publish.Git,
@@ -52,7 +52,7 @@ test-suite suite
     hs-source-dirs:     test
     c-sources:          test/launch.c
     cc-options:         -Wall
-    other-modules:      Sandbox, Terminal, Fixtures, ConfigTests, DiscoveryTests, MenuTests, JobsTests, OverlapTests, EvidenceTests,
+    other-modules:      Sandbox, Terminal, Fixtures, JournalTests, NavigationTests, JournalTerminalTests, ConfigTests, DiscoveryTests, MenuTests, JobsTests, OverlapTests, EvidenceTests,
                         ScopedTagTests, ScopedDispatchTests, ScopedGitTests, ScopedOperandTests,
                         AuthTests, BindingTests, ParallelTests, PolicyTests, PublicationJobs, TransportTests, InterruptTests, UnitTests, SandboxTests, TerminalTests, DashboardTests, CaptureTests, StatusTests,
                         StatusTerminalTests, TagFormatTests, TagStoreTests, TagProcessTests, TagDashboardTests, TagReadTests, TagEditorTests

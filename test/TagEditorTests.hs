@@ -26,7 +26,7 @@ import Tags.Format (Record(..), decodeStore, records)
 import Tags.Native (fingerprint, openDirectory, tryLock, unlock)
 import Tags.Store (Result(..), Stage(..))
 import Terminal (Terminal, ownedProgram, screen, send, transcript, waitExit, waitFor, waitKeyRead)
-import TerminalTests (clearFilters, filterBy, menu, promptBy, settled, withProductOn)
+import TerminalTests (numberedRows, clearFilters, filterBy, menu, promptBy, settled, withProductOn)
 import Test.Tasty
 import Test.Tasty.HUnit
 
@@ -89,7 +89,7 @@ row path labels = [C.pack (takeFileName path), "not", "read", "?", "?", "?"]
                ++ [C.pack (intercalate "|" labels) | not (null labels)]
 
 table :: Terminal -> IO [[B.ByteString]]
-table terminal = map C.words . takeWhile (not . B.null) . drop 4 . C.lines <$> screen terminal
+table terminal = map (drop 1) <$> (screen terminal >>= numberedRows)
 
 checkTable :: Terminal -> Rows -> Assertion
 checkTable terminal expected = table terminal >>= (@?= map (uncurry row) expected)

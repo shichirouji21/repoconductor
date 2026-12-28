@@ -2,7 +2,7 @@
 {-# LANGUAGE ForeignFunctionInterface #-}
 
 module OS
-  ( getSingleChar, getFreshKey, getKeyAtQuestion, getConfigPath, terminalSize, withTerminalModes, whileBusy
+  ( getSingleChar, getFreshKey, getMenuKey, getFreshChar, getFreshLine, getKeyAtQuestion, getConfigPath, terminalSize, withTerminalModes, whileBusy
   , Modes(..), keepingModes
   , Presence(..), pathPresence, sameDirectory
   , getAcknowledgedKey, Received, nothingReceived, receive, acknowledges, placesFor, drawPlaces
@@ -56,7 +56,21 @@ oneKeyUnseen attrs = withoutMode (withoutMode attrs ProcessInput) EnableEcho
 -- A key can send several bytes. They belong to it, so none is left for the next read: a letter outside ASCII arrives as
 -- a replacement character, and a key that sends an escape sequence as the escape alone.
 getFreshKey :: IO (Maybe Char)
-getFreshKey = do
+getFreshKey = afterMenu readKey
+
+-- After consuming a menu key the next input belongs to a different
+-- prompt. Clear any queued suffix before restoring echo, or the terminal
+-- may echo those discarded bytes into the next frame.
+getMenuKey :: IO (Maybe Char)
+getMenuKey = afterMenu (readKey <* discardData stdInput InputQueue)
+
+-- The first character of a text filter, unlike a command key, can be
+-- multibyte. Subsequent characters belong to the same input.
+getFreshChar :: IO Char
+getFreshChar = afterMenu getChar
+
+afterMenu :: IO a -> IO a
+afterMenu readInput = do
   hFlush stdout
   withNoBuffering $
     bracket
@@ -65,7 +79,22 @@ getFreshKey = do
       (\attrs -> do
         emptyInputBuffer
         setTerminalAttributes stdInput (oneKeyUnseen attrs) WhenFlushed
-        readKey)
+        readInput)
+
+-- Keep echo off from before writing the prompt until old buffered
+-- characters and terminal input have both gone. Restore normal line
+-- editing in the same step that flushes the terminal input queue.
+getFreshLine :: String -> IO String
+getFreshLine prompt =
+  bracket (getTerminalAttributes stdInput)
+    (\attrs -> setTerminalAttributes stdInput attrs Immediately)
+    (\attrs -> do
+      setTerminalAttributes stdInput (withoutMode attrs EnableEcho) Immediately
+      putStrLn prompt
+      hFlush stdout
+      withNoBuffering emptyInputBuffer
+      setTerminalAttributes stdInput attrs WhenFlushed
+      getLine)
 
 emptyInputBuffer :: IO ()
 emptyInputBuffer = do

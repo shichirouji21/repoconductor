@@ -26,7 +26,7 @@ update :: Terminal -> IO ()
 update terminal = send terminal "u" >> menu terminal
 
 rowsOf :: Terminal -> IO [[ByteString]]
-rowsOf terminal = map C.words . takeWhile (not . B.null) . drop 4 . C.lines <$> screen terminal
+rowsOf terminal = map (drop 1) <$> (screen terminal >>= numberedRows)
 
 namesOf :: Terminal -> IO [ByteString]
 namesOf terminal = concatMap (take 1) <$> rowsOf terminal
@@ -182,17 +182,22 @@ freshnessTests = testGroup "freshness"
           update terminal
           shows' ["failed", "?", "?", "?", "err"] >> failedStatus
           manualByMenu terminal "echo action went well"
-          shows' ["failed", "?", "?", "?", "err"] >> failedStatus >> settled terminal ["stdout | action went well"]
+          shows' ["failed", "?", "?", "?", "err"] >> failedStatus >> settled terminal ["Manual #1","1 succeeded"]
+          let absent = assertBool "successful output leaked outside Journal" . not . B.isInfixOf "action went well"
+          screen terminal >>= absent
+          C.unlines <$> linesOfDetails terminal >>= absent
+          C.unlines <$> linesOfJournal terminal >>= assertBool "missing successful output" . B.isInfixOf "stdout | action went well"
+          send terminal "j" >> menu terminal
           removeFile marker
           update terminal
           shows' ("main" : good)
           writeFile marker ""
           manualByMenu terminal "echo action went wrong >&2; exit 5"
-          shows' (stale ++ ["err"]) >> failedStatus >> settled terminal ["repo | Manual | err", "stderr | action went wrong"]
+          shows' (stale ++ ["err"]) >> failedStatus >> settled terminal ["repo | Manual | err", "action went wrong"]
           -- What happened since is not mixed into the old reading.
           write path "c" "more\n" >> void (fixtureGit sandbox path ["switch", "-q", "-c", "elsewhere"])
           update terminal
-          shows' (stale ++ ["err"]) >> failedStatus >> settled terminal ["repo | Manual | err", "stderr | action went wrong"]
+          shows' (stale ++ ["err"]) >> failedStatus >> settled terminal ["repo | Manual | err", "action went wrong"]
           toggleDirty terminal
           shows' (stale ++ ["err"])
           filterBy terminal "b" "elsewhere"
@@ -493,9 +498,9 @@ frameTests = testGroup "frames"
           frame <- screen terminal
           assertBool (C.unpack frame) (screenLineCount width frame < height)
           forM_ (C.lines frame) $ \line' -> when ("ok" `elem` C.words line') $
-            assertBool (C.unpack line') (any (`B.isPrefixOf` line') ["synced", "[#8]"])
-          -- The wider frames have room for everything, and the others offer what they leave out.
-          "(D)etails" `B.isInfixOf` frame @?= width < 60
+            assertBool (C.unpack line') (any (`B.isPrefixOf` line') ["8 synced", "8  synced", "8 syn"])
+          -- Every frame offers the same navigation, even without clipping.
+          "(D)etails" `B.isInfixOf` frame @?= True
           when (width < 60) $ do
             details <- B.concat <$> linesOfDetails terminal
             forM_ (map fst states) $ \name -> assertBool (C.unpack name) (name `B.isInfixOf` details)
@@ -506,10 +511,10 @@ frameTests = testGroup "frames"
       write (repoPath (places !! 1)) "a" "changed\n"
       withProductWindow 16 70 sandbox [] $ \terminal -> do
         menu terminal
-        table <- rowsOf terminal
+        table <- screen terminal >>= numberedRows
         let ending count row = reverse (take count (reverse row))
-        [ending 3 row | row <- table, take 2 row == ["[#1]", "project"]] @?= [["main", "changed", "1"]]
-        [ending 2 row | row <- table, take 2 row == ["[#2]", "project"]] @?= [["main", "ok"]]
+        [ending 3 row | row <- table, take 2 row == ["1", "project"]] @?= [["main", "changed", "1"]]
+        [ending 2 row | row <- table, take 2 row == ["2", "project"]] @?= [["main", "ok"]]
         length table @?= 3
         details <- B.concat <$> linesOfDetails terminal
         assertBool (C.unpack details) (all (`B.isInfixOf` details)
@@ -527,7 +532,9 @@ frameTests = testGroup "frames"
         waitForAll terminal ["Refreshing ...", "wait", "run"]
         quietFor terminal 250
         -- A frame of a running pass has its title above the table.
-        live <- map C.words . takeWhile (not . B.null) . drop 6 . C.lines <$> screen terminal
+        numbered <- screen terminal >>= numberedRows
+        map (take 2) numbered @?= [["1","one"],["2","two"]]
+        let live = map (drop 1) numbered
         sort (map (drop 1) live) @?= [["main", "ok", "run"], ["main", "ok", "wait"]]
         assertBool (show live) ([C.pack (takeFileName held), "main", "ok", "run"] `elem` live)
         send terminal "aq"
