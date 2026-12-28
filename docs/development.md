@@ -1,6 +1,6 @@
 # Verifying a change
 
-Use these commands to build a checkout, run the tests and read the CI results.
+Build and test a checkout locally, then compare the results with the native CI jobs.
 
 ## Local development
 
@@ -18,57 +18,49 @@ Start the dashboard.
 cabal run repoconductor
 ```
 
-Run the test suite.
+For a focused check of the numbered dashboard and input boundaries, run the navigation cases.
 
 ```bash
-cabal test
+cabal test --test-options='--num-threads 2 -p navigation'
 ```
 
-The tests need Git and a pseudo-terminal. They work in a temporary directory with their own home, Git configuration and local remotes, and drive the executable that was just built. To drive another one:
+The suite needs Git and a pseudo-terminal. It uses a temporary home, private Git configuration and local remotes. Terminal tests drive the executable built alongside the suite. To check a different build, set `REPOCONDUCTOR_EXE` to its absolute path for the test run. Leave off the test pattern to run the entire suite.
 
-```bash
-REPOCONDUCTOR_EXE=/path/to/repoconductor cabal test --test-options='-p terminal'
-```
-
-To remove the build output, run the following command.
+Remove the local Cabal build output when you’ve finished.
 
 ```bash
 cabal clean
 ```
 
-With Nix, drop into a development shell that pins `cabal-install`, `haskell-language-server`, and `git`:
-
-```bash
-nix develop
-```
+The flake’s default development shell includes Cabal, Haskell Language Server, Git and the test dependencies. Python is separate.
 
 ## The complete check
 
-From the root of a checkout:
+Run the verifier from a clean checkout. This form keeps the temporary build and logs so you can inspect them.
 
 ```bash
-python3 ci/verify.py
+python3 ci/verify.py --keep
 ```
 
-It can take ten minutes or more and goes through these steps:
+Allow ten minutes or more for these steps.
 
 1. Build the program and the test suite from scratch in a temporary directory. The log must show GHC compiling both entry points. Project warnings fail the build.
 2. Check `--version`, `--help` and the refusal of an unknown option.
 3. Run the whole suite against that build. Repeat the timing-sensitive tests and two cases that each failed once for an unknown reason (a merge and a push to two addresses).
 4. Compare the results with the list of tests. A test without a result, a skipped test or a result that is not on the list is a failure.
-5. Print a record of what was tested and remove the temporary directory.
+5. Print the verification record and, with `--keep`, the path to the saved directory. Without it, the verifier normally removes that directory.
 
 A test that fails in either run fails the check, even if it passes in the other. Exit status 0 means that everything passed.
 
-With `--threads 4` four tests run at a time instead of two. `--keep` keeps the build and the logs and prints where they are.
+Use `--threads 4` to run four tests at a time instead of two. Remove the directory saved by `--keep` after reviewing the logs and confirming that no process is still using it.
 
-A CI job runs the same script with stricter input. It insists on a clean checkout of one commit and on a platform, a compiler version and a Cabal version, and it fixes the package index and the direct dependencies. Without those options the script only records what it found, so a local run can use other package versions than CI.
+CI runs the same script against a clean checkout of a specific commit. The workflow pins the platform, compiler, Cabal version, package index and direct dependencies. Without those options the script only records what it found, so a local run can use other package versions than CI.
 
 You need:
 
 - GHC and Cabal on your `PATH`. CI uses GHC 9.10.3 and Cabal 3.18.1.0. Another compiler version may issue different warnings.
 - A Git that knows the reftable format and `git refs migrate`. The script tries both before it builds anything.
-- Python 3.9 or later. The flake does not name it for the development shell, so use the one of your system.
+- Python 3.9 or later. The development shell doesn’t supply it, so check that your system provides it.
 - The locale `en_US.UTF-8`, on Linux also `C.UTF-8`.
 - The system's command-line tools in `/bin`, `/usr/bin`, `/sbin` and `/usr/sbin`, on macOS including `lsof`. The tests take their tools from there, and Git from your `PATH`.
 
@@ -77,18 +69,20 @@ At the start of any run Cabal may contact its package servers to get Haskell pac
 `ci/verify.py` has tests of its own, which show what it refuses. They need no compiler:
 
 ```bash
-python3 ci/test_verify.py
+python3 ci/test_verify.py -v
 ```
 
 One of them applies to macOS only and is skipped on Linux.
 
 ### What the tests can touch
 
-The suite and the program under test get an environment made from nothing: a temporary home, their own Git configuration, and remotes that are local directories. Git may use the file protocol only. A test fails before it starts the program if it cannot establish that every repository and remote lies inside the temporary directory.
+The suite and the program under test run in a clean environment with a temporary home, private Git configuration and local remotes. Git may use the file protocol only. A test fails before it starts the program if it cannot establish that every repository and remote lies inside the temporary directory.
+
+The navigation tests change the terminal size, send keys while work is held and check the final visible screen. The Journal tests compare frozen selections, ordered streams and the byte limits. Discovery fixtures check that excluded trees stay out of the scan and that later jobs refuse redirected targets.
 
 The [local tag tests](tags.md) use private stores. They make two editors contend for the same lock and stop a writer just before or after it replaces the file. They then check which labels survived. They need a local filesystem with directory birth times and a user subject to ordinary file permissions.
 
-The tests of [parallel actions](git-actions.md) hold a real Git at a known point. They check what the other repositories do in the meantime, the refs afterwards and the report. The sign-in tests run Git's own credential code with made-up data and stand-ins for a helper and an agent, and check that nothing could read from the terminal. A stand-in for the signing program looks for the name of the terminal and would write there if it found one. For submodules a recorder at each transport notes which SSH command Git was given. None of these commands is ever started. Other tests change a file before Git's answer to a question has arrived, or leave the receiver of a push running after the push has failed.
+The [parallel action tests](git-actions.md) pause a real Git process at a known point. They check what the other repositories do in the meantime, the refs afterwards and the report. The sign-in tests run Git's own credential code with made-up data and stand-ins for a helper and an agent, and check that nothing could read from the terminal. A stand-in for the signing program looks for the name of the terminal and would write there if it found one. For submodules a recorder at each transport notes which SSH command Git was given. None of these commands is ever started. Other tests change a file before Git's answer to a question has arrived, or leave the receiver of a push running after the push has failed.
 
 ### The question before a publication
 
@@ -120,7 +114,7 @@ The [Verify workflow](../.github/workflows/verify.yml) runs when a branch is pus
 
 A job first runs the script's own tests. Then it installs GHC, Cabal and, on Linux, a library or locale that the machine lacks, and runs the complete check. It fails if its machine, compiler or program is for another platform. Its GitHub token can only read the repository's contents. The jobs download the compiler, Cabal and packages, use no secrets, keep no cache and upload nothing.
 
-The versions of GHC, Cabal, the package index and the four direct dependencies outside GHC are set in the workflow file.
+The versions of GHC, Cabal, the package index and five direct dependencies outside GHC are set in the workflow file. The pins include `toml-parser` 2.0.2.0 for the discovery settings.
 
 The script gives the build and the tests 33 minutes together. The last look for leftover processes, the cleanup and the report come after that, and the limits of the step and the job leave them time. When a job is cancelled, the script ends the suite and reports, if GitHub gives it the time.
 
@@ -133,7 +127,7 @@ Open the run under **Actions**, then the job of the platform, then the step that
 - `FAILED: new compiler message …` names the component, file and message code.
 - `FAILED: missing here: …` lists what the machine lacks.
 
-The same problems appear as `PROBLEM:` where they were found. After a failure in an earlier step, such as the installation of GHC, the suite has not run and there is no record. A job that GitHub ended by force can also be without one.
+Look for `PROBLEM:` at the point of failure. If an earlier step such as GHC installation failed, the suite didn’t run and there’s no verification record. Forced cancellation can also leave a job without a record.
 
 The tests under `fresh key` / `in recorded order` print the order in which the prompt, the keys and changes of the terminal's echo followed each other, even when they pass.
 
@@ -144,12 +138,15 @@ Near the end of the step **Build and test** there is a JSON block, `Verification
 - For a pull request, the tested commit is the merge that GitHub makes of the base and the pull request. The record names it as `commit` and the pull request's own commit as `pull request head`.
 - The checksum identifies the program that these tests ran against. The job discards that program, and a later build of the same commit can have another checksum. It does not identify a release.
 
+## Packaging checks
+
+The [native jobs](#ci) build with Cabal. The flake skips the suite only for the installed package. The tests need Git and a pseudo-terminal and haven’t been verified inside Linux Nix build sandboxes.
+
+After changing packaging, check that `packages`, `apps` and `devShells` expose exactly `aarch64-darwin`, `x86_64-linux` and `aarch64-linux`. On each host check both `default` and `repoconductor` package names, the default app and the development shell. The overlay should add `repoconductor` only on supported hosts. The verifier’s source checks complement the [local Nix build](installation.md#from-a-checkout). Inspect the installed files and run the installed program’s help, version and dashboard on a trusted test tree.
+
 ## What this does not cover
 
-- The flake supports `x86_64-darwin`, but no CI job tests it.
-- CI builds with Cabal. The Nix package is a separate build that skips the tests on purpose, and CI does not build it. After a change to `flake.nix` or `completions/`, build the package yourself and check that the installed program starts and that the completion files for bash, zsh and fish are in place.
-- Nothing checks that the completion files still match the program's options, or how completion behaves in a shell.
-- No test uses a real server, a real password or the real `lazygit`. Limits on connections and connections that hang are not tested either.
+The tests use local Git remotes, synthetic credentials and a stand-in for lazygit. They don’t exercise live servers, real credentials, connection limits or stalled connections.
 
 ## When you change something
 
@@ -157,18 +154,3 @@ Near the end of the step **Build and test** there is a JSON block, `Verification
 - **A test depends on timing, or failed without a known cause:** add it to `AGAIN` in the same file, so that it runs twice.
 - **Compiler output changes.** Keep both entry points in `ENTRY_POINTS` aligned with the Cabal components. The project build treats warnings as errors. The verifier also checks the captured diagnostics. Its tests use a synthetic warning list to exercise the count checks.
 - **GHC, Cabal or a dependency is updated:** change the versions in the workflow file together with the flake, so that both keep using the same ones.
-
-## Release Checklist
-
-For a binary release consumed by `repoconductor-bin` on AUR:
-
-```text
-1. Update version metadata and changelog.
-2. Build the release binary.
-3. Create a GitHub tag and release.
-4. Upload the binary as the release asset named repoconductor.
-5. Update AUR PKGBUILD pkgver and sha256sums.
-6. Regenerate .SRCINFO with makepkg --printsrcinfo > .SRCINFO.
-7. Verify with makepkg --verifysource.
-8. Commit and push the AUR package repository.
-```

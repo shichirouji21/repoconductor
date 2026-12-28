@@ -1,6 +1,6 @@
 # Local tags
 
-Use local tags to select a group of working directories independently of Git tags. RepoConductor stores them in `~/.config/repoconductor/tags.shi`. Editing them runs no Git command.
+Local tags let you group working directories independently of Git tags. RepoConductor stores them in `~/.config/repoconductor/tags.shi`. Editing them runs no Git command.
 
 ## Select and edit
 
@@ -23,11 +23,15 @@ A question mark in the Tag column can mean the labels are unavailable. Check the
 1. Open the intended directory with the command above. Opening, filtering and reviewing leave the file alone. A missing file means no labels.
 2. Press `t`, then `v`. If several repositories are selected, enter the number from the dashboard’s `#` column. Filtering keeps the original numbers. Only numbers in the displayed selection can open a review. Check the original keys, resolved directory and ordered labels. For instance, `["a|b"]` is one label and `["a","b"]` is two. `[]` and `[""]` differ too.
 3. Wait for the question, then press `y` only if every listed record belongs to that directory. Any other key cancels. Linux also requires the terminal to answer cursor-position requests, as for [Commit & Push](git-actions.md#commit--push). A changed source, destination or conflict can make a preview stale. Review it again.
-4. After binding, try the filter and check the count. If you defer, those records remain pending, even when you edit a different repository.
+4. After binding, try the filter and check the count. If you postpone the review, those records stay pending even when you edit another repository.
 
 An old basename or absolute path cannot prove what it pointed to in the past. One empty placeholder can take a first label directly. An empty list alongside a populated one might record a deliberate clear. RepoConductor keeps both. You’ll need to resolve different lists, multiple plausible owners or incompatible bindings offline. Identical lists still require confirmation before combining them.
 
 ## Which directory owns the labels
+
+[Discovery exclusions](discovery.md) leave saved tags in place. Remove the exclusion and reopen the dashboard to see them again if the directory still matches. RepoConductor skips tag identity checks on excluded owners. If a known name could belong to more than one directory, the program refuses to bind or edit the record, even when its old list is empty. For example, a saved link named `other` that resolves to an excluded `project` can prevent the visible `project` from claiming a record by name.
+
+A partial scan cannot reveal every other repository with the same name. RepoConductor doesn’t search excluded trees to find them. Verify the history before confirming a match. If a known competitor disappears during a review or save, that alone won’t free its name. Reopen after resolving the conflict.
 
 A binding records the resolved directory path, device, inode and creation time, including nanoseconds. The filesystem decides which spellings reach that directory. A link followed by `..` goes to the target's parent. A scan can start through a symlink but still skips symlinked child directories. Different clones and linked worktrees have their own labels.
 
@@ -35,7 +39,7 @@ If you redirect a link from A to B, reopen to see B's labels. A keeps its own. I
 
 On macOS the creation time comes from the directory’s birth time. On Linux the filesystem and kernel must report birth time through `statx`. Without usable evidence the affected row cannot use tags. Reuse of the same identity and birth time can be indistinguishable, particularly with coarse timestamps.
 
-A window can show an earlier snapshot until its next tag read. At the main menu, `u` refreshes Git status and checks that the original directories still match. A label warning does not prevent Git from reading a replacement at a scanned path, including after an action.
+A window can show an earlier snapshot until its next tag read. At the main menu, `u` refreshes Git status and checks that the original directories still match. A label warning alone does not prevent Git from reading a replacement at a scanned path, including after an action. Exclusion checks can still block it.
 
 An edit checks its targets again after waiting and before replacement. A tag-filtered action checks when each target starts, including each new preview and confirmed launch. If the check fails, the action skips that target and reports the reason. These checks cannot detect every external swap during an operation.
 
@@ -48,7 +52,7 @@ Before converting an older file, RepoConductor saves an exact copy beside the ta
 - The new file begins with `RepoConductor tags 1`. Each `Pending Slash` or `Pending Tuple` line preserves an old key and list. Each `Bound` line includes a directory and its `Stamp`. Lines use Haskell escaping and end with LF. The last line is `End N` where `N` counts records, excluding the header and trailer.
 - Malformed, duplicate, ambiguous, unsupported and unreadable data stop the edit. The file stays in place. The complete file and proposed result must fit in memory. Reads can update filesystem-managed access time.
 
-Editors sharing a local store lock its resolved parent directory. An editor waits about three seconds for a busy lock, then reports failure. Let the other edit finish and retry. Each editor reads the latest whole file under that lock. An add after a clear can put a label back. A clear after an add removes it.
+Editors sharing a local store lock its resolved parent directory. An editor waits about three seconds for a busy lock, then reports failure. Wait for the other edit to finish, then try again. Each editor reads the latest whole file under that lock. An add after a clear can put a label back. A clear after an add removes it.
 
 RepoConductor writes, syncs, closes and checks a private copy, then replaces the live file in one atomic rename. A working symlink stays in place. New files are private. The editor preserves the existing owner, group and ordinary mode. Use an ordinary writable file that you own, with one hard link and no extended ACLs. Broken links, inherited ACLs and unsupported protections can prevent saving. Do not rely on preservation of extra metadata such as extended attributes.
 

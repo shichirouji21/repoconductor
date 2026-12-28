@@ -1,4 +1,9 @@
 ## Unreleased
+* Number repositories once per scan. Use `d` for Details and `j` for the [Manual Journal](docs/manual.md) from the same menu. Both views support paging and preserve notices
+* Keep the last three Manual invocations in memory. Show a short summary on the dashboard and retain failures and warnings separately
+* Discard early input at menus and text prompts. Keep the original scan numbers in filtered tag review
+* Skip configured directory trees with [`discovery.ignored_paths`](docs/discovery.md). Recheck direct targets before work and preserve saved tags
+* Support Apple Silicon macOS and x86-64 and ARM64 Linux. Remove Intel Mac flake outputs, the three shell completion scripts and their installation
 * Explain [trusted scan roots](docs/status.md#choosing-a-root), hidden directories and Git helpers that can run during refresh or preview. Correct `--no-recurse` help when the root has a `.git` marker
 * Diagnose an unusable literal `~` or `~/` path and exit unsuccessfully. Keep using a real literal directory
 * Remove the unused Windows implementation. The supported systems are macOS and Linux
@@ -29,7 +34,7 @@
 * Commit & Push pushes existing local commits of a clean branch, and reports a branch in sync as nothing to do
 * Commit & Push pushes one branch to its upstream only: no tags, other branches or submodules, whatever the Git configuration says
 * Commit & Push reads each repository again before changing it and checks a new commit before pushing it
-* Commit & Push reports the outcome for each repository, and the report stays until the next key
+* Commit & Push reports the outcome for each repository, and the report stays through view changes until the next ordinary menu key
 * Commit & Push no longer runs from a manual command that starts with `git commit-and-push`
 * Add a test suite: `cabal test`
 

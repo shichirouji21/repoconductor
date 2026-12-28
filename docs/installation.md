@@ -1,61 +1,30 @@
-# Installation and shell completion
+# Installing RepoConductor
 
-The [README](../README.md) lists the systems supported by the source. Check that the release binary you download matches your system. Packaged versions may predate the [unreleased changes](../CHANGELOG.md#unreleased).
+Choose a build by its source revision. The current checkout and the older published v1.4.0 binary both report `1.4.0`. The [Unreleased changes](../CHANGELOG.md#unreleased) include the numbered dashboard, Manual Journal, discovery settings and new tag format.
 
-**Choose a trusted working directory before running RepoConductor.** With no path argument, it can run Git throughout that directory tree, including under hidden folders. See [choosing a root](status.md#choosing-a-root).
+**Close older copies before editing tags.** Starting an older build can overwrite converted labels. Read the [tag recovery instructions](tags.md#recover-without-losing-later-edits) before switching builds.
 
-## Arch Linux
+## Systems and dependencies
 
-```bash
-paru -S repoconductor-bin
-```
+RepoConductor supports macOS on Apple Silicon (`aarch64-darwin`) and Linux on x86-64 (`x86_64-linux`) and ARM64 (`aarch64-linux`). The current flake no longer publishes outputs for Intel Macs.
 
-or with another AUR helper:
+Use an interactive terminal and put Git on `PATH`, including when you use the Nix package. The interactive lazygit action also needs the `lazygit` executable. For private remotes, [set up credentials](git-actions.md#signing-in) before starting. Built-in Git jobs run without a terminal.
 
-```bash
-yay -S repoconductor-bin
-```
+Choose a [trusted working directory](status.md#choosing-a-root). Without a path option, RepoConductor scans the current directory and can run Git in repositories below it, including hidden ones.
 
-## GitHub Release
+## Imperative (mise)
 
-Download the latest `repoconductor` binary from the releases page:
+Portable archives are planned for a later release. There’s no verified mise download for the current source yet. To use it now, build a checkout or select a Nix input that includes the changes.
 
-```text
-https://github.com/shichirouji21/RepoConductor/releases
-```
+## Declarative (Nix)
 
-Then place it somewhere on your `PATH`, for example:
-
-```bash
-chmod +x repoconductor
-mkdir -p ~/.local/bin
-mv repoconductor ~/.local/bin/
-```
-
-## Nix
-
-RepoConductor ships a flake. With Nix installed and flakes enabled:
-
-```bash
-# Run without installing
-nix run github:shichirouji21/RepoConductor
-
-# Install into your user profile
-nix profile install github:shichirouji21/RepoConductor
-
-# Drop into an ephemeral shell that has it on PATH
-nix shell github:shichirouji21/RepoConductor
-```
-
-The flake installs the binary plus bash, zsh, and fish completion files. It works on `x86_64-linux`, `aarch64-linux`, `x86_64-darwin`, and `aarch64-darwin`.
-
-For NixOS, nix-darwin, or Home Manager flakes, add RepoConductor as an input:
+With flakes enabled, add this input to your flake. The unpinned GitHub reference follows the default branch. Your lock file selects the revision you actually build.
 
 ```nix
 inputs.RepoConductor.url = "github:shichirouji21/RepoConductor";
 ```
 
-Then install the package directly from the input:
+In a NixOS or nix-darwin module that receives `inputs` and `pkgs`, select the package for the host system.
 
 ```nix
 environment.systemPackages = [
@@ -63,7 +32,7 @@ environment.systemPackages = [
 ];
 ```
 
-Home Manager uses `home.packages` instead:
+In a Home Manager module with those arguments, use `home.packages`.
 
 ```nix
 home.packages = [
@@ -71,57 +40,28 @@ home.packages = [
 ];
 ```
 
-Or enable the overlay and install it as `pkgs.repoconductor`:
+If you use an overlay, apply it to the package set that supplies `pkgs`. On a supported host, this makes `pkgs.repoconductor` available.
 
 ```nix
-nixpkgs.overlays = [
-  inputs.RepoConductor.overlays.default
-];
-
-environment.systemPackages = with pkgs; [
-  repoconductor
-];
+nixpkgs.overlays = [ inputs.RepoConductor.overlays.default ];
+environment.systemPackages = [ pkgs.repoconductor ];
 ```
 
-## From Source
+## From a checkout
 
-Requirements:
+To build the local flake without creating a result link, run this from its root.
 
-```text
-GHC
-Cabal
-Git
+```bash
+nix build --no-link --print-out-paths
 ```
 
-Build locally:
+Look for `bin/repoconductor` in the directory Nix prints. The default package and the named `repoconductor` package are the same build. Nix can also run the default app, put the package on a temporary shell’s path, or install it in a profile. Choose the local flake for your checkout or the GitHub input above for a published revision.
+
+With GHC and Cabal, build and start the executable from the checkout.
 
 ```bash
 cabal build
-```
-
-Run the built executable:
-
-```bash
 cabal run repoconductor
 ```
 
-Install with Cabal:
-
-```bash
-cabal install exe:repoconductor
-```
-
-## Shell Completion
-
-RepoConductor ships completion for bash, zsh, and fish. The Arch package installs them automatically. For manual installation:
-
-```bash
-# bash
-sudo install -Dm644 completions/repoconductor.bash /usr/share/bash-completion/completions/repoconductor
-
-# zsh
-sudo install -Dm644 completions/_repoconductor /usr/share/zsh/site-functions/_repoconductor
-
-# fish
-sudo install -Dm644 completions/repoconductor.fish /usr/share/fish/vendor_completions.d/repoconductor.fish
-```
+Cabal’s install command can also put the executable in your user bin directory. Check which build your shell finds before opening a tag file shared with older versions. See [development and verification](development.md) for the toolchain, development shell and test commands.

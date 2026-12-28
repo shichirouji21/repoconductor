@@ -680,6 +680,29 @@ def commit(git, message, options=QUIET):
     git(*options, "commit", "-q", "--allow-empty", "-m", message)
 
 
+class Distribution(unittest.TestCase):
+    """Fast source checks on each native runner. Evaluating and building the flake still need Nix."""
+    flake = (verify.ROOT / "flake.nix").read_text()
+
+    def test_explicit_systems_match_the_native_jobs(self):
+        declared = re.search(r"\bsystems\s*=\s*\[([^\]]*)\]\s*;", self.flake)
+        self.assertIsNotNone(declared, "expected the supported systems in flake.nix")
+        systems = ["aarch64-darwin", "aarch64-linux", "x86_64-linux"]
+        self.assertCountEqual(re.findall(r'"([^"]+)"', declared[1]), systems)
+        jobs = re.findall(r"^ *- platform: (\S+)$", Workflow.text, re.MULTILINE)
+        self.assertCountEqual(jobs, ["-".join(reversed(system.split("-"))) for system in systems])
+        self.assertRegex(self.flake, r"\beachSystemMap\s+systems\b")
+        for family in ("packages", "apps", "devShells"):
+            self.assertIn(f'{family} = outputsFor "{family}";', self.flake)
+        self.assertRegex(self.flake, r"\belem\s+final\.stdenv\.hostPlatform\.system\s+systems\b")
+
+    def test_no_completion_scripts_or_installation(self):
+        self.assertFalse((verify.ROOT / "completions").exists())
+        self.assertNotRegex(self.flake, r"(?i)completion|site-functions")
+        self.assertIn("dontCheck repoconductorRaw", self.flake)
+        self.assertIn("packageSet.repoconductorRaw", self.flake)
+
+
 class Workflow(unittest.TestCase):
     """Runs the steps of the workflow as they are written there, in the shell that a runner uses for them. The programs
     they call are stand-ins: PATH leads to nothing else."""

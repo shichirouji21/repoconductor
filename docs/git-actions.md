@@ -17,9 +17,9 @@ Press `a` and check the selected count. The keys below are lowercase. Actions ap
 
 Fetch, Pull and Switch work only on the selected directory's own repository. Pull and Switch also need the directory to be its working tree, so they are refused where `core.worktree` names another place. See [Which repository Git works on](status.md#which-repository-git-works-on).
 
-Manual passes the whole line to the shell, so quoting, pipes, redirections and operators work as they do in a shell. Even commands named `update` or `lazygit` use the shell in Manual. An empty line cancels. Commands run concurrently within the job limit with EOF on stdin and without a controlling terminal. Use a shell outside RepoConductor for password prompts or editors, or choose the explicit lazygit action for its interactive UI. A background process can outlive the command that started it. It cannot rely on its output pipes staying open or a later status refresh.
+Manual passes your whole line to the shell, including quotes, pipes, redirections and operators. Even commands named `update` or `lazygit` use the shell in Manual. An empty line cancels. Commands run concurrently within the job limit with EOF on stdin and without a controlling terminal. Use a shell outside RepoConductor for password prompts or editors, or choose the explicit lazygit action for its interactive UI. A background process can outlive the command that started it. It cannot rely on its output pipes staying open or a later status refresh.
 
-Successful Manual output and failure diagnostics are available from the dashboard. Commands can print sensitive data, so review what a command prints before sharing its output.
+The dashboard shows a summary and any problems. Press `j` for the [Manual Journal](manual.md). Only the Journal shows successful Manual output, even with `--debug`. Details (`d`) retains failure diagnostics and capture warnings separately. Commands, output and scrollback can contain secrets.
 
 If lazygit is missing, fails to start or exits unsuccessfully, the report names the affected repository.
 
@@ -54,9 +54,9 @@ Will be changed (1):
 Publish 1 repository, tracked files only? y = yes, u = include untracked files, any other key = cancel:
 ```
 
-Afterwards a report says what happened to each repository. It stays on the dashboard until you press a key.
+The report for each repository stays visible when you return from another view or page. The next ordinary menu key dismisses the notice. The per-repository results remain.
 
-**What is committed.** Every change to a tracked file, staged or not, as `git commit -a` does. If you staged only part of your changes, that distinction is gone after a successful commit. With `u`, the untracked files named in the preview are added as well. Ignored files never are. The preview lists some untracked files as left out. These include a Git repository inside the repository, a file whose removal from the index is staged, and a file that has the name of a tracked path that is gone from disk.
+**What is committed.** Every change to a tracked file, staged or not, as `git commit -a` does. If you staged only part of your changes, that distinction is gone after a successful commit. With `u`, the untracked files named in the preview are added as well. Git-ignored untracked files stay out. A [discovery exclusion](discovery.md) does not prevent Git from committing tracked files in that subtree. The preview lists some untracked files as left out. These include a Git repository inside the repository, a file whose removal from the index is staged, and a file that has the name of a tracked path that is gone from disk.
 
 **What is pushed.** Exactly one branch, to its upstream, never by force. Even if your Git configuration requests more, RepoConductor pushes no tags (`push.followTags`), no other branches (`push.default=matching`), and no submodules. With `push.recurseSubmodules` set to `on-demand` or `only`, or with `submodule.recurse`, Git only checks that the submodule commits are published already, and the push stops if they are not. If the push goes to another address than the fetch, or to several, the preview names them all, with passwords masked. During a confirmed publication, RepoConductor masks credentials from that repository’s confirmed addresses in Git diagnostics before retaining the output.
 
@@ -97,21 +97,21 @@ RepoConductor runs Git without a terminal for Fetch, Pull, Switch, Commit & Push
 - For SSH, load the key into an agent and connect to the host once in a shell, so that its key is known.
 - For signed commits, see [Signing commits](#signing-commits).
 
-Git keeps using your settings, including `core.sshCommand`, `GIT_SSH_COMMAND` and your credential helpers. Where Git would run the plain `ssh`, RepoConductor adds `BatchMode=yes`, so that it fails instead of asking. It leaves an SSH command or variant of your own as it is. Helpers and agents are programs of their own and can still open a window.
+Git keeps using your settings, including `core.sshCommand`, `GIT_SSH_COMMAND` and your credential helpers. Where Git would run the plain `ssh`, RepoConductor adds `BatchMode=yes`, so that it fails instead of asking. It leaves your own SSH command or variant alone. Helpers and agents are programs of their own and can still open a window.
 
-A shell can give you a hint whether a repository works without prompts. Leave out the SSH part if you use a command of your own:
+Try fetching from a shell with prompts disabled. Omit the SSH override if you use a command of your own.
 
 ```bash
 GIT_TERMINAL_PROMPT=0 GIT_ASKPASS= GIT_SSH_COMMAND='ssh -oBatchMode=yes' git fetch
 ```
 
-This is not the same test, because a helper or a hook still has a terminal in your shell. The command also fetches, which updates your local copies of the remote branches.
+A hook or helper can still use your shell’s terminal during this check. Fetching updates your local copies of the remote branches.
 
-Where you do have to type something, run Git in a shell or use the lazygit action.
+If you need to type a response, run Git in a shell or use the lazygit action.
 
 ### Submodules and hooks
 
-A Fetch or Pull can go on to submodules, even without a setting that says so. That includes submodules inside others and those you have deinitialized. Git gives them the same environment, so an SSH command in it would replace their own. RepoConductor therefore looks at the settings of every submodule that Git can contact. If one of them has an SSH command or variant of its own, nothing is added for the whole job. The other repositories in it then use `ssh` without `BatchMode`, but still without a terminal. With `submodule.recurse=true` the same applies if the working tree contains a repository that is not a submodule yet, because a new commit could make it one.
+A Fetch or Pull can go on to submodules, even without a setting that says so. That includes submodules inside others and those you have deinitialized. They inherit the same environment. An SSH command set there would override their own commands. RepoConductor therefore looks at the settings of every submodule that Git can contact. If one of them has an SSH command or variant of its own, nothing is added for the whole job. The other repositories in it then use `ssh` without `BatchMode`, but still without a terminal. With `submodule.recurse=true` the same applies if the working tree contains a repository that is not a submodule yet, because a new commit could make it one.
 
 Hooks get this environment too. If RepoConductor has added `BatchMode=yes`, `GIT_SSH_COMMAND` is set, and a hook that runs Git in another repository uses it there instead of that repository's own command. A hook that needs something else can unset the variable.
 
@@ -142,7 +142,7 @@ If the report says `A submodule:` first, the setting belongs to a submodule that
 - `fetch.recurseSubmodules=false` for all submodules. With `submodule.recurse=true` a Pull updates them anyway.
 - `submodule.<name>.fetchRecurseSubmodules=false` for one of them, if neither of the other two is set. In `.gitmodules` it does not help, because Git goes by the file in the commit that it fetches.
 
-The same goes for a submodule whose settings Git cannot read. It stops the job only if Git could go there.
+If Git cannot read a submodule’s settings, that stops the job only if Git could contact it. An [excluded store](discovery.md#why-an-allowed-action-can-stop) can also affect the safety checks. If RepoConductor needs to enter that store to check for overlapping writes, the action stops even when the submodule is inactive.
 
 Some editors set `GIT_ASKPASS` in their terminals. An empty value switches it off for one run, and `core.askPass` with it:
 
@@ -168,7 +168,7 @@ A high limit takes time, because the numbers below it are closed one by one when
 - a repository and the submodules whose data it can update
 - a repository that publishes into another selected repository on the same machine
 
-A row that has to wait shows `wait` and does not count as one of the jobs, so other repositories go on. Worktrees of one repository keep the order of the list. Otherwise a later row can start first: a job that needs two repositories waits until both are free. Two clones of the same project are independent, even if they have the same name and remote.
+A row marked `wait` doesn’t use a slot. Other jobs can start while it waits. Worktrees of one repository keep the order of the list. A job that needs two repositories waits until both are free, so a later row can start first. Two clones of the same project are independent, even if they have the same name and remote.
 
 If RepoConductor cannot tell what a job could write to, it does not start that job. A link or an unfinished submodule directory in `.git/modules` is such a case. Ordinary files that other programs leave there, such as `.DS_Store`, are not.
 
@@ -183,7 +183,9 @@ A built-in Git action keeps to the directories that were selected when it began.
 - Each built-in Git action checks the directory, its `.git`, which branch is checked out, operations in progress, the Git settings and the files in which Git packs branches and tags. Fetch, Pull and Switch also check again which submodules they could write to, and the settings of those that Git can contact.
 - Commit & Push also checks where the branch and its upstream point and which addresses the push goes to. Before it adds files or commits, it checks the index as well. The push itself does not depend on the index.
 
-If something has changed, that job stops and the report says why. Start the action again to look afresh. The settings include files that your Git configuration includes and those of your account and system, so an unrelated edit of one of them at that moment can stop a job too.
+With discovery exclusions active, a required check in an excluded repository or store stops the job. RepoConductor checks the selection again after waiting for a slot and before launching each command. A changed link can also prevent it from checking an included settings file, a local receiver or a file it must read or stage.
+
+If something has changed, that job stops and the report says why. Start the action again to look afresh. Even an unrelated edit to a file included by Git, or to your user or system settings, can stop a job at this point.
 
 RepoConductor does not see a change after its last check, or one that is undone between two checks. It compares the identity, size and times of these files, as an ordinary local file system reports them. If a file is changed in place within one tick of the file system's clock and keeps its size, it can look unchanged.
 
@@ -191,7 +193,7 @@ For the files in your working tree, Git's comparison is the last question before
 
 ## When an action fails
 
-RepoConductor does not roll back, try again or force a push. There is one step it does take back if it can: if a commit fails and `HEAD` has not moved, it tries to take the untracked files that it had added itself out of the index. If `HEAD` has moved, it leaves them. What a hook changed stays.
+RepoConductor never retries or forces a push. It leaves completed work in place with one exception. If a commit fails and `HEAD` hasn’t moved, it tries to unstage the untracked files it added. If `HEAD` has moved, it leaves the index alone. It doesn’t undo a hook’s changes.
 
 The report says how far each repository got:
 
@@ -223,7 +225,7 @@ Compare the second answer with the commit you meant to push. `git ls-remote orig
 
 ### RepoConductor stops here
 
-When RepoConductor reports `RepoConductor stops here`, it prints what it knows about each repository to stderr and exits with status 1. This can happen in two situations.
+When RepoConductor reports `RepoConductor stops here`, it prints what it knows about each repository to stderr and exits with status 1. This can happen if it loses track of a child process or encounters a terminal problem. The Journal ends with the session.
 
 - Git failed, and something it had started was still running two seconds later, or RepoConductor could not find out whether anything was. Such a process may still be writing, so RepoConductor starts no other job and interrupts the running ones. It leaves the process alone. A hook that starts a job in the background can cause this. In a test, so did a push that had just started the `credential-cache` daemon and was then rejected. The daemon kept working, and with the daemon already running a rejected push was an ordinary failure.
 - RepoConductor could no longer draw on the terminal or restore its settings.
@@ -232,7 +234,7 @@ Before you do anything else, make sure that nothing is still writing to the repo
 
 ### After Ctrl-C
 
-During a Git job, RepoConductor gives Git two seconds to clean up, then stops it. There is no report. Whatever Git had finished stays, and files that Commit & Push had added can still be staged. Run `git status` in the repositories that were at work. If Git complains about `index.lock`, make sure that no Git is running there before you remove the file.
+During a Git job, RepoConductor gives Git two seconds to clean up before escalating. An interrupted session can end without a report. Whatever Git had finished stays, and files that Commit & Push had added can still be staged. Run `git status` in the repositories that were at work. If Git complains about `index.lock`, make sure that no Git is running there before you remove the file.
 
 See [terminal recovery](../README.md#if-the-terminal-stops-echoing) if an external signal left echo or line input off.
 
