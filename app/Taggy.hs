@@ -5,12 +5,13 @@ module Taggy
   , Review, review, reviewView, describe, adopt, adoptView, tagPath ) where
 
 import Control.Exception (IOException, try)
-import Control.Monad (unless)
+import Control.Monad (unless, when)
 import Data.ByteString (ByteString)
 import Data.IORef
 import qualified Data.Map.Strict as M
 import Data.Map.Strict (Map)
 import Data.List (intercalate)
+import Data.Maybe (catMaybes)
 import qualified Data.Set as S
 import System.FilePath ((</>), isAbsolute)
 import Dashboard (TagEdit)
@@ -89,16 +90,30 @@ observeStore roots store = do
       paths = S.fromList (filter isAbsolute (map keyOf rows))
       names = S.fromList [spelling name | Pending _ name _ <- rows, not (isAbsolute name)]
       rules = exclusions roots
-      inspect = discoverWith rules
+      -- A differently named link to a pruned owner must not make its
+      -- destination's basename unique. Negative evidence cannot confer
+      -- ownership. Only an admitted fingerprint can supply a stamp.
+      inspect p = do
+        scope <- X.inspect rules p
+        case scope of
+          Left why -> return (Left why, Nothing)
+          Right (True, alias) -> return (Left X.refusal, alias)
+          Right (False, alias) -> do
+            result <- discoverWith rules p
+            return (result, either (const alias) (const Nothing) result)
       saved p = do
         native <- fileName (pathBytes p)
-        maybe (return (Left "cannot decode saved path")) inspect native
-  known <- traverse saved (M.fromSet id paths)
-  current <- traverse inspect (M.mapWithKey const (discovered roots))
+        maybe (return (Left "cannot decode saved path", Nothing)) inspect native
+  savedChecks <- traverse saved (M.fromSet id paths)
+  rowChecks <- traverse inspect (M.mapWithKey const (discovered roots))
+  configured <- X.spellings rules
+  let current = M.map fst rowChecks
+      known = M.map fst savedChecks
+      aliases = catMaybes (map snd (M.elems savedChecks ++ M.elems rowChecks))
   -- An omitted owner cannot free a historical name for adoption. Include
   -- explicit descendants even when discovery pruned a higher directory.
   let unavailable = M.fromList [(spelling p, S.singleton Nothing)
-                               | p <- X.spellings rules ++ S.toList (pruned roots)]
+                               | p <- aliases ++ configured ++ S.toList (pruned roots)]
       fresh = M.unionWith S.union unavailable (claims (discovered roots) current known rows)
       pathsNow = M.unionWith S.union fresh (M.restrictKeys (priorPaths roots) (S.map spelling paths))
   namesNow <- basenameClaims rules pathsNow names
@@ -129,8 +144,13 @@ load :: FilePath -> Scan -> IO View
 load path roots = snd <$> initialView path roots
 
 initialView :: FilePath -> Scan -> IO (Scan,View)
-initialView path roots = do
-  result <- observe (readStore path >>= parse >>= project roots)
+initialView path roots = viewOf roots (readStore path >>= parse)
+
+-- An observation failure after publication cannot turn a completed
+-- write into a failed one. Keep the evidence, with labels unavailable.
+viewOf :: Scan -> IO Store -> IO (Scan,View)
+viewOf roots readCurrent = do
+  result <- observe (readCurrent >>= project roots)
   return $ either (\why -> (roots,M.map (const (Left why)) (discovered roots))) id result
 
 -- Consent names the exact file, destination and ordered sources. A user
@@ -206,11 +226,18 @@ adoptView tell path roots consent = save tell path roots (Adopt consent)
 save :: (Stage -> IO ()) -> FilePath -> Scan -> Intent -> IO (Result, Maybe (Scan,View))
 save tell path roots intent = do
   snapshot <- newIORef Nothing
+  -- A competitor can appear at just one of the two decisions and
+  -- disappear before the dashboard reads again. Keep claims for pending
+  -- records, never proposed labels or a replacement for the scan owner.
+  observed <- newIORef roots
+  let scoped = X.active (exclusions roots)
   result <- transact tell path $ \raw -> do
     store <- parse raw
     let resolve = do
-          now <- observeStore roots store
-          either fail return (decide intent roots store now raw)
+          seen <- readIORef observed
+          now <- observeStore seen store
+          when scoped (writeIORef observed $! fst (projection seen store now))
+          either fail return (decide intent seen store now raw)
     changes <- resolve
     if null changes then writeIORef snapshot (Just store) >> return Nothing else do
       let updated = replace (records store) changes
@@ -227,8 +254,9 @@ save tell path roots intent = do
       bytes <- either fail return (encodeStore updated)
       writeIORef snapshot (Just (Store False updated))
       return (Just (Change bytes migrating check))
-  case result of
-    NotSaved _ -> return (result, Nothing)
-    _ -> do
-      view <- readIORef snapshot >>= traverse (project roots)
-      return (result, view)
+  seen <- readIORef observed
+  view <- case result of
+    NotSaved _ | scoped -> Just <$> initialView path seen
+               | otherwise -> return Nothing
+    _ -> readIORef snapshot >>= traverse (viewOf seen . return)
+  return (result, view)

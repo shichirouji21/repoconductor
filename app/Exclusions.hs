@@ -3,7 +3,7 @@
 -- | The settings are fixed for the scan. The directories their names
 -- identify can change, including one which did not exist at startup.
 module Exclusions
-  ( Rules, none, active, spellings, load, validate, excluded, permit, require, requireDirectory, refusal
+  ( Rules, none, active, spellings, load, validate, inspect, excluded, permit, require, requireDirectory, refusal
   , LinkUse(..), permitFile, requireFile, permitDirectory ) where
 
 import Control.Exception (IOException, bracket, bracketOnError, try)
@@ -38,8 +38,13 @@ active :: Rules -> Bool
 active (Rules paths _) = not (null paths)
 
 -- Retain both the configured and resolved spellings of known competitors.
-spellings :: Rules -> [FilePath]
-spellings (Rules paths resolved) = paths ++ resolved
+spellings :: Rules -> IO [FilePath]
+spellings (Rules paths resolved) = do
+  -- A configured alias may have moved or acquired a destination.
+  current <- attempt (mapM rootIdentity paths)
+  case current of
+    Left _ -> fail "Cannot check discovery exclusions"
+    Right now -> return (paths ++ resolved ++ map fst (catMaybes now))
 
 attempt :: IO a -> IO (Either IOException a)
 attempt = try
@@ -140,17 +145,24 @@ rootIdentity path = do
 -- Check each real ancestor, including the target. For a file or a
 -- currently absent path, check its containing directory too.
 excluded :: Rules -> FilePath -> IO (Either String Bool)
-excluded (Rules [] _) _ = return (Right False)
-excluded (Rules paths _) path = do
+excluded rules path = fmap fst <$> inspect rules path
+
+-- An excluded directory can still be a competing spelling for an old
+-- tag. Report the name already resolved for this decision, never the
+-- parent of a missing path and never a tag identity.
+inspect :: Rules -> FilePath -> IO (Either String (Bool, Maybe FilePath))
+inspect (Rules [] _) _ = return (Right (False, Nothing))
+inspect (Rules paths _) path = do
   result <- attempt $ do
     roots <- map snd . catMaybes <$> mapM rootIdentity paths
-    (resolved, status, _) <- locate path
+    (resolved, status, missing) <- locate path
     let walk p here
           | elem (identity here) roots = return True
           | p == parent = return False
           | otherwise = getFileStatus parent >>= walk parent
           where parent = takeDirectory p
-    walk resolved status
+    ignored <- walk resolved status
+    return (ignored, if missing || not (isDirectory status) then Nothing else Just resolved)
   return (either (const (Left "Cannot check discovery exclusions")) Right result)
 
 refusal :: String

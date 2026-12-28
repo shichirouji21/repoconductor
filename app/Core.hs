@@ -527,7 +527,7 @@ changeTags charset targets request = do
         NotSaved why -> do
           -- A refused batch can leave some rows fully usable. Keep the last
           -- displayed labels, excluding only rows we cannot confirm.
-          (frozen,latest) <- liftIO $ Taggy.initialView path (tagScan previous)
+          (frozen,latest) <- liftIO $ maybe (Taggy.initialView path (tagScan previous)) return view
           let retain p old = case Map.lookup p latest of
                 Just (Right labels) | statusTags old == labels -> old
                 Just (Left reason) -> old { tagProblem = Just reason }

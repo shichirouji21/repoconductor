@@ -5,6 +5,7 @@ module ScopedTagTests (scopedTagTests) where
 import Control.Monad (forM_)
 import qualified Data.ByteString as B
 import Data.List (isPrefixOf)
+import qualified Data.ByteString.Char8 as C
 import qualified Data.Map.Strict as M
 import Dashboard (TagEdit(..))
 import qualified Exclusions
@@ -48,7 +49,14 @@ blocked file roots path = do
 
 scopedTagTests :: TestTree
 scopedTagTests = testGroup "scoped tags"
-  [ testCase "overlapping rules keep the named descendant as a possible owner" $
+  [ testCase "a competitor only at initial resolution survives the final recheck" (transient First)
+  , testCase "a competitor only during recheck survives successful reprojection" (transient Last)
+  , testCase "a competitor only during recheck survives the failed save reread" (transient FailedSave)
+  , testCase "a saved alias into an excluded tree blocks replacing an empty legacy list" (savedAlias True)
+  , testCase "a saved alias into an excluded tree blocks a legacy offer" (savedAlias False)
+  , testCase "a saved alias changed before consent or recheck stays a competitor" changedAlias
+  , testCase "a redirected rule preserves alternate competitor spellings through reprojection" redirectedRule
+  , testCase "overlapping rules keep the named descendant as a possible owner" $
       withSandbox $ \box -> do
         let visible = scanRoot box </> "repo"
             parent = scanRoot box </> "hidden"
@@ -199,3 +207,141 @@ scopedTagTests = testGroup "scoped tags"
         Taggy.adopt quiet file reopened fresh >>= (@?= Saved [])
         Taggy.load file reopened >>= (@?= M.singleton visible (Right ["old"]))
   ]
+
+-- The explicitly saved name is different from both the old name and
+-- the ignored parent. Its destination is a competitor in a partial scan.
+savedAlias :: Bool -> Assertion
+savedAlias empty = withSandbox $ \box -> do
+  let root = scanRoot box
+      visible = root </> "visible/project"
+      hidden = root </> "hidden-tree"
+      competitor = hidden </> "project"
+      unrelated = root </> "safe"
+      alias = root </> "saved-alias"
+      file = home box </> "tags.shi"
+      inherited = if empty then [] else ["inherited"]
+      source = Pending Tuple alias labelsOfSource
+      original = (if empty then "project/\n" else "project/inherited\n")
+                 <> C.pack (show (alias,labelsOfSource) ++ "\n")
+      labelsOfSource = ["belongs-elsewhere"] :: [String]
+  mapM_ (createDirectoryIfMissing True) [visible,competitor,unrelated,hidden </> "elsewhere"]
+  createSymbolicLink competitor alias
+  rules <- Exclusions.validate [hidden]
+  forM_ [Exclusions.none,rules] $ \policy -> do
+    B.writeFile file original
+    roots <- Taggy.scanWith policy [visible,unrelated]
+    (observed,_) <- Taggy.initialView file roots
+    if empty then Taggy.edit quiet file observed [visible] (AddTag "fresh") >>= refused
+             else Taggy.review file observed visible >>= denied
+    B.readFile file >>= (@?= original)
+    (outcome,projected) <- Taggy.editView quiet file observed [unrelated] (AddTag "safe")
+    outcome @?= Saved []
+    stamp <- fingerprint unrelated
+    checkRecords file [Pending Slash "project" inherited, source, Bound unrelated stamp ["safe"]]
+    (latest,_) <- maybe (assertFailure "no updated view") return projected
+    removeLink alias
+    createSymbolicLink (hidden </> "elsewhere") alias
+    blocked file latest visible
+    removeLink alias
+    createSymbolicLink competitor alias
+  -- With no explicit competitor, a hidden tree alone proves nothing.
+  B.writeFile file "project/inherited\n"
+  roots <- Taggy.scanWith rules [visible]
+  consent <- Taggy.review file roots visible >>= either assertFailure return
+  Taggy.adopt quiet file roots consent >>= (@?= Saved [])
+
+changedAlias :: Assertion
+changedAlias = withSandbox $ \box -> do
+  let visible = scanRoot box </> "project"
+      hidden = scanRoot box </> "hidden"
+      alias = scanRoot box </> "alias"
+      file = home box </> "tags.shi"
+      point name = createSymbolicLink (hidden </> name) alias
+      redirect = removeLink alias >> point "project"
+      change Staged = redirect
+      change _ = return ()
+  mapM_ createDirectory [visible,hidden,hidden </> "elsewhere",hidden </> "project"]
+  rules <- Exclusions.validate [hidden]
+  bytes <- either assertFailure return (encodeStore [Pending Slash "project" ["old"], Pending Tuple alias ["other"]])
+  B.writeFile file bytes
+  forM_ [True,False] $ \early -> do
+    point "elsewhere"
+    roots <- Taggy.scanWith rules [visible]
+    ((observed,_),offer) <- Taggy.reviewView file roots visible
+    consent <- either assertFailure return offer
+    if early then redirect >> Taggy.adopt quiet file observed consent >>= refused
+             else Taggy.adopt change file observed consent >>= refused
+    B.readFile file >>= (@?= bytes)
+    blocked file observed visible
+    removeLink alias
+
+redirectedRule :: Assertion
+redirectedRule = withSandbox $ \box -> do
+  let visible = scanRoot box </> "project"
+      safe = scanRoot box </> "unrelated"
+      hidden = scanRoot box </> "hidden"
+      link = scanRoot box </> "rule"
+      file = home box </> "tags.shi"
+      point name = removeLink link >> createSymbolicLink (hidden </> name) link
+  mapM_ createDirectory [visible,safe,hidden,hidden </> "elsewhere",hidden </> "project"]
+  createSymbolicLink (hidden </> "elsewhere") link
+  rules <- Exclusions.validate [link]
+  roots <- Taggy.scanWith rules [visible,safe]
+  folds <- doesDirectoryExist (scanRoot box </> "PROJECT")
+  B.writeFile file (if folds then "PROJECT/old\n" else "project/old\n")
+  point "project"
+  (seen,_) <- Taggy.initialView file roots
+  blocked file seen visible
+  point "elsewhere"
+  (result,next) <- Taggy.editView quiet file seen [safe] (AddTag "new")
+  result @?= Saved []
+  (afterEdit,_) <- maybe (assertFailure "missing reprojection") return next
+  blocked file afterEdit visible
+
+data Window = First | Last | FailedSave deriving Eq
+
+-- Only one resolution sees the competitor. No rule, file or link still
+-- shows it when the live store or the successfully saved bytes are read.
+transient :: Window -> Assertion
+transient window = withSandbox $ \box -> do
+  let root = scanRoot box
+      visible = root </> "project"
+      safe = root </> "safe"
+      hidden = root </> "hidden"
+      alias = root </> "alias"
+      file = home box </> "tags.shi"
+      change name = removeLink alias >> createSymbolicLink (hidden </> name) alias
+      tell ReadInput | window == First = change "project"
+      tell Staged = change (if window == First then "other" else "project")
+      tell Published | window == Last = change "other"
+      tell (Cleaning _) | window == FailedSave = change "other"
+      tell _ = return ()
+      records' = [Pending Slash "project" ["old"], Pending Tuple alias ["separate"]]
+  mapM_ createDirectory [visible,safe,hidden,hidden </> "project",hidden </> "other"]
+  createSymbolicLink (hidden </> "other") alias
+  rules <- Exclusions.validate [hidden]
+  bytes <- either assertFailure return (encodeStore records')
+  B.writeFile file bytes
+  roots <- Taggy.scanWith rules [visible,safe]
+  ((seen,_),proposal) <- Taggy.reviewView file roots visible
+  consent <- either assertFailure return proposal
+  (result,next) <- if window == FailedSave
+    then Taggy.adoptView tell file seen consent
+    else Taggy.editView tell file seen [safe] (AddTag "kept")
+  readSymbolicLink alias >>= (@?= hidden </> "other")
+  if window == FailedSave then do
+    refused result
+    B.readFile file >>= (@?= bytes)
+  else do
+    result @?= Saved []
+    stamp <- fingerprint safe
+    checkRecords file (records' ++ [Bound safe stamp ["kept"]])
+  (afterEdit,view) <- maybe (assertFailure "lost the observed claims before rereading") return next
+  view M.! safe @?= Right ["kept" | window /= FailedSave]
+  blocked file afterEdit visible
+  fresh <- Taggy.scanWith rules [visible,safe]
+  approved <- Taggy.review file fresh visible >>= either assertFailure return
+  Taggy.adopt quiet file fresh approved >>= (@?= Saved [])
+  (settled,latest) <- Taggy.initialView file afterEdit
+  latest M.! visible @?= Right ["old"]
+  Taggy.edit quiet file settled [visible] (AddTag "new") >>= (@?= Saved [])
