@@ -694,7 +694,14 @@ class Distribution(unittest.TestCase):
         self.assertRegex(self.flake, r"\beachSystemMap\s+systems\b")
         for family in ("packages", "apps", "devShells"):
             self.assertIn(f'{family} = outputsFor "{family}";', self.flake)
-        self.assertRegex(self.flake, r"\belem\s+final\.stdenv\.hostPlatform\.system\s+systems\b")
+        self.assertIn("lib.overlayCheck = import ./ci/overlay.nix", self.flake)
+        overlay_check = (verify.ROOT / "ci" / "overlay.nix").read_text()
+        self.assertNotIn("getFlake", overlay_check)
+        # Forcing final to decide the keys can recurse when nixpkgs ties
+        # the overlay into its own package set. ci/overlay.nix checks real imports.
+        self.assertRegex(self.flake, r"\boverlays\.default\s*=\s*final:\s*prev:\s*"
+                                     r"if\s+builtins\.elem\s+prev\.stdenv\.hostPlatform\.system\s+systems\s+then\s*\{\s*"
+                                     r"repoconductor\s*=\s*\(mkPackages\s+final\)\.repoconductor\s*;\s*\}\s*else\s*\{\s*\}")
 
     def test_no_completion_scripts_or_installation(self):
         self.assertFalse((verify.ROOT / "completions").exists())

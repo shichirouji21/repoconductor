@@ -104,7 +104,9 @@ The capitals in the menus are labels. Press the lowercase key for the current pr
 | `j` | Open the Manual Journal or close it if already open. |
 | `q` | Quit. |
 
-In either view, `n` goes to the next page and `p` goes back one. Pages stop at the first and last. Switch directly with `d` or `j`. The other main menu keys still work. Turning pages and switching views preserve your selection and notices. They run no Git commands. Enlarge a very small terminal if you can’t see enough of the table or a page.
+In either view, `n` goes to the next page and `p` goes back one. Pages stop at the first and last. Switch directly with `d` or `j`. The other main menu keys still work. Turning pages and switching views preserve your selection and notices. They run no Git commands.
+
+On small screens, Details and Journal can shorten the menu to `(F) (A) (U) (T) (D) (J) (Q)`. Look for `n/p` and the key to return just above it. Enlarge the window if you see `Resize` or need more room for the table.
 
 ### Filters
 

@@ -30,6 +30,7 @@ navigationTests = testGroup "navigation"
   , testCase "scan numbers survive exclusions, filtering, held work and priority order" numbers
   , testCase "equal, escaped, clipped and reference-like names have distinct paths" names
   , testCase "both views page to their limits and clamp on resize without effects" pages
+  , testCase "both pages fit a compact menu at 24 columns by 8 rows" compactPages
   , testCase "filtered review uses scan numbers and needs separate consent" review
   ]
 
@@ -278,6 +279,50 @@ names = withSandbox $ \box -> do
     assertBool "unescaped name in the terminal" (not (B.isInfixOf "odd\ESCname" raw))
     recordedCalls box >>= (@?= [])
     quit t
+
+compactPages :: Assertion
+compactPages = withSandbox $ \box -> do
+  path <- repoPath <$> newRepo box "project"
+  forgetCalls box
+  before <- snapshotWithGitDirectory box path
+  withProductWindow 8 24 box ["--no-startup-refresh"] $ \t -> do
+    menu t
+    original <- footer 8 24 t
+    let press key = send t key >> waitFor t "(Q)" >> waitKeyRead t >> screen t
+        compact frame height = do
+          let bar = dropWhile (not . B.isPrefixOf "(F)") (C.lines frame)
+          assertEqual (C.unpack frame) ["(F)","(A)","(U)","(T)","(D)","(J)","(Q)"] (concatMap C.words bar)
+          assertBool (C.unpack frame) (screenLineCount 24 frame < height)
+        check title key index frame = do
+          compact frame 8
+          contains frame [title <> " " <> decimal index <> "/", "n/p  " <> key <> " back"]
+          let body = takeWhile (not . B.isPrefixOf "n/p") (drop 1 (C.lines frame))
+          assertBool (C.unpack frame) (not (null (C.words (B.concat body))))
+    details <- press "d"
+    check "Details" "d" 1 details
+    press "pu" >>= (@?= details)
+    press "nu" >>= check "Details" "d" 2
+    press "p" >>= (@?= details)
+    journal <- press "j"
+    check "Journal" "j" 1 journal
+    contains journal ["No Manual commands yet."]
+    press "nu" >>= check "Journal" "j" 2
+    press "p" >>= (@?= journal)
+    press "n" >>= check "Journal" "j" 2
+    resizeTerminal t 35 120
+    wide <- nextFrame t "n"
+    page "Journal" 1 wide >>= (@?= 1)
+    void (footer 35 120 t)
+    resizeTerminal t 4 24
+    tiny <- press "d"
+    compact tiny 4
+    contains tiny ["Resize"]
+    resizeTerminal t 8 24
+    press "p" >>= (@?= details)
+    nextFrame t "d" >>= (@?= original)
+    quit t
+  recordedCalls box >>= (@?= [])
+  snapshotWithGitDirectory box path >>= assertUnchanged "compact views" before
 
 pages :: Assertion
 pages = withSandbox $ \box -> do

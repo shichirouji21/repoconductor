@@ -144,6 +144,16 @@ The [native jobs](#ci) build with Cabal. The flake skips the suite only for the 
 
 After changing packaging, check that `packages`, `apps` and `devShells` expose exactly `aarch64-darwin`, `x86_64-linux` and `aarch64-linux`. On each host check both `default` and `repoconductor` package names, the default app and the development shell. The overlay should add `repoconductor` only on supported hosts. The verifier’s source checks complement the [local Nix build](installation.md#from-a-checkout). Inspect the installed files and run the installed program’s help, version and dashboard on a trusted test tree.
 
+Run the overlay check from the root of a clean, trusted Git checkout. Nix can then select tracked files. Importing an ordinary directory can copy private files into the store. The inputs from `flake.lock` must already be in your local Nix store.
+
+```bash
+nix eval --offline --no-write-lock-file --no-allow-import-from-derivation --json .#lib.overlayCheck
+```
+
+The check imports nixpkgs with and without the overlay for six systems. Look for `repoconductor` on each supported system and empty name lists on the other three. An evaluation error leaves that result unknown. The check builds no packages.
+
+Read the host from the previous package set (`prev`) when deciding which names to add. Looking it up in `final` can cause infinite recursion because `final` already depends on those names. The package itself still takes its dependencies from the final set.
+
 ## What this does not cover
 
 The tests use local Git remotes, synthetic credentials and a stand-in for lazygit. They don’t exercise live servers, real credentials, connection limits or stalled connections.

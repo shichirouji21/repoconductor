@@ -55,8 +55,14 @@
       apps = outputsFor "apps";
       devShells = outputsFor "devShells";
 
-      overlays.default = final: _prev:
-        if builtins.elem final.stdenv.hostPlatform.system systems then {
+      lib.overlayCheck = import ./ci/overlay.nix {
+        inherit nixpkgs;
+        overlay = self.overlays.default;
+      };
+
+      # The keys of final depend on this overlay. Decide them from prev.
+      overlays.default = final: prev:
+        if builtins.elem prev.stdenv.hostPlatform.system systems then {
           repoconductor = (mkPackages final).repoconductor;
         } else { };
     };

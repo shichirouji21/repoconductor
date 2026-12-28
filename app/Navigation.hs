@@ -29,16 +29,21 @@ controls width room
   | width >= 3 && length short <= room = short
   | otherwise = take room (wrap width "fautdjq")
   where
-    full = pack ", " mainOptions
-    short = pack " " (map (take 3) mainOptions)
-    pack _ [] = []
-    pack separator (x:xs) = go x xs
-      where
-        go row [] = [row]
-        go row (item:rest)
-          | lineWidth longer <= width = go longer rest
-          | otherwise = row : go item rest
-          where longer = row ++ separator ++ item
+    full = pack width ", " mainOptions
+    short = compactControls width
+
+compactControls :: Int -> [String]
+compactControls width = pack width " " (map (take 3) mainOptions)
+
+pack :: Int -> String -> [String] -> [String]
+pack _ _ [] = []
+pack width separator (x:xs) = go x xs
+  where
+    go row [] = [row]
+    go row (item:rest)
+      | lineWidth longer <= width = go longer rest
+      | otherwise = row : go item rest
+      where longer = row ++ separator ++ item
 
 -- A count is reusable only for another page of the very same view.
 -- No rendered lines or previous state are stored in it.
@@ -62,8 +67,12 @@ pageFrame width room view previous content
     hint = "(N)ext, (P)revious, " ++ key ++ " to return"
     full = [header, "", label widest widest, ""]
     small = [label widest widest]
+    shortHint = "n/p  " ++ key ++ " back"
+    -- The dashboard menu alone can fit but leave no room for a page.
+    -- Keep full captions whenever they fit with the title, hint and body.
     layouts = [(full, "" : hint : menu), (full, hint : menu), (small, hint : menu),
-               (small, ("n/p  " ++ key ++ " back") : menu)]
+               (small, shortHint : menu)]
+           ++ [(small, shortHint : compactControls width) | width >= 3]
     available (top, bottom) = room - screenRows width (top ++ bottom)
     candidates = filter ((> 0) . available) layouts
     (topLines,footer) = case candidates of

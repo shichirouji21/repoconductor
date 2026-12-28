@@ -3,7 +3,7 @@
 module JournalTests (journalTests) where
 
 import Capture
-import Control.Monad (forM_, unless)
+import Control.Monad (forM_, unless, when)
 import qualified Data.ByteString as B
 import Data.List (isInfixOf, isPrefixOf)
 import qualified Dashboard as D
@@ -48,6 +48,24 @@ journalTests = testGroup "Journal retention"
           unless (width < 44 || height < 10) $ do
             assertBool (show frame) (last content `elem` frame)
             assertBool (show frame) (all (`isInfixOf` unlines frame) ["(D)etails","(J)ournal","(Q)uit"])
+  , testCase "compact pages and resized counts agree with fresh layouts in both views" $ do
+      let body width = concatMap (wrap width) [show n ++ replicate 30 'x' | n <- [1..13::Int]]
+          render width height view count = pageFrame width (height - 1) view count (body width)
+          visible (shown,_,frame) = (shown,frame)
+      forM_ [Details,Journal] $ \view -> do
+        let (_,previous,_) = render 24 8 (view 1) Nothing
+        forM_ [(24,8),(23,8),(24,7),(24,4),(40,8),(120,35)] $ \(width,height) -> do
+          let layout = render width height
+              (_,count,_) = layout (view 1) Nothing
+          forM_ [1,2,7,1000] $ \i -> do
+            let fresh@(_,frame) = visible (layout (view i) Nothing)
+            visible (layout (view i) count) @?= fresh
+            visible (layout (view i) previous) @?= fresh
+            assertBool (show frame) (screenRows width frame < height)
+            when (width == 24 && height == 8) $ do
+              assertBool (show frame) ("n/p" `isInfixOf` unlines frame && any (elem 'x') frame)
+              assertBool (show frame) (all (`isInfixOf` unwords frame) ["(F)","(A)","(U)","(T)","(D)","(J)","(Q)"])
+            when (height == 4) (take 1 frame @?= ["Resize"])
   , testCase "a page turn uses the count without forcing later output and resize invalidates it" $ do
       let body = map show [1..100::Int]
           (_,count,_) = pageFrame 80 14 (Journal 1) Nothing body
