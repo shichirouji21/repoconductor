@@ -98,7 +98,8 @@ def decode(raw: bytes) -> dict:
 
 def validate_run(run: dict) -> None:
     _fields(run, ("repository", "event", "ref", "mode", "tag", "source", "tree",
-                  "tooling", "inputs", "run_id", "attempt", "tag_object", "draft_id"), "run")
+                  "tooling", "inputs", "run_id", "attempt", "tag_object", "draft_id",
+                  "owner_id", "repository_id", "intent"), "run")
     _repository(run["repository"])
     if run["event"] != "workflow_dispatch" or run["ref"] not in ("refs/heads/main", "refs/heads/master"):
         raise ValueError("unexpected release event or branch")
@@ -109,6 +110,9 @@ def validate_run(run: dict) -> None:
     for key in ("source", "tree", "tooling"):
         _hex(run[key], 40)
     _hex(run["inputs"])
+    _hex(run["intent"])
+    _number(run["repository_id"], "repository ID")
+    _number(run["owner_id"], "owner ID")
     _number(run["run_id"], "run ID")
     _number(run["attempt"], "attempt")
     mode = run["mode"]

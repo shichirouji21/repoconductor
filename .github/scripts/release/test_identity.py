@@ -19,7 +19,7 @@ def sha(data):
 
 
 def run(mode="candidate", repository="fixture/candidate", number=11):
-    return dict(repository=repository, event="workflow_dispatch", mode=mode,
+    return dict(repository=repository, repository_id=101, owner_id=202, intent="8"*64, event="workflow_dispatch", mode=mode,
                 ref="refs/heads/master", run_id=number, attempt=1, tag="v2.0.0",
                 source="1"*40, tree="2"*40, tooling="3"*40, inputs="4"*64,
                 tag_object="a"*40 if mode == "attach" else None,

@@ -1,0 +1,42 @@
+{
+  "repository": "jdx/mise",
+  "version": "2026.12.16",
+  "release_id": 495007931,
+  "published_at": "2026-12-23T18:13:07Z",
+  "tag_object": "18e525cd87357359483f01f588cca04c3493e7aa",
+  "source": "03cab07e3ed0360829d851617d263547d9898008",
+  "metadata": "https://api.github.com/repos/jdx/mise/releases/tags/v2026.12.16",
+  "checksums": "https://github.com/jdx/mise/releases/download/v2026.12.16/SHASUMS256.txt",
+  "checksums_sha256": "b6ed5b40fdd98b1ce4a1073b9beb0933052abc9fbe1b5a294265dd53d2d2c0fe",
+  "provenance": "The stable release asset digests matched the three uncompressed executable entries in SHASUMS256.txt. The release API and checksum file share the same upstream trust boundary. No signature or reproducible-build claim is made. Each job must verify the downloaded executable before starting it.",
+  "policy": "The pinned src/install_before.rs supplies the 24h default. src/backend/version_info.rs excludes a release whose publication timestamp equals the cutoff. Environment overrides are isolated from the unchanged command.",
+  "reviewed_source_sha256": {
+    "settings.toml": "4d4ee5b75d6f1e44b9d2c1686b581605abf86ddea35c543f096401861107ec09",
+    "src/backend/github.rs": "e111afddad47e0df9754adfa3eb41595b0365f2fdae89d2427bab4bfbf1a2ffd",
+    "src/backend/static_helpers.rs": "d9c9f894204374c83dca39a51214b9e848257f2db0b13a95b0b2d84d703177dd",
+    "src/backend/version_info.rs": "431839bb8c4a4b3ca957463216745173dc3bad970e1d7492c1f9c458404a8d9b",
+    "src/install_before.rs": "f8f4f46a1c5e5cc81baf86b59db684ecf4425c757f5cb164d0a152a2eead1c6f",
+    "src/toolset/install_state.rs": "cd55194c4bfd9f6ed7be9e9ec708015dda4d8f4d5295e88c35917e5e55f755e3",
+    "src/toolset/tool_version.rs": "3b4164a108a2c054e5577a44c91c27271286ba131d0927fe14b471aea9530272"
+  },
+  "assets": {
+    "linux-arm64": {
+      "name": "mise-v2026.12.16-linux-arm64",
+      "id": 929588486,
+      "size": 204351512,
+      "sha256": "2080b1cbac90a3a6304233138ef5387229c03da188a063cc1aa3ff02b532ce2f"
+    },
+    "linux-x64": {
+      "name": "mise-v2026.12.16-linux-x64",
+      "id": 929591912,
+      "size": 271184576,
+      "sha256": "18b1203efc742337a38bac69d0ad0e083ac1209c1f0f5ba63d69cce79d5cc3c5"
+    },
+    "macos-arm64": {
+      "name": "mise-v2026.12.16-macos-arm64",
+      "id": 929593141,
+      "size": 198245104,
+      "sha256": "a1dfc4c8035be4b7d49f7c059cc5a665c218076b190fd05bec1965667d598eea"
+    }
+  }
+}
