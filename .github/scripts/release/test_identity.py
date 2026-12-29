@@ -293,7 +293,7 @@ class IdentityTests(unittest.TestCase):
             witness,expected=d/"record.json",d/"run.json"
             expected.write_bytes(identity.encode(self.first))
             witness.write_bytes(identity.encode(record(self.first)))
-            cmd=[sys.executable,"-BS",str(Path(identity.__file__)),str(expected),str(witness),
+            cmd=[sys.executable,"-IBS",str(Path(identity.__file__)),str(expected),str(witness),
                  archives.digest(witness)]
             def check(ok):
                 p=subprocess.run(cmd,cwd=d,capture_output=True,stdin=subprocess.DEVNULL,timeout=4)

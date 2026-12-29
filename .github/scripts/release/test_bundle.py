@@ -75,7 +75,7 @@ class BundleTests(unittest.TestCase):
         record, expected = self.root/"record", self.root/"run"
         record.write_bytes(identity.encode(self.record))
         expected.write_bytes(identity.encode(self.run_info))
-        cmd = [sys.executable, "-BS", identity.__file__, str(expected), str(record),
+        cmd = [sys.executable, "-IBS", identity.__file__, str(expected), str(record),
                archives.digest(record), "--bundle", str(self.assets), "--work", str(self.scratch)]
         def check(ok):
             p = subprocess.run(cmd, capture_output=True, stdin=subprocess.DEVNULL, timeout=5)

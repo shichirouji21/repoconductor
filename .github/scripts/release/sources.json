@@ -1,0 +1,326 @@
+{
+  "alex-3.5.4.2.tar.gz": {
+    "kind": "haskell",
+    "scope": "all",
+    "sha256": "df481dc960e2c59a30395f7335031fd4ef8773b8a42894a4f2320e00ff474418",
+    "url": "https://hackage-content.haskell.org/package/alex-3.5.4.2.tar.gz"
+  },
+  "ansi-terminal-1.1.5.tar.gz": {
+    "kind": "haskell",
+    "scope": "all",
+    "sha256": "9cf083cef2e2ba88a425f132c8a82bfa931eb4b0c38232b2017f8fcea2e23073",
+    "url": "https://hackage-content.haskell.org/package/ansi-terminal-1.1.5.tar.gz"
+  },
+  "ansi-terminal-types-1.1.3.tar.gz": {
+    "kind": "haskell",
+    "scope": "all",
+    "sha256": "9fc9ce2157f1889bd99a4d22c9f1c64589590be0f797c3efe71c8fa17a11a689",
+    "url": "https://hackage-content.haskell.org/package/ansi-terminal-types-1.1.3.tar.gz"
+  },
+  "async-2.2.6.tar.gz": {
+    "kind": "haskell",
+    "scope": "all",
+    "sha256": "148571bc188003101241da6c49131d07324e63a88ed283a84def2e9694599619",
+    "url": "https://hackage-content.haskell.org/package/async-2.2.6.tar.gz"
+  },
+  "cabal-install-3.18.1.0-aarch64-apple-darwin.tar.xz": {
+    "kind": "tool",
+    "scope": "macos-arm64",
+    "sha256": "c06fad68405466d45c60ed99839725b777f1f970a520b9cebc3cbe5acd603102",
+    "url": "https://downloads.haskell.org/~cabal/cabal-install-3.18.1.0/cabal-install-3.18.1.0-aarch64-apple-darwin.tar.xz"
+  },
+  "cabal-install-3.18.1.0-aarch64-linux-unknown.tar.xz": {
+    "kind": "tool",
+    "scope": "linux-arm64",
+    "sha256": "b8333291622c0354d72adec64ccb19e13563264bae2c15c9e6657e7f9c1486e8",
+    "url": "https://downloads.haskell.org/~cabal/cabal-install-3.18.1.0/cabal-install-3.18.1.0-aarch64-linux-unknown.tar.xz"
+  },
+  "cabal-install-3.18.1.0-x86_64-linux-unknown.tar.xz": {
+    "kind": "tool",
+    "scope": "linux-x64",
+    "sha256": "c6385c155ff61f792dfed0e8c101004db63f8d8b556dd6c9838f81a012bf28a6",
+    "url": "https://downloads.haskell.org/~cabal/cabal-install-3.18.1.0/cabal-install-3.18.1.0-x86_64-linux-unknown.tar.xz"
+  },
+  "cmake-4.5.1-linux-aarch64.tar.gz": {
+    "kind": "tool",
+    "scope": "linux-arm64",
+    "sha256": "3bec208f11ed96c173032eeaf97937c54dd246acefee22acd7794a6b4e70d536",
+    "url": "https://github.com/Kitware/CMake/releases/download/v4.5.1/cmake-4.5.1-linux-aarch64.tar.gz"
+  },
+  "cmake-4.5.1-linux-x86_64.tar.gz": {
+    "kind": "tool",
+    "scope": "linux-x64",
+    "sha256": "83b71181fb62b4fe8f26067a9321448572e7a43bd04ff6c7f54a24c33698f16d",
+    "url": "https://github.com/Kitware/CMake/releases/download/v4.5.1/cmake-4.5.1-linux-x86_64.tar.gz"
+  },
+  "cmake-4.5.1-macos-universal.tar.gz": {
+    "kind": "tool",
+    "scope": "macos-arm64",
+    "sha256": "e1fb288543e4eb2a410e385ecebc64323bda51f0205782f2b094ccd5d572ca2d",
+    "url": "https://github.com/Kitware/CMake/releases/download/v4.5.1/cmake-4.5.1-macos-universal.tar.gz"
+  },
+  "colour-2.3.6.tar.gz": {
+    "kind": "haskell",
+    "scope": "all",
+    "sha256": "2cd35dcd6944a5abc9f108a5eb5ee564b6b1fa98a9ec79cefcc20b588991f871",
+    "url": "https://hackage-content.haskell.org/package/colour-2.3.6.tar.gz"
+  },
+  "curl-8.24.0.tar.xz": {
+    "kind": "native",
+    "scope": "linux",
+    "sha256": "fc2186817a3966cc99567da5d7284bcd5ed0538d654a634f666ebeeeebe4b174",
+    "url": "https://curl.se/download/curl-8.24.0.tar.xz"
+  },
+  "eudev-3.3.2.tar.gz": {
+    "kind": "native",
+    "scope": "linux",
+    "sha256": "82730f91d0e1fb6ba099f90420fae9ac7e9b3a39963658e05c544d96ca2ae7e1",
+    "url": "https://codeload.github.com/eudev-project/eudev/tar.gz/refs/tags/v3.3.2"
+  },
+  "expat-2.11.0.tar.xz": {
+    "kind": "native",
+    "scope": "linux",
+    "sha256": "61e7614b602201c28a189dafee78f5bceaee192bbde46a930752ff09cf5542fa",
+    "url": "https://github.com/libexpat/libexpat/releases/download/R_2_11_0/expat-2.11.0.tar.xz"
+  },
+  "ghc-9.10.3-aarch64-apple-darwin.tar.xz": {
+    "kind": "tool",
+    "scope": "macos-arm64",
+    "sha256": "9f50ddd87be5cb994c719402778d6c7fdd341934fd4fbc0fcc3ecb40d49f860c",
+    "url": "https://downloads.haskell.org/ghc/9.10.3/ghc-9.10.3-aarch64-apple-darwin.tar.xz"
+  },
+  "ghc-9.10.3-aarch64-deb11-linux.tar.xz": {
+    "kind": "tool",
+    "scope": "linux-arm64",
+    "sha256": "052789dfe7f6fba6dc3822de0da272e8a5bd358c37adae17d8e82cff39bc1008",
+    "url": "https://downloads.haskell.org/ghc/9.10.3/ghc-9.10.3-aarch64-deb11-linux.tar.xz"
+  },
+  "ghc-9.10.3-src.tar.xz": {
+    "kind": "boot",
+    "scope": "all",
+    "sha256": "d266864b9e0b7b741abe8c9d6a790d7c01c21cf43a1419839119255878ebc59a",
+    "url": "https://downloads.haskell.org/~ghc/9.10.3/ghc-9.10.3-src.tar.xz"
+  },
+  "ghc-9.10.3-x86_64-ubuntu20_04-linux.tar.xz": {
+    "kind": "tool",
+    "scope": "linux-x64",
+    "sha256": "b6200c32a56f26f5d2ff77c92481a47a53bb3d43cbc82b59a997aed2ad5fd937",
+    "url": "https://downloads.haskell.org/ghc/9.10.3/ghc-9.10.3-x86_64-ubuntu20_04-linux.tar.xz"
+  },
+  "git-2.56.1.tar.xz": {
+    "kind": "native",
+    "scope": "all",
+    "sha256": "f0b0bf89264b9bd2e1c640363e7529643989da76281600473c50745cd34a607f",
+    "url": "https://www.kernel.org/pub/software/scm/git/git-2.56.1.tar.xz"
+  },
+  "gmp-6.3.0.tar.xz": {
+    "kind": "native",
+    "scope": "all",
+    "sha256": "a3c2b80201b89e68616f4ad30bc66aee4927c3ce50e33929ca819d5c43538898",
+    "url": "https://mirrors.dotsrc.org/gnu/gmp/gmp-6.3.0.tar.xz"
+  },
+  "gnutls-3.8.14.tar.xz": {
+    "kind": "native",
+    "scope": "linux",
+    "sha256": "7e2d258071f5db9620aa7ff34259331d004f7beafa3eb18560cfaf60acfbf02a",
+    "url": "https://www.gnupg.org/ftp/gcrypt/gnutls/v3.8/gnutls-3.8.14.tar.xz"
+  },
+  "gperf-3.3.tar.gz": {
+    "kind": "tool",
+    "scope": "linux",
+    "sha256": "fd87e0aba7e43ae054837afd6cd4db03a3f2693deb3619085e6ed9d8d9604ad8",
+    "url": "https://mirrors.dotsrc.org/gnu/gperf/gperf-3.3.tar.gz"
+  },
+  "happy-2.1.7.tar.gz": {
+    "kind": "haskell",
+    "scope": "all",
+    "sha256": "9e390f0ab082d11d46598f6215b2f6e8253059721860f81082409091532d7e2a",
+    "url": "https://hackage-content.haskell.org/package/happy-2.1.7.tar.gz"
+  },
+  "happy-lib-2.1.7.tar.gz": {
+    "kind": "haskell",
+    "scope": "all",
+    "sha256": "f625b2c4a3f2b5fafa3c560fa8757502cc8de83d9a84c2692fc943380900f269",
+    "url": "https://hackage-content.haskell.org/package/happy-lib-2.1.7.tar.gz"
+  },
+  "hashable-1.5.1.0.tar.gz": {
+    "kind": "haskell",
+    "scope": "all",
+    "sha256": "ed0b7c10ce92c9ffe45420dadc38c6d39db486ff3633ff13567cc9f75f79b112",
+    "url": "https://hackage-content.haskell.org/package/hashable-1.5.1.0.tar.gz"
+  },
+  "keyutils-1.6.3.tar.gz": {
+    "kind": "native",
+    "scope": "linux",
+    "sha256": "a61d5706136ae4c05bd48f86186bcfdbd88dd8bd5107e3e195c924cfc1b39bb4",
+    "url": "https://git.kernel.org/pub/scm/linux/kernel/git/dhowells/keyutils.git/snapshot/keyutils-1.6.3.tar.gz"
+  },
+  "krb5-1.22.3.tar.gz": {
+    "kind": "native",
+    "scope": "linux",
+    "sha256": "fe90af8441ad9fa9b064b8e53077cefb782a96f8a68276b031dc54af1789ff0b",
+    "url": "https://kerberos.org/dist/krb5/1.22/krb5-1.22.3.tar.gz"
+  },
+  "libcbor-0.14.1.tar.gz": {
+    "kind": "native",
+    "scope": "all",
+    "sha256": "a8f3aa5c75a4e1e2c639a4928036a3a53fd1682037033db0964935965bd5f5da",
+    "url": "https://codeload.github.com/PJK/libcbor/tar.gz/refs/tags/v0.14.1"
+  },
+  "libffi-3.8.3.tar.gz": {
+    "kind": "native",
+    "scope": "linux",
+    "sha256": "ec4eced49619165c5a18a66b00a0a501250e74eb1b0e7b6547c8beabf95a98e2",
+    "url": "https://github.com/libffi/libffi/releases/download/v3.8.3/libffi-3.8.3.tar.gz"
+  },
+  "libfido2-1.17.0.tar.gz": {
+    "kind": "native",
+    "scope": "all",
+    "sha256": "c1012c8871d71b65872fd5ff1a9d6b0838a55683a03e85ba97479ce57129c736",
+    "url": "https://developers.yubico.com/libfido2/Releases/libfido2-1.17.0.tar.gz"
+  },
+  "libidn2-2.3.8.tar.gz": {
+    "kind": "native",
+    "scope": "linux",
+    "sha256": "f557911bf6171621e1f72ff35f5b1825bb35b52ed45325dcdee931e5d3c0787a",
+    "url": "https://mirrors.dotsrc.org/gnu/libidn/libidn2-2.3.8.tar.gz"
+  },
+  "libpsl-0.23.3.tar.gz": {
+    "kind": "native",
+    "scope": "linux",
+    "sha256": "6ae8b6bd4d8632ca0808f496d490f92adf27fee1b4747505ee1a1f2d42a278b9",
+    "url": "https://codeload.github.com/rockdaboot/libpsl/tar.gz/refs/tags/0.23.3"
+  },
+  "libtasn1-4.21.0.tar.gz": {
+    "kind": "native",
+    "scope": "linux",
+    "sha256": "1d8a444a223cc5464240777346e125de51d8e6abf0b8bac742ac84609167dc87",
+    "url": "https://mirrors.dotsrc.org/gnu/libtasn1/libtasn1-4.21.0.tar.gz"
+  },
+  "libunistring-1.4.2.tar.gz": {
+    "kind": "native",
+    "scope": "linux",
+    "sha256": "e82664b170064e62331962126b259d452d53b227bb4a93ab20040d846fec01d8",
+    "url": "https://mirrors.dotsrc.org/gnu/libunistring/libunistring-1.4.2.tar.gz"
+  },
+  "meson-1.12.1.tar.gz": {
+    "kind": "tool",
+    "scope": "linux",
+    "sha256": "64731a3a08ae94837e480f866cb1a2be9b12b9010899317f1db097ce5281a52a",
+    "url": "https://codeload.github.com/mesonbuild/meson/tar.gz/refs/tags/1.12.1"
+  },
+  "musl-1.2.6.tar.gz": {
+    "kind": "reference",
+    "scope": "linux",
+    "sha256": "d585fd3b613c66151fc3249e8ed44f77020cb5e6c1e635a616d3f9f82460512a",
+    "url": "https://musl.libc.org/releases/musl-1.2.6.tar.gz"
+  },
+  "nettle-3.10.2.tar.gz": {
+    "kind": "native",
+    "scope": "linux",
+    "sha256": "fe9ff51cb1f2abb5e65a6b8c10a92da0ab5ab6eaf26e7fc2b675c45f1fb519b5",
+    "url": "https://mirrors.dotsrc.org/gnu/nettle/nettle-3.10.2.tar.gz"
+  },
+  "nghttp2-1.71.0.tar.bz2": {
+    "kind": "native",
+    "scope": "linux",
+    "sha256": "22555ed7f1ca80b7cd76659ed2dbaa041242d1dbfb2c15f88efe4d93ae953537",
+    "url": "https://github.com/nghttp2/nghttp2/releases/download/v1.71.0/nghttp2-1.71.0.tar.bz2"
+  },
+  "ninja-1.13.2.tar.gz": {
+    "kind": "tool",
+    "scope": "linux",
+    "sha256": "974d6b2f4eeefa25625d34da3cb36bdcebe7fbce40f4c16ac0835fd1c0cbae17",
+    "url": "https://codeload.github.com/ninja-build/ninja/tar.gz/refs/tags/v1.13.2"
+  },
+  "openssh-10.6p2.tar.gz": {
+    "kind": "native",
+    "scope": "all",
+    "sha256": "9ae44872090cf2f06b3cf9ff147e7f16f309671340763ed2f99248398ae29d5b",
+    "url": "https://cdn.openbsd.org/pub/OpenBSD/OpenSSH/portable/openssh-10.6p2.tar.gz"
+  },
+  "openssl-3.5.10.tar.gz": {
+    "kind": "native",
+    "scope": "all",
+    "sha256": "809c73022dfbda5dc7c6c6908cb838d59cbbace61c02f4e6b5cbf0b3c456ca03",
+    "url": "https://github.com/openssl/openssl/releases/download/openssl-3.5.10/openssl-3.5.10.tar.gz"
+  },
+  "optparse-applicative-0.18.1.0.tar.gz": {
+    "kind": "haskell",
+    "scope": "all",
+    "sha256": "63811ab4fd26e829b8868364325a88be3acc79819f5bb5005b2dd3b961ecc491",
+    "url": "https://hackage-content.haskell.org/package/optparse-applicative-0.18.1.0.tar.gz"
+  },
+  "p11-kit-0.26.5.tar.xz": {
+    "kind": "native",
+    "scope": "linux",
+    "sha256": "f2cc09111e44bf3fea58f023180b33acea90aa82d042d6fbb623fbc5ba033bb7",
+    "url": "https://github.com/p11-glue/p11-kit/releases/download/0.26.5/p11-kit-0.26.5.tar.xz"
+  },
+  "patchelf-0.19.3.tar.bz2": {
+    "kind": "tool",
+    "scope": "linux",
+    "sha256": "20dbe23e9dbc4ad769078a867ad002c04297a069ff93c95fb72242dd55d4dd6f",
+    "url": "https://github.com/NixOS/patchelf/releases/download/0.19.3/patchelf-0.19.3.tar.bz2"
+  },
+  "pkgconf-2.5.1.tar.gz": {
+    "kind": "tool",
+    "scope": "all",
+    "sha256": "79721badcad1987dead9c3609eb4877ab9b58821c06bdacb824f2c8897c11f2a",
+    "url": "https://github.com/pkgconf/pkgconf/archive/refs/tags/pkgconf-2.5.1.tar.gz"
+  },
+  "prettyprinter-1.7.1.tar.gz": {
+    "kind": "haskell",
+    "scope": "all",
+    "sha256": "5e6ea6903114fa118fcc359633dfb7ecddecb92c06c853d02a77b72b251f0b45",
+    "url": "https://hackage-content.haskell.org/package/prettyprinter-1.7.1.tar.gz"
+  },
+  "prettyprinter-ansi-terminal-1.1.3.tar.gz": {
+    "kind": "haskell",
+    "scope": "all",
+    "sha256": "813739308ad6050620578994effe21058a170a341716acf52573fae42b5b1db3",
+    "url": "https://hackage-content.haskell.org/package/prettyprinter-ansi-terminal-1.1.3.tar.gz"
+  },
+  "psl.tar.gz": {
+    "kind": "native",
+    "scope": "linux",
+    "sha256": "69bc8c4220a44444e5b81dc491b11b62023d10bf320d0fb06149146a1ad98233",
+    "url": "https://codeload.github.com/publicsuffix/list/tar.gz/5859c65f0bb9644f1e1c885281644491d08fd776"
+  },
+  "sed-4.10.tar.xz": {
+    "kind": "tool",
+    "scope": "macos-arm64",
+    "sha256": "b8e72182b2ec96a3574e2998c47b7aaa64cc20ce000d8e9ac313cc07cecf28c7",
+    "url": "https://mirrors.dotsrc.org/gnu/sed/sed-4.10.tar.xz"
+  },
+  "toml-parser-2.0.2.0.tar.gz": {
+    "kind": "haskell",
+    "scope": "all",
+    "sha256": "9e8b5ee5eea9bea2441732347839a8e32e98789055a621f55a72c2df7a8de1a8",
+    "url": "https://hackage-content.haskell.org/package/toml-parser-2.0.2.0.tar.gz"
+  },
+  "toybox-0.8.15.tar.gz": {
+    "kind": "native",
+    "scope": "all",
+    "sha256": "52452b68a6cf50f9a9728b0f844b03c4dd1f70463675b202e6cf0475bda3934f",
+    "url": "https://codeload.github.com/landley/toybox/tar.gz/refs/tags/0.8.15"
+  },
+  "transformers-compat-0.7.2.tar.gz": {
+    "kind": "haskell",
+    "scope": "all",
+    "sha256": "b62c7304c9f3cbc9463d0739aa85cb9489f217ea092b9d625d417514fbcc9d6a",
+    "url": "https://hackage-content.haskell.org/package/transformers-compat-0.7.2.tar.gz"
+  },
+  "unordered-containers-0.2.20.1.tar.gz": {
+    "kind": "haskell",
+    "scope": "all",
+    "sha256": "708a60513d6da61e09b60b9a486106af703a889b5b43472a27c3b60bf35246ab",
+    "url": "https://hackage-content.haskell.org/package/unordered-containers-0.2.20.1.tar.gz"
+  },
+  "zlib-1.4.tar.gz": {
+    "kind": "native",
+    "scope": "linux",
+    "sha256": "02dd159783677a749c04adbdd02b55b8a2bcc7e054f51b76b549199a916ad584",
+    "url": "https://github.com/madler/zlib/releases/download/v1.4/zlib-1.4.tar.gz"
+  }
+}
