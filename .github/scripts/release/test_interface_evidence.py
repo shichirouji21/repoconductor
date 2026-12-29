@@ -348,6 +348,14 @@ class Interfaces(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.collect()
 
+    def test_generated_boundary(self):
+        for path in (*evidence.TEMPLATES, evidence.PATHS):
+            for name in (b"System.Posix", b"System.Process.CommunicationHandle", b"GModule", b"simdutf"):
+                altered = self.generated[path] + b"\nimport " + name + b"\n"
+                with self.subTest(path=path, name=name), patch.dict(self.generated, {path: altered}), \
+                        self.assertRaisesRegex(ValueError, "generated source route"):
+                    self.collect()
+
     def test_authentication_and_metadata_order(self):
         value = self.collect()
         copied = deepcopy(value)

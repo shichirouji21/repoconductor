@@ -39,6 +39,7 @@ OMIT = set("""license copyright maintainer author stability homepage package-url
     description category haddock-interfaces haddock-html""".split())
 TEMPLATES = {"Lexer.hs": ("alex", "data/AlexTemplate.hs"), "Parser.hs": ("happy-lib", "data/HappyTemplate.hs")}
 PATHS = "Paths_repoconductor.hs"
+GENERATED_MARKERS = (*SENSITIVE, "System.Posix", "SystemziPosix", routes.COMM, "SystemziProcessziCommunicationHandle")
 
 
 def _need(ok, message):
@@ -455,6 +456,13 @@ def _gmp_table(data):
 
 def _generated(generated):
     result = {k: _record(data) for k, data in generated.items() if type(data) is bytes}
+    # alex can depend on unix without being linked. Its emitted source,
+    # including the copied template, must be checked in its own right.
+    for path in (*TEMPLATES, PATHS):
+        body = generated[path].lower()
+        counts = {name: body.count(name.lower().encode()) for name in GENERATED_MARKERS}
+        _need(not any(counts.values()), "unresolved generated source route")
+        result[path]["exclusions"] = counts
     for path, (_, template) in TEMPLATES.items():
         data = generated[path]
         for _, name in TEMPLATES.values():
@@ -479,6 +487,8 @@ def _check_generated(rows, target, units, source_files, source_root):
     if target == audit.MAC:
         names.add("required.o")
     identity._fields(rows, names, "generated source evidence")
+    for path in (*TEMPLATES, PATHS):
+        _same(rows[path]["exclusions"], dict.fromkeys(GENERATED_MARKERS, 0), "generated source route")
     registry = embedded._registry(target)
     _same(source_files, {name: entry["files"] for name, entry in registry.items()}, "wrong embedded inputs")
     if source_root is not None:
@@ -487,7 +497,7 @@ def _check_generated(rows, target, units, source_files, source_root):
                 embedded._source(source_root, package, path, digest)
     for name, (package, path) in TEMPLATES.items():
         row, template = rows[name], rows[path]
-        _check_record(row, "module", "template", "line", "lines", "offset", "prefix", "suffix")
+        _check_record(row, "module", "template", "line", "lines", "offset", "prefix", "suffix", "exclusions")
         _check_record(template)
         _need(row["module"] == "Toml.Syntax." + name[:-3] and row["template"] == path and
               template["sha256"] == source_files[package][path], "unverified generator or template")
@@ -504,7 +514,7 @@ def _check_generated(rows, target, units, source_files, source_root):
             _need(len(raw) == template["size"] and row["line"] + raw.count(b"\n") <= row["lines"],
                   "template extent mismatch")
     paths = rows[PATHS]
-    _check_record(paths, "module", "version", "line")
+    _check_record(paths, "module", "version", "line", "exclusions")
     identity._number(paths["line"], "generated version line", paths["size"])
     version = units[audit.APP]["pkg-version"].replace(".", ",")
     _need(paths["module"] == "Paths_repoconductor" and paths["version"] == f"Version [{version}] []",
