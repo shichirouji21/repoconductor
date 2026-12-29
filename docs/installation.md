@@ -25,7 +25,9 @@ Two conditions can stop built-in Git jobs before the first status check.
 - A colon in the resolved installation path splits Git’s helper search path. Move the whole installation to a path without a colon. Spaces and apostrophes work. This restriction does not apply to repository names or locations.
 - A nonempty `GIT_EXEC_PATH` must match the resolved `libexec/git-core` directory exactly. RepoConductor rejects even a different spelling of the same path. Leave the variable unset or empty. To unset it for one invocation, run `env -u GIT_EXEC_PATH repoconductor`.
 
-Git puts its private helpers first when it starts child processes. Your own hooks, signing tools and credential helpers still need to be available. Manual and lazygit inherit the dashboard’s original environment. If you type `git` in Manual, your shell must be able to find it.
+Git puts its private helpers first when it starts child processes. Your hooks, signing tools and credential helpers must be reachable by their configured command or on your original `PATH`. If a helper is installed only in another Git’s private directory, you may need to give its full path. Manual and lazygit inherit the dashboard’s original environment. If you type `git` in Manual, your shell must be able to find it.
+
+The archive’s Git reads `/etc/gitconfig` by default. It honors `GIT_CONFIG_SYSTEM` and `GIT_CONFIG_NOSYSTEM`. Another Git installation can use a different system file or [HTTPS library](git-actions.md#https-in-the-archive). If you need that Git for built-in jobs, use the [Nix package](#declarative-nix) or [build from a checkout](#from-a-checkout) and put it on your `PATH`.
 
 ## Imperative (mise)
 

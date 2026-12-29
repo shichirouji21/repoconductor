@@ -109,6 +109,17 @@ A hook or helper can still use your shell’s terminal during this check. Fetchi
 
 If you need to type a response, run Git in a shell or use the lazygit action.
 
+### HTTPS in the archive
+
+The [archive’s Git](installation.md#git-in-the-archive) uses Apple’s system libcurl on macOS and a private libcurl with GnuTLS on Linux. Available TLS backends, ciphers and certificate stores can differ from those of Git in your shell.
+
+- On macOS, the system library determines the choices. On the Mac used for development, libcurl accepted `openssl` and `secure-transport` and reported `/etc/ssl/cert.pem` as its default CA file. The active backend can also use Apple’s trust services.
+- The Linux archive build targets `gnutls` and the system CA bundle at `/etc/ssl/certs/ca-certificates.crt`. A distribution that stores its certificates elsewhere may require an explicit CA file.
+
+If Git reports `Unsupported SSL backend`, check [`http.sslBackend`](https://git-scm.com/docs/git-config), including settings for the remote’s URL. An explicit `openssl` choice cannot select GnuTLS. RepoConductor leaves the setting in place. The separate [`CURL_SSL_BACKEND` environment preference](https://curl.se/libcurl/c/libcurl-env.html) only chooses among backends in a multi-backend build. An unavailable preference can leave libcurl using its default.
+
+To supply a trusted CA file, use `http.sslCAInfo` or `GIT_SSL_CAINFO`. For a certificate directory, use `http.sslCAPath` or `GIT_SSL_CAPATH` where the backend supports it. The environment values override the corresponding Git settings. Keep certificate verification enabled.
+
 ### SSH in the archive
 
 The [v2 archive](installation.md#git-in-the-archive) uses portable OpenSSH by default. Vendor-specific settings such as Apple’s `UseKeychain` can cause it to reject your SSH configuration. RepoConductor leaves your settings alone and won’t switch clients automatically.
