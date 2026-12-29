@@ -20,7 +20,7 @@ A question mark in the Tag column can mean the labels are unavailable. Check the
 
 ## Review old labels
 
-**Close older versions before you edit.** They can rewrite the file on startup and destroy converted records. Check which build you use. This change is unreleased and the version number alone cannot identify it.
+**Close older versions before you edit.** They can rewrite the file on startup and destroy converted records. Check the executable your shell selects with `repoconductor --version`. The published v1.4.0 predates this format, although some development builds with the new format also reported `1.4.0`.
 
 1. Open the intended directory with the command above. Opening, filtering and reviewing leave the file alone. A missing file means no labels.
 2. Press `t`, then `v`. If several repositories are selected, enter the number from the dashboard’s `#` column. Filtering keeps the original numbers. Only numbers in the displayed selection can open a review. Check the original keys, resolved directory and ordered labels. For instance, `["a|b"]` is one label and `["a","b"]` is two. `[]` and `[""]` differ too.

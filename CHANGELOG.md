@@ -1,4 +1,9 @@
 ## Unreleased
+
+## 2.0.0
+
+### Dashboard and discovery
+
 * Number repositories once per scan. Use `d` for Details and `j` for the [Manual Journal](docs/manual.md) from the same menu. Both views support paging and preserve notices
 * Keep the last three Manual invocations in memory. Show a short summary on the dashboard and retain failures and warnings separately
 * Discard early input at menus and text prompts. Keep the original scan numbers in filtered tag review
@@ -8,9 +13,15 @@
 * Diagnose an unusable literal `~` or `~/` path and exit unsuccessfully. Keep using a real literal directory
 * Remove the unused Windows implementation. The supported systems are macOS and Linux
 * Explain [how to recover](README.md#if-the-terminal-stops-echoing) if external SIGTERM leaves echo and line input off
+
+### Local tags and migration
+
 * Read local tags without changing the file. Serialize edits across windows and publish complete files by atomic replacement
 * Bind labels to working directories and review old records with `t` then `v`. Conversion saves a backup. Older builds can overwrite the new format, so close them before editing
 * Exclude unresolved rows from tag filters and refuse tag-filtered work when a directory changes. See [Local tags and recovery](docs/tags.md)
+
+### Status and selection
+
 * Add a `Status` column. `ok` now appears only after a successful status of a clean branch that is in sync with its upstream, as last fetched, and has no unfinished operation. Other states are named, such as `no upstream`, `detached`, `merge` or `not read`
 * Mark a row as `stale` when its status fails, and keep the last reading. A repository whose status never succeeded reads `failed`
 * Dirty shows every repository that is not `ok`, so bulk actions under Dirty can reach more repositories than before. A line after `a` and `t` says how many are selected
@@ -19,6 +30,9 @@
 * A status, Fetch, Pull and Switch are refused where Git would work on a different repository than the selected one. Pull and Switch no longer run where `core.worktree` names another directory
 * Keep action and status failures visible by repository after refresh, with bounded output from both streams and a Details view
 * Run Manual input as a noninteractive shell command and show its output. Use the explicit lazygit action for interactive work
+
+### Credentials, concurrency and failures
+
 * Run built-in Git without a terminal and without passing on `GPG_TTY`, so it can no longer ask for a password behind the dashboard. Use a credential helper, an SSH agent or, for signed commits, the agent of the signing program. An action does not start if a setting tells Git to prompt or to write a trace, also in a submodule that Git could contact. SSH commands from your settings are left alone, those of submodules included. See [Running Git in many repositories](docs/git-actions.md)
 * Do not run jobs together that could write to the same local repository: linked worktrees, submodules, and a push into another selected repository. Others run at the same time, up to `--jobs`
 * Stop a job if its directory, checked-out branch, packed branches or Git settings changed after Git was asked and before it writes. Commit & Push also checks the commits of the branch and its upstream, the push addresses and, until the commit, the index
@@ -26,6 +40,9 @@
 * End with a report and exit status 1 if a failed Git may have left a process running, or if the terminal can no longer be used
 * Hide passwords, queries and fragments of addresses in the output of every built-in action
 * Discard keys typed while working before reading the next main menu command
+
+### Commit & Push
+
 * Handle incomplete Git input and output explicitly during Commit & Push so lost diagnostics do not obscure a known outcome
 * Commit & Push shows a preview with every repository it would change and every path of each new commit, counts the existing local commits that go out with it, and waits for a fresh `y` before staging, committing or pushing
 * On Linux, Commit & Push takes an answer only after the terminal has replied that it received the question, and refuses to publish if no reply comes
@@ -36,7 +53,10 @@
 * Commit & Push reads each repository again before changing it and checks a new commit before pushing it
 * Commit & Push reports the outcome for each repository, and the report stays through view changes until the next ordinary menu key
 * Commit & Push no longer runs from a manual command that starts with `git commit-and-push`
-* Add a test suite: `cabal test`
+
+### Verification
+
+* Run the new test suite with `cabal test`
 
 ## 1.4.0
 * Support multi-term name, branch, and tag filters by splitting filter text on spaces and requiring every term to match

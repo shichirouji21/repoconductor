@@ -2,8 +2,8 @@
 
 # RepoConductor
 
-[![Version 1.4.0](https://img.shields.io/badge/version-1.4.0-blue)](CHANGELOG.md#unreleased)
-[![License](https://img.shields.io/badge/license-BSD--2--Clause-green)](LICENSE)
+[![Version 2.0.0](https://img.shields.io/badge/version-2.0.0-blue)](CHANGELOG.md#200)
+[![BSD-2-Clause](https://img.shields.io/badge/license-BSD--2--Clause-green)](LICENSE)
 
 **Check many Git repositories from one terminal and run commands in the ones you choose.**
 
@@ -34,13 +34,15 @@ You need Git on `PATH` and an interactive terminal. Install `lazygit` if you wan
 - **macOS** on Apple Silicon (ARM64)
 - **Linux** on x86-64 and ARM64
 
+RepoConductor v2.0.0 discontinues support for Intel Macs.
+
 ## 📦 Install
 
-The [current source](CHANGELOG.md#unreleased) and the older published v1.4.0 binary both report `1.4.0`. The binary predates the new dashboard and tag format.
+The v1.4.0 download predates the numbered dashboard and the new tag format. Check which executable your shell finds with `repoconductor --version`.
 
 ### Imperative (mise)
 
-Portable archives are planned for a later release. There’s no verified mise download for this source yet.
+The archive installation requires the [v2.0.0 release](https://github.com/shichirouji21/RepoConductor/releases). Until the matching archive appears there, use a checkout or pin the Nix input to the source you want.
 
 ### Declarative (Nix)
 
@@ -92,7 +94,7 @@ ignored_paths = [
 In this scan of `~/work`, `project` has a local change and `website` is one commit ahead.
 
 ```text
-[RepoConductor] (v1.4.0)
+[RepoConductor] (v2.0.0)
 
 # Name    Branch Status      <-   ->   M    Job   Tag
 

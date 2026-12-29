@@ -1,12 +1,16 @@
 # Installing RepoConductor
 
-Choose a build by its source revision. The current checkout and the older published v1.4.0 binary both report `1.4.0`. The [Unreleased changes](../CHANGELOG.md#unreleased) include the numbered dashboard, Manual Journal, discovery settings and new tag format.
+[RepoConductor 2.0.0](../CHANGELOG.md#200) includes the numbered dashboard, Manual Journal, discovery settings and new tag format. The v1.4.0 download predates those changes. Run `repoconductor --version` to check the executable your shell selects. For this release it prints
+
+```text
+repoconductor 2.0.0
+```
 
 **Close older copies before editing tags.** Starting an older build can overwrite converted labels. Read the [tag recovery instructions](tags.md#recover-without-losing-later-edits) before switching builds.
 
 ## Systems and dependencies
 
-RepoConductor supports macOS on Apple Silicon (`aarch64-darwin`) and Linux on x86-64 (`x86_64-linux`) and ARM64 (`aarch64-linux`). The current flake no longer publishes outputs for Intel Macs.
+RepoConductor supports macOS on Apple Silicon (`aarch64-darwin`) and Linux on x86-64 (`x86_64-linux`) and ARM64 (`aarch64-linux`). RepoConductor discontinued Intel macOS support with v2.0.0.
 
 Use an interactive terminal and put Git on `PATH`, including when you use the Nix package. The interactive lazygit action also needs the `lazygit` executable. For private remotes, [set up credentials](git-actions.md#signing-in) before starting. Built-in Git jobs run without a terminal.
 
@@ -14,7 +18,7 @@ Choose a [trusted working directory](status.md#choosing-a-root). Without a path 
 
 ## Imperative (mise)
 
-Portable archives are planned for a later release. There’s no verified mise download for the current source yet. To use it now, build a checkout or select a Nix input that includes the changes.
+Archive installation depends on publication of the [v2.0.0 release](https://github.com/shichirouji21/RepoConductor/releases). If you don’t see an archive for your platform, use a checkout or select a Nix input that includes the changes.
 
 ## Declarative (Nix)
 

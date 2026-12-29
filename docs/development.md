@@ -44,7 +44,7 @@ python3 ci/verify.py --keep
 
 Allow ten minutes or more for these steps.
 
-1. Build the program and the test suite from scratch in a temporary directory. The log must show GHC compiling both entry points. Project warnings fail the build.
+1. Check the version and release notes, then build the program and the test suite from scratch in a temporary directory. The log must show GHC compiling both entry points. Project warnings fail the build.
 2. Check `--version`, `--help` and the refusal of an unknown option.
 3. Run the whole suite against that build. Repeat the timing-sensitive tests and two cases that each failed once for an unknown reason (a merge and a push to two addresses).
 4. Compare the results with the list of tests. A test without a result, a skipped test or a result that is not on the list is a failure.
@@ -62,6 +62,7 @@ You need:
 - A Git that knows the reftable format and `git refs migrate`. The script tries both before it builds anything.
 - Python 3.9 or later. The development shell doesn’t supply it, so check that your system provides it.
 - The locale `en_US.UTF-8`, on Linux also `C.UTF-8`.
+- For the writer tests, Linux headers and a kernel with `pidfd_open` and polling on process descriptors, or permission to watch a process exit with `EVFILT_PROC` and `NOTE_EXIT` on macOS. These checks distinguish an exited writer from a live one even while its process number is still visible. The installed program doesn’t require these test facilities.
 - The system's command-line tools in `/bin`, `/usr/bin`, `/sbin` and `/usr/sbin`, on macOS including `lsof`. The tests take their tools from there, and Git from your `PATH`.
 
 At the start of any run Cabal may contact its package servers to get Haskell packages. The build and the tests after that need no network.
@@ -157,6 +158,16 @@ Read the host from the previous package set (`prev`) when deciding which names t
 ## What this does not cover
 
 The tests use local Git remotes, synthetic credentials and a stand-in for lazygit. They don’t exercise live servers, real credentials, connection limits or stalled connections.
+
+## Checking a release version
+
+Run the version check from the repository root before a release build. Supply the intended tag even if it doesn’t exist yet.
+
+```bash
+python3 -B ci/check_version.py v2.0.0
+```
+
+The check compares the proposed tag with the Cabal version, badges, examples, changelog and test expectations. The executable and dashboard both read the version Cabal generates. Verify also checks their actual output.
 
 ## When you change something
 

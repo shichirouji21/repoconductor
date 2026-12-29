@@ -23,6 +23,9 @@ sys.dont_write_bytecode = True  # a CI job checks that its checkout stays as it 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import verify  # noqa: E402
 
+VERSION = "2.0.0"
+PROGRAM = f"repoconductor {VERSION}"
+
 caller = mock.patch.dict(os.environ)  # keeps the caller's environment and brings it back
 private = None
 handlers = {}
@@ -57,14 +60,14 @@ def tearDownModule():
 
 
 BUILD = """\
-Building executable 'repoconductor' for repoconductor-1.4.0...
+Building executable 'repoconductor' for repoconductor-{version}...
 [19 of 21] Compiling Taggy            ( app/Taggy.hs, build/Taggy.o )
 {exe}
 [21 of 21] Compiling Main             ( app/Main.hs, build/Main.o )
-Building test suite 'suite' for repoconductor-1.4.0...
+Building test suite 'suite' for repoconductor-{version}...
 {suite}
 [30 of 30] Compiling Main             ( test/Suite.hs, build/Main.o )
-"""
+""".replace("{version}", VERSION)
 
 
 def partial(name, line=114, within="splitOn delimiter = foldr"):
@@ -154,14 +157,14 @@ repoconductor
   terminal
     the executable under test:        OK (0.73s)
       /build/repoconductor
-      repoconductor 1.4.0, content {blob}
+      {program}, content {blob}
     Manual shell collisions
       "git switch topic":             OK (2.28s)
         unit: OK
       "git switch topic ":            {last} (2.29s)
 
 {end}
-""".replace("{blob}", "0" * 40)
+""".replace("{program}", PROGRAM).replace("{blob}", "0" * 40)
 CASES = ["repoconductor.unit.decision.a change: with a colon", "repoconductor.terminal.the executable under test",
          'repoconductor.terminal.Manual shell collisions."git switch topic"',
          'repoconductor.terminal.Manual shell collisions."git switch topic "']
@@ -229,7 +232,94 @@ class Inventory(unittest.TestCase):
         self.assertEqual(len(verify.chosen(full[1:])[1]), 1)
 
 
+class ReleaseVersion(unittest.TestCase):
+    """Run the prebuild check in a fresh process against a disposable input tree."""
+
+    def setUp(self):
+        tree = tempfile.TemporaryDirectory()
+        self.addCleanup(tree.cleanup)
+        self.root = pathlib.Path(tree.name)
+        for name in ("repoconductor.cabal", "CHANGELOG.md", "LICENSE", "README.md", "docs/installation.md",
+                     "docs/development.md", "app/Main.hs", "app/Static.hs", "ci/test_verify.py", "test/ConfigTests.hs"):
+            target = self.root / name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(verify.ROOT / name, target)
+
+    def invoke(self, *tags):
+        return subprocess.run([sys.executable, "-IB", verify.ROOT / "ci/check_version.py", "--source", self.root, *tags],
+                              stdin=subprocess.DEVNULL, capture_output=True, timeout=10)
+
+    def test_exact_release_input(self):
+        tag = "v" + VERSION
+        good = self.invoke(tag)
+        self.assertEqual((good.returncode, good.stdout, good.stderr), (0, (PROGRAM + "\n").encode(), b""))
+        for tags in [(), (tag, tag), ("",), (VERSION,), ("v1.0.0",), (tag + "\n",), (tag + "-rc1",),
+                     ("v" + "9" * 10000,), (b"\xff",)]:
+            answer = self.invoke(*tags)
+            self.assertNotEqual(answer.returncode, 0)
+            self.assertFalse(answer.stdout)
+        for tag in [None, 0, True, -1, 10**200, [], {}, float("inf"), -float("inf"), float("nan")]:
+            with self.assertRaises(ValueError):
+                verify.check_version.check(self.root, tag)
+
+    def test_drift_at_each_active_declaration(self):
+        for name, marker in [
+            ("repoconductor.cabal", "version: "), ("repoconductor.cabal", "license: "),
+            ("README.md", "![Version "), ("README.md", "/badge/version-"),
+            ("README.md", "/badge/license-"), ("README.md", "CHANGELOG.md#"),
+            ("README.md", "[RepoConductor] (v"), ("README.md", "v" + VERSION + " release"),
+            ("docs/installation.md", PROGRAM), ("docs/installation.md", "[RepoConductor " + VERSION),
+            ("docs/installation.md", "v" + VERSION + " release"),
+            ("docs/development.md", "ci/check_version.py v"), ("CHANGELOG.md", "## " + VERSION),
+            ("CHANGELOG.md", "## Unreleased"), ("ci/test_verify.py", 'VERSION = "' + VERSION),
+            ("test/ConfigTests.hs", PROGRAM), ("test/ConfigTests.hs", "[RepoConductor] (v"),
+            ("app/Main.hs", "showVersion version"), ("app/Static.hs", "showVersion version"),
+        ]:
+            path = self.root / name
+            original = path.read_text()
+            line = next(s for s in original.splitlines(keepends=True) if marker in s and not s.startswith("cabal-version:"))
+            for problem, replacement in [("changed", line.replace(marker, marker + "9", 1)),
+                                         ("missing", ""), ("duplicate", line + line)]:
+                with self.subTest(path=name, marker=marker, problem=problem):
+                    path.write_text(original.replace(line, replacement, 1))
+                    try:
+                        result = self.invoke("v" + VERSION)
+                        self.assertEqual(result.returncode, 1, result)
+                        self.assertIn(name.encode(), result.stderr)
+                        self.assertFalse(result.stdout)
+                    finally:
+                        path.write_text(original)
+
+    def test_unavailable_evidence_stops_verify_before_build(self):
+        file = self.root / "README.md"
+        for data in (b"", b"\xff", None):
+            if data is None:
+                file.unlink()
+            else:
+                file.write_bytes(data)
+            with verification("cat report\n") as (subject, _, _log), mock.patch.object(verify, "ROOT", self.root), \
+                    mock.patch.object(subject, "source", return_value={}), mock.patch.object(subject, "surroundings") as inspect, \
+                    mock.patch.object(subject, "build") as build:
+                with self.assertRaisesRegex(verify.Unusable, "version check failed"):
+                    subject.verify()
+                inspect.assert_not_called()
+                build.assert_not_called()
+
+
 class Programs(unittest.TestCase):
+    def test_version_requires_a_single_line_and_silent_success(self):
+        line = PROGRAM + "\n"
+        for out, err in [(line, ""), (line.rstrip(), ""), (line + "\n", ""), (" " + line, ""), (line, "warning\n")]:
+            with self.subTest(out=out, err=err), verification("cat report\n") as (subject, _, _log):
+                program = subject.place / "work" / "program"
+                program.write_text("#!/bin/sh\ncase $1 in\n"
+                                   f"--version) printf '%s' '{out}'; printf '%s' '{err}' >&2;;\n"
+                                   f"--help) echo '{' '.join(verify.OPTIONS_SHOWN)}';;\n"
+                                   "*) echo \"Invalid option \\`--no-such-option'\" >&2; exit 1;;\nesac\n")
+                program.chmod(0o755)
+                subject.program_itself(program, VERSION)
+                self.assertEqual(bool(subject.problems), (out, err) != (line, ""))
+
     def test_targets(self):
         elf, macho = b"\x7fELF\x02\x01" + bytes(12), b"\xcf\xfa\xed\xfe"
         self.assertEqual([verify.binary_target(elf + b"\x3e\0"), verify.binary_target(elf + b"\xb7\0"),
@@ -240,9 +330,9 @@ class Programs(unittest.TestCase):
                          ["darwin-aarch64", "linux-x86_64", "unknown-x86_64"])
 
     def test_the_program_that_was_driven(self):
-        self.assertEqual(verify.judge_identity(report(), "/build/repoconductor", "0" * 40, "repoconductor 1.4.0"), [])
+        self.assertEqual(verify.judge_identity(report(), "/build/repoconductor", "0" * 40, PROGRAM), [])
         for path, blob in (("/usr/bin/repoconductor", "0" * 40), ("/build/repoconductor", "1" * 40)):
-            self.assertEqual(len(verify.judge_identity(report(), path, blob, "repoconductor 1.4.0")), 1)
+            self.assertEqual(len(verify.judge_identity(report(), path, blob, PROGRAM)), 1)
 
 
 class Signals:
@@ -388,7 +478,7 @@ def verification(suite):
     with contextlib.redirect_stdout(io.StringIO()) as said:
         subject = verify.Verification(verify.arguments(["--threads", "1"]))
         program = subject.place / "work" / "program"
-        program.write_text("#!/bin/sh\necho repoconductor 1.4.0\n")
+        program.write_text(f"#!/bin/sh\necho {PROGRAM}\n")
         script = subject.place / "work" / "suite"
         script.write_text("#!/bin/sh\n" + suite)
         script.chmod(0o755)
@@ -397,7 +487,7 @@ def verification(suite):
             report().replace("/build/repoconductor", str(program)).replace("0" * 40, subject.record["program"]["git blob"]))
 
         def go(limit=30):
-            safe = subject.suite("Stand-in", "stand-in", script, program, "repoconductor 1.4.0", [], CASES, limit)
+            safe = subject.suite("Stand-in", "stand-in", script, program, PROGRAM, [], CASES, limit)
             return safe, [problem.replace("stand-in: ", "", 1) for problem in subject.problems]
         try:
             yield subject, go, said
@@ -597,7 +687,7 @@ case "$*" in *--list-tests*) cat names; exit 0;; esac
             work = subject.place / "work"
             (work / "names").write_text("".join(name + "\n" for name in CASES))
             with mock.patch.multiple(subject, source=lambda: {}, surroundings=lambda: None, build=lambda: (work / "program", work / "suite"),
-                                     program_itself=lambda _: "repoconductor 1.4.0"), \
+                                     program_itself=lambda _, declared: PROGRAM), \
                     mock.patch.multiple(verify, judge_inventory=lambda _: [], chosen=lambda names: (names, []), PATIENCE=0):
                 subject.options.suite_limit = 3 if total == 1980 else 1000
                 subject.ending = time.monotonic() + total

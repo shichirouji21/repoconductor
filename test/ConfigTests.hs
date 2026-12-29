@@ -279,7 +279,12 @@ arguments = withSandbox $ \box -> do
   write userHome ".config/repoconductor/config.toml" "unknown = 'PRIVATE'\n"
   err <- refused box userHome
   assertBool (show err) (isInfixOf "unsafe\\x1b\\n" err)
-  run ["--version"] >>= (@?= (ExitSuccess,"repoconductor 1.4.0\n",""))
+  run ["--version"] >>= (@?= (ExitSuccess,"repoconductor 2.0.0\n",""))
+  withProduct box ["--no-startup-refresh"] $ \terminal -> do
+    menu terminal
+    take 1 . C.lines <$> screen terminal >>= (@?= ["[RepoConductor] (v2.0.0)"])
+    send terminal "q"
+    waitExit terminal >>= (@?= ExitSuccess)
   (code,out,said) <- run ["--help"]
   (code,said) @?= (ExitSuccess,"")
   assertBool out (isInfixOf "--path" out)

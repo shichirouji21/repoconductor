@@ -31,6 +31,11 @@ import time
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 
+# An ordinary invocation must not leave a local import cache in a clean checkout.
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(ROOT / "ci"))
+import check_version  # noqa: E402
+
 # The groups of the suite and the least number of cases in each. Raise a number when cases are added; lowering one
 # means that coverage was given up. Two cases are about a question that the program asks the terminal on Linux only.
 LEAST_CASES = {"unit": 122, "dashboard decisions": 29, "status": 43, "sandbox": 233, "capture": 43,
@@ -665,13 +670,12 @@ class Verification:
             raise Unusable(f"machine, compiler and programs are not for the same platform: {sorted(targets)}")
         return paths
 
-    def program_itself(self, program):
+    def program_itself(self, program, declared):
         """The build record of the program and its answers on the command line."""
-        declared = re.search(r"^version: *(\S+)", (ROOT / "repoconductor.cabal").read_text(), re.MULTILINE)[1]
         version = f"repoconductor {declared}"
         self.record["program"] = {"version": version, "path": str(program), **digests(program)}
-        if self.ask(program, "--version") != version:
-            self.failed(f"--version is not {version!r}")
+        if self.answer(program, "--version") != (0, version + "\n", ""):
+            self.failed(f"--version must print exactly {version!r} and a newline, with no errors")
         shown = self.ask(program, "--help")
         self.failed(*(f"--help does not show {option}" for option in OPTIONS_SHOWN if option not in shown))
         status, out, err = self.answer(program, "--no-such-option")
@@ -711,9 +715,13 @@ class Verification:
 
     def verify(self):
         self.record["source"] = self.source()
+        try:
+            declared = check_version.check(ROOT)
+        except (OSError, ValueError) as problem:
+            raise Unusable(f"version check failed: {problem}") from problem
         self.surroundings()
         program, suite = self.build()
-        version = self.program_itself(program)
+        version = self.program_itself(program, declared)
         names = self.ask(*BOUNDED, suite, "--list-tests").splitlines()
         self.show("The cases of the suite", "\n".join(names))
         self.record["cases"] = dict(collections.Counter(map(group_of, names)))
