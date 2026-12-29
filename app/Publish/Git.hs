@@ -20,6 +20,7 @@ import Data.Char (toLower)
 import Data.IORef (newIORef, readIORef, writeIORef)
 import qualified Exclusions as X
 import qualified GitDirectory
+import qualified GitRuntime as Runtime
 import qualified Data.Map.Strict as Map
 import Data.Maybe (fromMaybe, isJust)
 import qualified Data.Set as Set
@@ -40,7 +41,7 @@ import Publish.Text (pathBytes)
 -- | The same executable and environment throughout Commit & Push. The
 -- diagnostic context belongs only to the repository whose plan was confirmed.
 data Git = Git
-  { program :: FilePath
+  { runtime :: Runtime.Runtime
   , variables :: Policy.Environment
   , original :: Policy.Environment
   , protectedAddresses :: [Address]
@@ -90,7 +91,8 @@ forAction how directory = do
   case either (const (Left "Cannot verify Git transport settings")) (Policy.policy (original how)) answer of
     Left trouble -> return (Left trouble)
     Right (useSSH, addresses) -> do
-      ready <- materialized (Policy.acting useSSH (variables how))
+      let command = if useSSH then Just (Runtime.sshWord (runtime how)) else Nothing
+      ready <- materialized (Policy.acting command (variables how))
       return (Right how { variables = ready, protectedAddresses = protectedAddresses how ++ addresses })
 
 -- | The question of 'forAction' about another repository that the job makes Git contact, answered from its settings.
@@ -145,7 +147,7 @@ withVariable name value how = how { variables = (name, value) : filter ((/= name
 -- | Git in a directory, with the environment of this acquisition.
 gitCommand :: Git -> FilePath -> [String] -> CreateProcess
 gitCommand how directory arguments =
-  (proc (program how) arguments) { cwd = Just directory, env = Just (variables how) }
+  (proc (Runtime.program (runtime how)) arguments) { cwd = Just directory, env = Just (variables how) }
 
 succeeded :: CommandResult -> Bool
 succeeded (Exited ExitSuccess _) = True
@@ -228,18 +230,23 @@ openGit :: IO (Either Trouble Git)
 openGit = openScoped X.none
 
 openScoped :: X.Rules -> IO (Either Trouble Git)
-openScoped rules = getEnvironment >>= acquire rules "git"
+openScoped rules = getEnvironment >>= acquire rules Runtime.installed
 
 openGitIn :: FilePath -> [(String, String)] -> IO (Either Trouble Git)
-openGitIn = acquire X.none
+openGitIn name = acquire X.none (Runtime.External name)
 
-acquire :: X.Rules -> FilePath -> [(String,String)] -> IO (Either Trouble Git)
-acquire rules executable inherited = do
+acquire :: X.Rules -> Runtime.Source -> Policy.Environment -> IO (Either Trouble Git)
+acquire rules source inherited = do
+  selected <- Runtime.locate source inherited
+  either (return . Left) (inventoryFor rules inherited) selected
+
+inventoryFor :: X.Rules -> Policy.Environment -> Runtime.Runtime -> IO (Either Trouble Git)
+inventoryFor rules inherited tools = do
   -- Inventory is itself a launch. Do not select an inherited store even
   -- for this first question. Still validate Git's complete list below.
   let applicable (name,_) = not (X.active rules) || notElem name knownToSelect
   safe <- materialized (filter applicable (Policy.protected inherited))
-  let initial = Git executable safe inherited [] rules (return ()) (return (Right ())) (return (Right ()))
+  let initial = Git tools safe inherited [] rules (return ()) (return (Right ())) (return (Right ()))
   result <- askingValidatedAs RefLines initial "." ["rev-parse", "--local-env-vars"] parseVariableNames
   case result of
     Left trouble -> return (Left (if X.active rules then trouble <> ". Start in an allowed directory." else trouble))
@@ -283,7 +290,10 @@ runGit how directory arguments input mode = do
                 result <- GitDirectory.allowed (exclusions how) directory (environmentOf how "GIT_DIR")
                 either (const (denied how)) (const (return ())) result
                 return result
-          permitted = first C.unpack <$> (preflight >>= either (return . Left) (const check))
+          permitted = fmap (first C.unpack) $ runExceptT $ do
+            ExceptT preflight
+            ExceptT check
+            ExceptT (Runtime.check (runtime how))
       result <- captureStaged unstaged { permission = permitted } (protectedAddresses how) (Feed input) mode (gitCommand how directory strings)
       -- A mutation's own receipt must survive a later ownership failure.
       case mode of

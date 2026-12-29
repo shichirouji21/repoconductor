@@ -12,9 +12,20 @@ repoconductor 2.0.0
 
 RepoConductor supports macOS on Apple Silicon (`aarch64-darwin`) and Linux on x86-64 (`x86_64-linux`) and ARM64 (`aarch64-linux`). RepoConductor discontinued Intel macOS support with v2.0.0.
 
-Use an interactive terminal and put Git on `PATH`, including when you use the Nix package. The interactive lazygit action also needs the `lazygit` executable. For private remotes, [set up credentials](git-actions.md#signing-in) before starting. Built-in Git jobs run without a terminal.
+Use an interactive terminal. Source and Nix builds need Git on `PATH`. The interactive lazygit action needs the `lazygit` executable. For private remotes, [set up credentials](git-actions.md#signing-in) before starting. Built-in Git jobs run without a terminal.
 
 Choose a [trusted working directory](status.md#choosing-a-root). Without a path option, RepoConductor scans the current directory and can run Git in repositories below it, including hidden ones.
+
+## Git in the archive
+
+Keep the complete v2 archive tree together. You can put a symbolic link to `bin/repoconductor` on your `PATH`. RepoConductor follows the link to find its own Git, helpers and [portable SSH client](git-actions.md#ssh-in-the-archive). Keep this installation trusted and intact while the dashboard is open. If a required tool is missing, reinstall the complete archive.
+
+Two conditions can stop built-in Git jobs before the first status check.
+
+- A colon in the resolved installation path splits Git’s helper search path. Move the whole installation to a path without a colon. Spaces and apostrophes work. This restriction does not apply to repository names or locations.
+- A nonempty `GIT_EXEC_PATH` must match the resolved `libexec/git-core` directory exactly. RepoConductor rejects even a different spelling of the same path. Leave the variable unset or empty. To unset it for one invocation, run `env -u GIT_EXEC_PATH repoconductor`.
+
+Git puts its private helpers first when it starts child processes. Your own hooks, signing tools and credential helpers still need to be available. Manual and lazygit inherit the dashboard’s original environment. If you type `git` in Manual, your shell must be able to find it.
 
 ## Imperative (mise)
 

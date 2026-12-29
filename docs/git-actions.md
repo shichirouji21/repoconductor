@@ -97,7 +97,7 @@ RepoConductor runs Git without a terminal for Fetch, Pull, Switch, Commit & Push
 - For SSH, load the key into an agent and connect to the host once in a shell, so that its key is known.
 - For signed commits, see [Signing commits](#signing-commits).
 
-Git keeps using your settings, including `core.sshCommand`, `GIT_SSH_COMMAND` and your credential helpers. Where Git would run the plain `ssh`, RepoConductor adds `BatchMode=yes`, so that it fails instead of asking. It leaves your own SSH command or variant alone. Helpers and agents are programs of their own and can still open a window.
+Git keeps using your settings, including `core.sshCommand`, `GIT_SSH_COMMAND`, `GIT_SSH` and your credential helpers. Where Git would run the default SSH client, RepoConductor adds `BatchMode=yes`, so that it fails instead of asking. It leaves your own SSH command or variant alone. Helpers and agents are programs of their own and can still open a window.
 
 Try fetching from a shell with prompts disabled. Omit the SSH override if you use a command of your own.
 
@@ -108,6 +108,22 @@ GIT_TERMINAL_PROMPT=0 GIT_ASKPASS= GIT_SSH_COMMAND='ssh -oBatchMode=yes' git fet
 A hook or helper can still use your shell’s terminal during this check. Fetching updates your local copies of the remote branches.
 
 If you need to type a response, run Git in a shell or use the lazygit action.
+
+### SSH in the archive
+
+The [v2 archive](installation.md#git-in-the-archive) uses portable OpenSSH by default. Vendor-specific settings such as Apple’s `UseKeychain` can cause it to reject your SSH configuration. RepoConductor leaves your settings alone and won’t switch clients automatically.
+
+To select Apple’s client for one session on macOS, run
+
+```bash
+GIT_SSH_COMMAND='/usr/bin/ssh -oBatchMode=yes' repoconductor
+```
+
+This requires Apple’s client at that path. The command applies to every repository in the session, including submodules, and takes precedence over `core.sshCommand`. For a choice specific to a repository, use its `core.sshCommand` setting instead.
+
+The archive client uses its **internal** FIDO security key provider by default. Setting `SSH_SK_PROVIDER` alone doesn’t select a different one. To use the provider named by that variable, set `SecurityKeyProvider $SSH_SK_PROVIDER` in the relevant host section of your SSH configuration. You can also name an installed provider directly. Your token or agent still needs to be available.
+
+GSSAPI authentication and credential delegation are off unless configured. GSSAPI needs a working ticket service and credentials. Host-based authentication needs an administrator-configured host identity and a compatible system `ssh-keysign`. Configuration checks alone cannot establish that a server will accept your credentials.
 
 ### Submodules and hooks
 

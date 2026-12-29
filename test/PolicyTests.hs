@@ -47,12 +47,12 @@ policyTests = testGroup "Git input policy"
       let configured = Just "core.askpass\nprivate-setting\0core.sshcommand\nssh -t\0"
           vars = [("GIT_ASKPASS",""),("GIT_SSH_COMMAND","ssh -i private-setting -oBatchMode=yes")]
       policy vars configured @?= Right (False,[])
-      lookup "GIT_SSH_COMMAND" (acting False (protected vars)) @?= lookup "GIT_SSH_COMMAND" vars
+      lookup "GIT_SSH_COMMAND" (acting Nothing (protected vars)) @?= lookup "GIT_SSH_COMMAND" vars
       policy [("GIT_SSH","private-setting")] Nothing @?= Right (False,[])
       policy [] (Just "ssh.variant\nsimple\0") @?= Right (False,[])
       policy [] (Just "core.sshcommand\nssh -i private-setting\0") @?= Right (False,[])
       policy [] (Just "core.askpass\nprivate-setting\0core.askpass\n\0") @?= Right (True,[])
-      lookup "GIT_SSH_COMMAND" (acting True []) @?= Just "ssh -oBatchMode=yes"
+      lookup "GIT_SSH_COMMAND" (acting (Just "ssh") []) @?= Just "ssh -oBatchMode=yes"
       forM_ [[],[("SSH_ASKPASS_REQUIRE","never")]] $ \require ->
         policy (("SSH_ASKPASS","private-setting") : require) Nothing @?= Right (True,[])
       forM_ ["force","prefer","PREFER","unknown"] $ \require ->
@@ -69,7 +69,7 @@ policyTests = testGroup "Git input policy"
   , testCase "safe inventory keeps credential helpers, file protocol restrictions and agent routing" $ do
       let keys = [("SSH_AUTH_SOCK","agent"),("GIT_ALLOW_PROTOCOL","file"),("GIT_CONFIG_COUNT","1"),
                   ("GIT_CONFIG_KEY_0","credential.helper"),("GIT_CONFIG_VALUE_0","helper")]
-          final = acting True (protected keys)
+          final = acting (Just "ssh") (protected keys)
       forM_ keys $ \(k,v) -> lookup k final @?= Just v
       forM_ [("GIT_ASKPASS",""),("SSH_ASKPASS",""),("GIT_TERMINAL_PROMPT","0"),("SSH_ASKPASS_REQUIRE","never")] $
         \(k,v) -> lookup k final @?= Just v

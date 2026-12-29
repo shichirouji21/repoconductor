@@ -16,6 +16,7 @@ import qualified Exclusions as X
 import GitBinding (snapshot)
 import GitEvidence
 import System.Posix.Files (createSymbolicLink)
+import GitRuntime (Source(External))
 import Publish.Git (Git, acquire, exclusions, forObservation, openGitIn)
 import Publish.Model (Trouble)
 import Sandbox hiding (holds, snapshot)
@@ -61,7 +62,7 @@ tests = testGroup "local Git evidence"
         void (fixtureGit box path ["symbolic-ref","refs/heads/alias","refs/heads/main"])
         rules <- X.validate [rule]
         requireSafeRepositories box (productEnvironment box) path
-        how <- success (acquire rules (sandboxRoot box </> "bin/git") (productEnvironment box)) >>= forObservation
+        how <- success (acquire rules (External (sandboxRoot box </> "bin/git")) (productEnvironment box)) >>= forObservation
         binding <- success (snapshot rules path)
         let check = gather how path binding ["refs/heads/alias"]
         evidence <- success check

@@ -38,7 +38,7 @@ import check_version  # noqa: E402
 
 # The groups of the suite and the least number of cases in each. Raise a number when cases are added; lowering one
 # means that coverage was given up. Two cases are about a question that the program asks the terminal on Linux only.
-LEAST_CASES = {"unit": 122, "dashboard decisions": 29, "status": 43, "sandbox": 233, "capture": 43,
+LEAST_CASES = {"unit": 122, "archive Git": 8, "dashboard decisions": 29, "status": 43, "sandbox": 233, "capture": 43,
                "terminal": 454 if sys.platform.startswith("linux") else 452}
 
 # Run timing-sensitive cases again, along with two cases that failed once

@@ -42,12 +42,12 @@ protected = replace [("GIT_TERMINAL_PROMPT","0"),("GIT_ASKPASS",""),("SSH_ASKPAS
 
 -- Preserve the existing command settings and keep automatic foreground
 -- maintenance inside the job. A receiver owns its own configuration.
-acting :: Bool -> Environment -> Environment
+acting :: Maybe String -> Environment -> Environment
 acting defaultSSH variables = replace overrides variables
   where
     existing = maybe "" (++ " ") (lookup "GIT_CONFIG_PARAMETERS" variables)
     overrides = ("GIT_CONFIG_PARAMETERS",existing ++ "'maintenance.autoDetach=false' 'gc.autoDetach=false'") :
-      [("GIT_SSH_COMMAND","ssh -oBatchMode=yes") | defaultSSH]
+      [("GIT_SSH_COMMAND",word ++ " -oBatchMode=yes") | Just word <- [defaultSSH]]
 
 settingPattern :: B.ByteString
 settingPattern = "^(core\\.(askpass|sshcommand)|ssh\\.variant|credential\\.interactive|trace2\\.(eventtarget|normaltarget|perftarget)|remote\\..*\\.(url|pushurl)|url\\..*\\.(insteadof|pushinsteadof))$"

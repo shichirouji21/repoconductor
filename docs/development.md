@@ -26,6 +26,8 @@ cabal test --test-options='--num-threads 2 -p navigation'
 
 The suite needs Git and a pseudo-terminal. It uses a temporary home, private Git configuration and local remotes. Terminal tests drive the executable built alongside the suite. To check a different build, set `REPOCONDUCTOR_EXE` to its absolute path for the test run. Leave off the test pattern to run the entire suite.
 
+Leave Cabal’s `archive` flag off for ordinary builds and tests. The release executable built with `-farchive` expects the [complete installation tree](installation.md#git-in-the-archive). The suite’s own Git fixtures still use the ordinary build settings. The `archive Git` group exercises private tool selection with disposable recorders. Check the packaged executable separately with its actual tools.
+
 Remove the local Cabal build output when you’ve finished.
 
 ```bash
