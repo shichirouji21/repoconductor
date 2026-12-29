@@ -9,9 +9,9 @@ module TerminalTests
   ) where
 
 import Control.Concurrent (threadDelay)
-import Control.Concurrent.Async (cancel, forConcurrently, race, wait, withAsync)
+import Control.Concurrent.Async (AsyncCancelled(..), asyncThreadId, cancel, forConcurrently, race, wait, waitCatch, withAsync)
 import Control.Concurrent.MVar (modifyMVar, newEmptyMVar, newMVar, putMVar, readMVar, takeMVar)
-import Control.Exception (IOException, SomeException, bracket, finally, handle, onException, throwIO, try)
+import Control.Exception (IOException, SomeException, bracket, finally, fromException, handle, onException, throwIO, try)
 import Control.Monad (forM, forM_, unless, void, when, (<=<))
 import Data.ByteString (ByteString)
 import qualified Data.ByteString as B
@@ -28,6 +28,7 @@ import System.FilePath (isAbsolute, takeDirectory, takeFileName, (</>))
 import System.Info (os)
 import Numeric (showFFloat)
 import System.IO (hClose, hFlush, stdout)
+import System.IO.Error (ioeGetErrorString)
 import System.Process (CreateProcess(..), StdStream(..), createProcess, getPid, proc, readCreateProcessWithExitCode, withCreateProcess)
 import System.Posix.Files (createSymbolicLink, fileMode, getFileStatus)
 import System.Posix.IO (OpenFileFlags(cloexec, noctty), OpenMode(ReadWrite), defaultFileFlags, fdToHandle, openFd)
@@ -42,6 +43,7 @@ import qualified Publish.Git as Git
 import Publish.Model
 import qualified Publish.Run as PublishRun
 import GHC.Clock (getMonotonicTime)
+import GHC.Conc (BlockReason(BlockedOnMVar), ThreadStatus(..), threadStatus)
 import Sandbox
 import SandboxTests (alterations, faultyGit, leftNamed)
 import Terminal
@@ -54,7 +56,24 @@ terminalTests :: [TestTree] -> TestTree
 terminalTests others = testGroup "terminal" $ (++ others)
   [ singleTest "the executable under test" Identity
   , testGroup "driver"
-      [ testCase "reads while it waits, so that a program can write more than the terminal holds" $ withSandbox $ \sandbox ->
+      [ testCase "a stale readiness notification cannot consume the next burst" $ withSandbox $ \sandbox ->
+          -- The first burst has already been consumed. Deliver the notification at
+          -- the actual read boundary. The peer releases a broken reader on its own.
+          onTerminal (productEnvironment sandbox) (sandboxRoot sandbox) "/bin/bash"
+            ["--noprofile", "--norc", "-c", "stty -echo && printf ready-now; if IFS= read -rt 3 x; then printf fresh; else printf rescue; fi"] $ \terminal -> do
+              waitFor terminal "ready-now"
+              before <- transcript terminal
+              forM_ [65536, 1] $ \size -> do
+                readReady terminal size
+                transcript terminal >>= (@?= before)
+              send terminal "go\r"
+              readUpTo terminal "fr"
+              transcript terminal >>= (@?= before <> "fr")
+              waitFor terminal "fresh"
+              waitExit terminal >>= (@?= ExitSuccess)
+      , testCaseInfo "a full input queue preserves the unwritten suffix" $ heldInput False
+      , testCaseInfo "a sender waiting for terminal space can be cancelled" $ heldInput True
+      , testCase "reads while it waits, so that a program can write more than the terminal holds" $ withSandbox $ \sandbox ->
           onTerminal (productEnvironment sandbox) (sandboxRoot sandbox) "/bin/sh"
             ["-c", "i=0; while [ $i -lt 20000 ]; do echo line$i; i=$((i+1)); done; echo finished"] $ \terminal -> do
               waitFor terminal "finished"
@@ -85,6 +104,11 @@ terminalTests others = testGroup "terminal" $ (++ others)
             waitFor terminal "reading"
             _ <- owned terminal
             closeTerminal terminal
+            forM_ [readReady terminal 1, send terminal "x", answerWith terminal "y"] $ \attempt -> do
+              result <- try attempt :: IO (Either IOException ())
+              case result of
+                Left err -> ioeGetErrorString err @?= "the test terminal has been closed"
+                Right () -> assertFailure "used a closed terminal"
             _ <- waitExit terminal
             ownedProgram terminal >>= (@?= Nothing)
           -- Nobody ends it but the driver, also when the test fails.
@@ -188,6 +212,51 @@ terminalTests others = testGroup "terminal" $ (++ others)
   , publicationTests
   , isolationTests, cancelTests, scenarioTests, typeAheadTests, targetTests, previewTests, runTests, routeTests, unchangedTests, dashboardIntegrationTests, manualCollisions, publishTransportTests
   ]
+
+-- The peer starts reading only after the driver has filled the input queue
+-- and the sender has had to wait. Never assume a particular queue size.
+heldInput :: Bool -> IO String
+heldInput cancelling = withSandbox $ \sandbox -> do
+  let root = sandboxRoot sandbox
+      payload = C.unlines (map (C.pack . show) [1 .. 50000 :: Int])
+      size = B.length payload
+      script = unlines
+        [ "stty raw -echo || exit 98"
+        , "printf ready-now"
+        , "n=0; while [ ! -f go ]; do n=$((n+1)); [ $n -lt 400 ] || exit 99; sleep .01; done"
+        , if cancelling then "exit 0" else "exec head -c " ++ show size ++ " > received" ]
+  onTerminal (productEnvironment sandbox) root "/bin/sh" ["-c", script] $ \terminal -> do
+    waitFor terminal "ready-now"
+    -- A blocking master could strand this test before it can release the peer.
+    assertBool "driver master must be nonblocking" =<< masterNonblocking terminal
+    rest <- writeAvailable terminal payload
+    let accepted = size - B.length rest
+        writeRest = if cancelling then send else answerWith
+    assertBool "expected a prefix and a refusal" (accepted > 0 && accepted < size)
+    assertBool "incorrect suffix" (rest == B.drop accepted payload)
+    withAsync (writeRest terminal rest) $ \sender -> do
+      eventually "the sender to wait for space" $ do
+        state <- threadStatus (asyncThreadId sender)
+        case state of
+          ThreadBlocked BlockedOnMVar -> return (Just ())
+          ThreadFinished -> assertFailure "sent everything without a reader"
+          ThreadDied -> wait sender >> assertFailure "sender died"
+          _ -> return Nothing
+      when cancelling $ do
+        cancel sender
+        result <- waitCatch sender
+        case result of
+          Left err | Just AsyncCancelled <- fromException err -> return ()
+          _ -> assertFailure ("expected a cancelled send, got " ++ show result)
+      writeFile (root </> "go") ""
+      -- If the peer fails first the driver still holds the slave. Check its
+      -- exit and the delivered bytes before joining a potentially stuck sender.
+      waitExit terminal >>= (@?= ExitSuccess)
+      unless cancelling $ do
+        received <- B.readFile (root </> "received")
+        assertBool ("wrong input, received " ++ show (B.length received) ++ " bytes") (received == payload)
+        wait sender
+    return ("accepted " ++ show accepted ++ " of " ++ show size ++ " bytes before the first refusal")
 
 -- | A place where the given number of threads meet: each goes on when all have come.
 meeting :: Int -> IO (IO ())

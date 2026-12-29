@@ -7,12 +7,12 @@
 module Terminal
   ( Terminal, onTerminal
   , send, waitFor, waitForAll, waitKeySign, waitKeyRead, waitLineRead, quietFor, waitExit, closeTerminal, interrupt
-  , echoing, inputModes, ownedProgram, resizeTerminal
-  , waitAnswered, withholdAnswers, waitRequest, answerWith, readUpTo
+  , echoing, inputModes, ownedProgram, resizeTerminal, masterNonblocking
+  , waitAnswered, withholdAnswers, waitRequest, answerWith, readUpTo, readReady, writeAvailable
   , screen, transcript, plain
   ) where
 
-import Control.Exception (IOException, bracket, onException, try)
+import Control.Exception (IOException, bracket, finally, mask_, onException, try, tryJust)
 import Control.Monad (unless, when)
 import Data.ByteString (ByteString)
 import qualified Data.ByteString as B
@@ -20,22 +20,24 @@ import qualified Data.ByteString.Char8 as C
 import qualified Data.ByteString.Internal as B (createAndTrim)
 import Data.IORef
 import Data.Maybe (isJust)
-import Foreign.C.Error (Errno(..), errnoToIOError, getErrno)
+import Foreign.C.Error (Errno(..), eAGAIN, eWOULDBLOCK, errnoToIOError, getErrno)
 import Foreign.C.Types (CInt(..))
 import Foreign.Marshal.Alloc (alloca)
 import Foreign.Ptr (Ptr, castPtr)
 import Foreign.Storable (peek)
 import GHC.Clock (getMonotonicTime)
+import GHC.Conc (closeFdWith)
+import GHC.IO.Exception (IOException(ioe_errno))
 import System.Environment (getExecutablePath)
 import System.Exit (ExitCode)
 import System.IO (Handle, hClose)
-import System.Posix.IO (closeFd, fdReadBuf, fdToHandle, fdWriteBuf)
+import System.Posix.IO (FdOption(NonBlockingRead), closeFd, fdReadBuf, fdToHandle, fdWriteBuf, queryFdOption)
 import System.Posix.Signals (sigKILL, signalProcess)
 import System.Posix.Terminal
 import System.Posix.Types (Fd(..), ProcessID)
 import System.Process
 import System.Timeout (timeout)
-import Control.Concurrent (threadWaitRead)
+import Control.Concurrent (threadWaitRead, threadWaitWrite)
 import qualified Data.ByteString.Unsafe as B (unsafeUseAsCStringLen)
 import Sandbox (eventually, exitCode)
 import Test.Tasty.HUnit
@@ -74,7 +76,7 @@ newTerminal = alloca $ \one -> alloca $ \other -> do
     ioError (errnoToIOError ("a new pseudo-terminal, error " ++ show number) (Errno number) Nothing Nothing)
   masterEnd <- Fd <$> peek one
   slaveEnd <- Fd <$> peek other
-  given <- fdToHandle slaveEnd `onException` (closeFd masterEnd >> closeFd slaveEnd)
+  given <- fdToHandle slaveEnd `onException` (closeFd masterEnd `finally` closeFd slaveEnd)
   return (masterEnd, given)
 
 -- | Runs a program with a new pseudo-terminal as its controlling terminal, ends it afterwards. The new process starts as
@@ -87,8 +89,11 @@ onTerminal environment directory executable arguments action =
     settle terminal = do
       running <- ownedProgram terminal
       when (isJust running) $ do
-        _ <- try (interrupt terminal) :: IO (Either IOException ())
-        _ <- timeout 6000000 (try (waitExit terminal) :: IO (Either HUnitFailure ExitCode))
+        -- Best effort only. A full input queue must not trap cleanup before the timeout.
+        _ <- try (writeAvailable terminal "\ETX") :: IO (Either IOException ByteString)
+        -- The pump can itself find a broken terminal. Keep the original failure.
+        let drain = try (waitExit terminal) :: IO (Either HUnitFailure ExitCode)
+        _ <- timeout 6000000 (try (drain >> return ()) :: IO (Either IOException ()))
         return ()
     -- Nothing in here waits. What was opened and started belongs to 'stop' from then on, also when the program never
     -- gets as far as its terminal.
@@ -101,7 +106,7 @@ onTerminal environment directory executable arguments action =
             , close_fds = True, new_session = True }
           Terminal masterEnd <$> newIORef False <*> pure slaveEnd <*> pure handle
             <*> newIORef "" <*> newIORef 0 <*> newIORef 0 <*> newIORef 0 <*> newIORef False <*> newIORef Nothing)
-        `onException` (closeFd masterEnd >> hClose slaveEnd)
+        `onException` (closeFd masterEnd `finally` hClose slaveEnd)
     started terminal =
       waitOn terminal "the program to start on its terminal" (not . B.null <$> readIORef (seen terminal))
     stop terminal = do
@@ -110,9 +115,8 @@ onTerminal environment directory executable arguments action =
       -- is read or the terminal is gone. And whoever closes the program's side last waits there for the output to be
       -- read, about 0.6 seconds, and then throws it away. This thread is the only reader, so it closes that side only
       -- here, where nobody reads any more.
-      closeTerminal terminal
-      hClose (slave terminal)
-      () <$ waitForProcess (program terminal)
+      (closeTerminal terminal `finally` hClose (slave terminal))
+        `finally` waitForProcess (program terminal)
 
 -- | The program's process id for as long as the program has not been waited for. After that the number can belong to
 -- anyone. The driver is the only one who waits, and it does so in one thread.
@@ -120,9 +124,14 @@ ownedProgram :: Terminal -> IO (Maybe ProcessID)
 ownedProgram = getPid . program
 
 closeOnce :: IORef Bool -> Fd -> IO ()
-closeOnce done end = do
+closeOnce done end = mask_ $ do
   already <- readIORef done
-  unless already $ writeIORef done True >> closeFd end
+  unless already $ writeIORef done True >> closeFdWith closeFd end
+
+wouldBlock :: IOException -> Maybe ()
+wouldBlock problem
+  | (Errno <$> ioe_errno problem) `elem` [Just eAGAIN, Just eWOULDBLOCK] = Just ()
+  | otherwise = Nothing
 
 -- | Reads what is there, waiting up to the given number of milliseconds for something to come.
 pump :: Terminal -> Double -> IO ()
@@ -133,11 +142,17 @@ readSome terminal most milliseconds = do
   isClosed <- readIORef (closed terminal)
   unless isClosed $ do
     ready <- timeout (max 1 (round (milliseconds * 1000))) (threadWaitRead (master terminal))
-    when (isJust ready) $ do
-      chunk <- try (B.createAndTrim most (\buffer -> fromIntegral <$> fdReadBuf (master terminal) (castPtr buffer) (fromIntegral most)))
-      case chunk :: Either IOException ByteString of
-        Right bytes -> modifyIORef' (seen terminal) (<> bytes) >> serve terminal
-        Left _      -> return ()
+    when (isJust ready) $ readReady terminal most
+
+-- A timed-out wait may have left an event in a batch that is still being
+-- delivered. The bytes may already have been read by a later pump.
+readReady :: Terminal -> Int -> IO ()
+readReady terminal most = do
+  ensureOpen terminal
+  chunk <- tryJust wouldBlock (B.createAndTrim most (\buffer -> fromIntegral <$> fdReadBuf (master terminal) (castPtr buffer) (fromIntegral most)))
+  case chunk of
+    Right bytes -> modifyIORef' (seen terminal) (<> bytes) >> serve terminal
+    Left ()     -> return ()
 
 -- ---------------------------------------------------------------------------
 -- What a terminal answers
@@ -190,7 +205,7 @@ serve terminal = do
 
 -- | Sends what is not a key of the user, such as an answer.
 answerWith :: Terminal -> ByteString -> IO ()
-answerWith terminal = writeAll (master terminal)
+answerWith = writeAll
 
 -- | From now on requests are answered or kept.
 withholdAnswers :: Terminal -> Bool -> IO ()
@@ -237,8 +252,8 @@ waitOn terminal what condition = getMonotonicTime >>= go
         ended <- exitCode (program terminal)
         pump terminal 0.5
         -- A program that has ended says nothing more; what it said last has just been read.
-        finally <- if isJust ended then readToTheEnd terminal >> condition else return False
-        unless finally $ do
+        satisfiedAtExit <- if isJust ended then readToTheEnd terminal >> condition else return False
+        unless satisfiedAtExit $ do
           when (isJust ended || now - start > deadlineSeconds) $ do
             text <- readIORef (seen terminal)
             assertFailure ((if isJust ended then "the program ended before " else "waited in vain for ") ++ what
@@ -296,12 +311,34 @@ send :: Terminal -> ByteString -> IO ()
 send terminal keys = do
   text <- readIORef (seen terminal)
   writeIORef (asked terminal) (B.length text)
-  writeAll (master terminal) keys
+  writeAll terminal keys
 
-writeAll :: Fd -> ByteString -> IO ()
-writeAll end bytes = unless (B.null bytes) $ do
-  count <- B.unsafeUseAsCStringLen bytes (\(buffer, size) -> fdWriteBuf end (castPtr buffer) (fromIntegral size))
-  writeAll end (B.drop (fromIntegral count) bytes)
+ensureOpen :: Terminal -> IO ()
+ensureOpen terminal = do
+  gone <- readIORef (closed terminal)
+  when gone (fail "the test terminal has been closed")
+
+masterNonblocking :: Terminal -> IO Bool
+masterNonblocking terminal = ensureOpen terminal >> queryFdOption (master terminal) NonBlockingRead
+
+-- Return exactly the unwritten suffix at the first refusal. A short write
+-- has already delivered a prefix, a would-block error has delivered nothing.
+writeAvailable :: Terminal -> ByteString -> IO ByteString
+writeAvailable terminal bytes
+  | B.null bytes = return bytes
+  | otherwise = do
+      ensureOpen terminal
+      wrote <- tryJust wouldBlock $ B.unsafeUseAsCStringLen bytes $ \(buffer, size) ->
+        fdWriteBuf (master terminal) (castPtr buffer) (fromIntegral size)
+      case wrote of
+        Left () -> return bytes
+        Right 0 -> fail "no progress writing to the test terminal"
+        Right n -> writeAvailable terminal (B.drop (fromIntegral n) bytes)
+
+writeAll :: Terminal -> ByteString -> IO ()
+writeAll terminal bytes = do
+  rest <- writeAvailable terminal bytes
+  unless (B.null rest) $ threadWaitWrite (master terminal) >> writeAll terminal rest
 
 -- | Reads for the given time; for statements that something does not happen.
 quietFor :: Terminal -> Double -> IO ()

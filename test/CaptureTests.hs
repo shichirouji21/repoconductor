@@ -5,8 +5,8 @@ module CaptureTests (captureTests, captureHost, isolationWorker) where
 import Capture
 import Control.Concurrent (threadDelay)
 import Control.Concurrent.Async (asyncThreadId, AsyncCancelled(..), cancel, mapConcurrently, mapConcurrently_, wait, waitCatch, withAsync)
-import Control.Concurrent.MVar (newEmptyMVar, putMVar, readMVar, takeMVar, tryPutMVar)
-import Control.Exception (ErrorCall, IOException, bracket, finally, fromException, try)
+import Control.Concurrent.MVar (newEmptyMVar, putMVar, readMVar, takeMVar, tryPutMVar, tryReadMVar)
+import Control.Exception (ErrorCall, IOException, bracket, finally, fromException, mask_, onException, try)
 import Control.Monad (filterM, forM_, unless, void, when)
 import Data.IORef (modifyIORef', newIORef, readIORef, writeIORef)
 import qualified Data.ByteString as B
@@ -280,6 +280,8 @@ captureTests = testGroup "capture"
       withSandbox (writerAfterExit OrdinaryExit)
   , testCase "a failed exit waits for the writer it left behind" $
       withSandbox (writerAfterExit FailedSettles)
+  , testCase "an exited writer cannot write even before it is reaped" $
+      withSandbox writerExitProof
   , testCase "a failed exit with a writer that stays is not settled, and the writer is left alone" $
       withSandbox (writerAfterExit FailedStays)
   , testCase "a writer that stays without holding a pipe is not settled either" $
@@ -484,6 +486,7 @@ data Ending = OrdinaryExit | FailedSettles | FailedStays | FailedSilent | Cancel
 writerAfterExit :: Ending -> Sandbox -> Assertion
 writerAfterExit ending sandbox = do
   self <- getExecutablePath
+  watch <- newEmptyMVar
   let root = sandboxRoot sandbox
       release = writeFile (root </> "release") ""
       settle = do
@@ -521,7 +524,15 @@ writerAfterExit ending sandbox = do
       command = fixtureCommand sandbox "/bin/sh" ["-c", script, "sh", self, mode, if ending == FloodCleanup then "flood" else ""]
       kept = if ending == FailedQuery then MachineStdout else Diagnostics
       stays = ending `elem` [FailedStays, FailedSilent]
-  flip finally settle $ withAsync (try (capture (Feed payload) kept command)) $ \job -> do
+      -- Observe in the capture thread, before handing its result to a waiter
+      -- that could run much later. Keep the watch until that thread has ended.
+      collect = do
+        outcome <- try (capture (Feed payload) kept command)
+        when (ending == FailedSettles) $
+          tryReadMVar watch >>= maybe (assertFailure "writer watch missing") assertExited
+        return outcome
+      closeWatch = tryReadMVar watch >>= mapM_ (closeFd . fst)
+  flip finally (settle `finally` closeWatch) $ withAsync collect $ \job -> do
     mapM_ (waitForFile sandbox) ["child-pids", "writer-ready"]
     ids@[leader, writer] <- readPids sandbox
     mapM_ (\pid -> exists pid >>= assertBool "participant must be live") ids
@@ -563,12 +574,13 @@ writerAfterExit ending sandbox = do
           other -> assertFailure ("taken for settled: " ++ show other)
         exists writer >>= assertBool "the writer was stopped"
       FailedSettles -> do
+        assertBool "the writer must be distinct from the leader" (writer /= leader)
+        mask_ $ openWatch writer leader >>= putMVar watch
         writeFile (root </> "finish") ""
         waitForFile sandbox "writer-outlived-leader"
         release
         outcome <- within "settlement after the writer" (wait job)
         doesFileExist (root </> "late-write") >>= (@?= True)
-        exists writer >>= (@?= False)
         void (expectExit (ExitFailure 67) =<< settledResult outcome)
       _ -> do
         writeFile (root </> "finish") ""
@@ -592,6 +604,56 @@ writerAfterExit ending sandbox = do
   where
     settledResult :: Either LostChild CommandResult -> IO CommandResult
     settledResult = either (assertFailure . show) return
+
+foreign import ccall unsafe "watch_writer" watchWriter :: CInt -> CInt -> IO Fd
+foreign import ccall unsafe "writer_exited" writerExited :: Fd -> CInt -> IO CInt
+
+openWatch :: ProcessID -> ProcessID -> IO (Fd, CInt)
+openWatch writer group = mask_ $ do
+  let pid = fromIntegral writer
+  fd <- watchWriter pid (fromIntegral group)
+  when (fd < 0) (assertFailure "cannot register a writer exit watch (pidfd_open or EVFILT_PROC)")
+  (writerExited fd pid >>= (@?= 0)) `onException` closeFd fd
+  return (fd, pid)
+
+assertExited :: (Fd, CInt) -> Assertion
+assertExited (fd, pid) = do
+  state <- writerExited fd pid
+  case state of
+    1 -> return ()
+    0 -> assertFailure "writer still live at settlement"
+    _ -> assertFailure "cannot establish writer exit"
+
+-- Keep a child waitable so the system cannot recycle its number.
+writerExitProof :: Sandbox -> Assertion
+writerExitProof sandbox = bracket start finish $ \child -> do
+  pid <- getPid child >>= maybe (assertFailure "no writer") return
+  let watching = bracket (openWatch pid pid) (closeFd . fst)
+      refused reason action = do
+        verdict <- try action
+        case verdict of
+          Left (HUnitFailure _ message) -> message @?= reason
+          Right () -> assertFailure ("expected refusal: " ++ reason)
+  watchWriter (fromIntegral pid) (fromIntegral pid + 1) >>= (@?= -1)
+  refused "cannot establish writer exit" (assertExited (-1, fromIntegral pid))
+  watching $ \unreaped -> watching $ \reaped -> do
+    refused "writer still live at settlement" (assertExited unreaped)
+    release
+    eventually "the writer to exit without a consuming wait" $ do
+      status <- groupOthers (fromIntegral pid)
+      return (if status == 0 then Just () else Nothing)
+    exists pid >>= (@?= True)
+    assertExited unreaped
+    waitForProcess child >>= (@?= ExitFailure 67)
+    assertExited reaped
+  where
+    release = writeFile (sandboxRoot sandbox </> "go") ""
+    start = do
+      let script = "n=0; while [ ! -f go ]; do n=$((n+1)); [ $n -lt 400 ] || exit 98; sleep .01; done; exit 67"
+      (_, _, _, child) <- createProcess (fixtureCommand sandbox "/bin/sh" ["-c", script])
+        { new_session = True, close_fds = True }
+      return child
+    finish child = release `finally` waitForProcess child
 
 -- | Each lane looks for the moment at which the launch happens: a little earlier after a child that had started, later
 -- after one that had not. So most of the cancellations fall around the launch and the record of it. Whatever was
