@@ -65,6 +65,10 @@ class Packaging(unittest.TestCase):
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(name)
             path.chmod(0o644)
+        # Match the packaged directory modes even under a private umask.
+        for directory in files.rglob("*"):
+            if directory.is_dir():
+                directory.chmod(0o755)
         expected = provenance._tree(files)
         report = package.material_mutations(files, expected)
         self.assertIn("compiler licence for bytestring", report)

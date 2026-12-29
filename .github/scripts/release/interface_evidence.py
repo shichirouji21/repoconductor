@@ -16,6 +16,7 @@ import embedded
 import gmp_table
 import hs_notices
 import identity
+import interface_routes as routes
 import link_audit as audit
 import sources
 
@@ -113,6 +114,19 @@ def _modules(fields):
     return result
 
 
+def _directory(root, uid, key, path):
+    # The official Darwin RTS registration names the CLT SDK directly.
+    sdk = "/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk/usr/"
+    sdk_dirs = {"include-dirs": "include/ffi", "library-dirs": "lib",
+                "library-dirs-static": "lib", "dynamic-library-dirs": "lib"}
+    rts = (root.name == "repoconductor-build-macos-arm64" and
+           uid == "rts-1.0.2" and key in sdk_dirs and path == sdk + sdk_dirs[key])
+    _need(".." not in Path(path).parts and (rts or path.startswith(
+          (str(root) + "/", "/usr/lib/", "/usr/include/", "/lib/", "/System/Library/"))
+          or path in ("/usr/lib", "/usr/include", "/lib")),
+          "unexpected registration path")
+
+
 def _registrations(rows, plan_units, root):
     """Match both package databases to the graph, including private Happy sublibraries."""
     required = {uid for uid, u in plan_units.items()
@@ -129,6 +143,18 @@ def _registrations(rows, plan_units, root):
             identity._hex(item["sha256"])
             _need(type(item["size"]) is int and 0 <= item["size"] <= row["size"], "wrong omitted size")
         for key, value in fields.items():
+            if uid == "rts-1.0.2" and key == "ld-options":
+                # GHC quotes each force-link argument. Keep the actual list in the evidence.
+                darwin = root.name == "repoconductor-build-macos-arm64"
+                if darwin:
+                    _need(type(value) is str and _sha(value.encode()) ==
+                          "6f44203062febb0bba9b5d0fc923febeee87d8623e03c369c4c412d4a12a76a8",
+                          "unreviewed Darwin RTS link options")
+                else:
+                    _need(type(value) is str and value.split() and
+                          all(re.fullmatch(r'"-Wl,-u,(?:ghczm(?:internal|prim)_|hs_)[a-zA-Z0-9_]+"', word)
+                              for word in value.split()), "unreviewed RTS link options")
+                continue
             _need(type(value) is str and re.fullmatch(r"[a-zA-Z0-9_.'+$/{}:,= ()\[\]-]*", value)
                   and not PRIVATE.search(value), "unsafe registration metadata")
             if key in ("exposed", "hidden", "trusted", "indefinite"):
@@ -142,9 +168,7 @@ def _registrations(rows, plan_units, root):
                 _need(all(p.startswith(("/", "${pkgroot}", "$topdir", "${topdir}"))
                           for p in value.split()), "unreviewed registration directory")
             for path in re.findall(r"(?:^|[ =,]|-[ILF])(/[^ ,]*)", value):
-                _need(path.startswith((str(root) + "/", "/usr/lib/", "/usr/include/", "/lib/",
-                                       "/System/Library/")) or path in ("/usr/lib", "/usr/include", "/lib"),
-                      "unexpected registration path")
+                _directory(root, uid, key, path)
         unit = plan_units[uid]
         pkg = unit["package"]
         sub = (unit["component"] or "").partition(":")[2]
@@ -172,11 +196,26 @@ def _registrations(rows, plan_units, root):
             _need(dep in plan_units[uid]["depends"] and dep not in seen and separator and
                   abi and abi == rows[dep]["fields"].get("abi"), "wrong ABI dependency")
             seen.add(dep)
-        for origin in modules[uid].values():
-            if origin:
-                dep, mod = origin
-                _need(dep in plan_units[uid]["depends"] and mod in modules[dep], "wrong re-export owner")
+    _aliases(modules, plan_units)
     return boot, modules
+
+
+def _aliases(modules, units):
+    """GHC records the defining unit even for a re-export through a direct dependency."""
+    for uid, table in modules.items():
+        for alias, origin in table.items():
+            if not origin:
+                continue
+            owner, name = origin
+            _need(owner in modules and name in modules[owner] and modules[owner][name] is None,
+                  "unknown or circular re-export owner")
+            direct = units[uid]["depends"]
+            if uid == owner:
+                _need(units[uid]["package"] == "happy-lib" and units[uid]["component"] == "lib:tabular"
+                      and (alias, name) == ("Happy.Paths", "Paths_happy_lib"), "unknown local module alias")
+            elif owner not in direct:
+                via = [dep for dep in direct if modules[dep].get(alias) == origin]
+                _need(len(via) == 1 and owner in units[via[0]]["depends"], "wrong re-export owner")
 
 
 def _metadata(line, continuation=False):
@@ -198,7 +237,7 @@ def _metadata(line, continuation=False):
         _need(re.fullmatch(r" +[A-Za-z_-]+(?: hash)?:[ \t]+[a-f0-9]{32}", line),
               "unexpected interface hash")
         return "hash"
-    if re.match(r"^(?:(?:direct |transitive )?(?:module|package) dependencies|orphans|family instance modules):",
+    if re.match(r"^(?:(?:direct |transitive |trusted |boot |plugin )?(?:module|package) dependencies|orphans|family instance modules):",
                 line) or (continuation and line.startswith((" ", "\t")) and line.strip()):
         _need(re.fullmatch(r"[a-zA-Z0-9_.'+:{}, ()*\[\]\t-]+", line), "unreviewed interface dependencies")
         return "dependencies"
@@ -214,10 +253,14 @@ def _interface(data, module, uid, hi):
     lower = text.lower()
     signals = {name: (text if name in ("DynamicLinker", "GModule") else lower).count(name)
                for name in SENSITIVE}
+    sites = routes.inspect(module, text)
     metadata, omitted = [], []
     start, continuation = 0, False
     for i, line in enumerate(lines):
         kind = _metadata(line, continuation)
+        if i in sites:
+            _need(kind in (None, sites[i]), "wrong interface declaration class")
+            kind = sites[i]
         continuation = kind == "dependencies"
         if not kind:
             continue
@@ -245,7 +288,7 @@ def _interface_rows(row, module, uid):
     identity._hex(row["hi_sha256"])
     identity._number(row["lines"], "interface line count", row["size"])
     _need(row["unit"] == uid, "wrong interface source unit")
-    _same(row["exclusions"], dict.fromkeys(SENSITIVE, 0), "interface exclusion signal")
+
     _need(type(row["metadata"]) is list and type(row["omitted"]) is list, "invalid interface projection")
     for parts in (row["metadata"], row["omitted"]):
         _need(all(a["line"] < b["line"] for a, b in zip(parts, parts[1:])), "unordered interface rows")
@@ -264,6 +307,8 @@ def _interface_rows(row, module, uid):
         identity._fields(item, ("line", "value", "kind"), "interface metadata")
         line = item["value"]
         kind = _metadata(line, continuation)
+        if kind is None and module in routes.CUT and item["kind"] in ("export", "reexport", "usage", "hsc"):
+            kind = item["kind"]
         _need(kind and item["kind"] == kind and not PRIVATE.search(line), "unsafe compiler evidence")
         continuation = kind == "dependencies"
         extent += 1
@@ -287,6 +332,14 @@ def _interface_rows(row, module, uid):
     _need(lines.count("exports:") == 1, "wrong interface export header")
     replay = ("\n".join(lines) + "\n").encode()
     audit._imports(module, replay)
+    # Every dynamic-linker occurrence survives in a typed metadata line.
+    sites = routes.inspect(module, replay.decode())
+    for i, item in enumerate(row["metadata"]):
+        if i in sites or item["kind"] in ("export", "reexport", "usage", "hsc"):
+            _need(sites.get(i) == item["kind"], "wrong DynamicLinker evidence class")
+    counts = dict.fromkeys(SENSITIVE, 0)
+    counts["DynamicLinker"] = replay.count(b"DynamicLinker")
+    _same(row["exclusions"], counts, "interface exclusion signal")
     return replay, imports
 
 
@@ -303,7 +356,7 @@ def _interfaces(rows, units, registered, plan_units):
     prefixes = set(plan_units) | {"main"}
     for spec in plan_units.values():
         prefixes.update((spec["package"], spec["package"] + "-" + spec["version"]))
-    replay, edges = {}, {}
+    replay, edges, dependencies = {}, {}, {}
     for package, table in rows.items():
         uid = units[package]["id"]
         _need(type(table) is dict and table, "missing interface table")
@@ -315,9 +368,21 @@ def _interfaces(rows, units, registered, plan_units):
                     pending.append(dep)
         if package == "optparse-applicative":
             _need(table.keys() == registered[uid].keys(), "missing registered optparse interfaces")
-        replay[package], edges[package] = {}, {}
+        replay[package], edges[package], dependencies[package] = {}, {}, {}
+
+        def candidates_for(dep, qualifier, *, metadata=False):
+            candidates = owners[dep] & closure
+            if qualifier:
+                candidates = {owner for owner in candidates
+                              if qualifier in (owner, plan_units[owner]["package"],
+                                               plan_units[owner]["package"] + "-" + plan_units[owner]["version"])
+                              or owner == app and qualifier == "main"}
+            _need(candidates, "unreviewed dependency metadata" if metadata else "unresolved interface import owner")
+            return dict(module=dep, qualifier=qualifier, candidates=sorted(candidates))
+
         for module, row in table.items():
             text, imports = _interface_rows(row, module, uid)
+            facts = dependencies[package][module] = []
             for item in row["metadata"]:
                 if item["kind"] != "dependencies":
                     continue
@@ -330,18 +395,11 @@ def _interfaces(rows, units, registered, plan_units):
                     match = re.fullmatch(QUALIFIED, token)
                     _need(match and match[2] in owners and (not match[1] or match[1] in prefixes),
                           "unreviewed dependency metadata")
+                    facts.append(candidates_for(match[2], match[1], metadata=True))
             replay[package][module] = text
-            edges[package][module] = []
-            for qualifier, dep in imports:
-                candidates = owners[dep] & closure
-                if qualifier:
-                    candidates = {owner for owner in candidates
-                                  if qualifier in (owner, plan_units[owner]["package"],
-                                                   plan_units[owner]["package"] + "-" + plan_units[owner]["version"])
-                                  or owner == app and qualifier == "main"}
-                _need(candidates, "unresolved interface import owner")
-                edges[package][module].append(dict(module=dep, qualifier=qualifier, candidates=sorted(candidates)))
-    return replay, edges
+            edges[package][module] = [candidates_for(dep, qualifier) for qualifier, dep in imports]
+    graph = routes.close(registered, units, rows, edges, dependencies)
+    return replay, edges, dict(dependencies=dependencies, **graph)
 
 
 def _archive(data):
@@ -479,7 +537,8 @@ def _compiler(value, target, plan, source_root):
     planned = value["plan"]["units"]
     boot, inventory = _registrations(value["registrations"], planned, root)
     registered = audit._registrations(units, boot)
-    replay, edges = _interfaces(value["interfaces"], units, inventory, planned)
+    replay, edges, graph = _interfaces(value["interfaces"], units, inventory, planned)
+    _same(graph, value["routes"], "changed POSIX reachability")
     _same(edges, value["imports"], "changed qualified interface edges")
     _check_generated(value["generated"], target, units, value["sources"], source_root)
     identity._fields(value["archives"], audit.LIBS, "archive identities")
@@ -492,7 +551,7 @@ def collect(target, plan, registrations, generated, *, hi_digests, local_registr
     """Project only a trusted job's raw inputs. The caller retains originals."""
     root, units, _, _, _ = audit._layout(target, plan)
     projection = _plan(target, plan)
-    required = {"archives", "archive_hashes", "expected_files", "files", "interfaces",
+    required = {"archives", "archive_hashes", "boot_members", "expected_files", "files", "interfaces",
                 "sources", "linked", PATHS, *TEMPLATES, *(path for _, path in TEMPLATES.values())}
     if target == audit.MAC:
         required.add("required.o")
@@ -513,11 +572,12 @@ def collect(target, plan, registrations, generated, *, hi_digests, local_registr
           "aliased compiler registrations")
     rows = {uid: _registration(raw) for uid, raw in (registrations | local_registrations).items()}
     _, inventory = _registrations(rows, projection["units"], root)
-    _, edges = _interfaces(tables, units, inventory, projection["units"])
+    _, edges, graph = _interfaces(tables, units, inventory, projection["units"])
     value = dict(schema=1, target=target, plan=projection, registrations=rows,
                  linked=generated["linked"], inventory=_inventory(generated["files"]),
-                 interfaces=tables, imports=edges, indexes={p: _archive(raw) for p, raw in generated["archives"].items()},
-                 archives=generated["archive_hashes"], generated=_generated(generated), sources=generated["sources"])
+                 interfaces=tables, imports=edges, routes=graph, indexes={p: _archive(raw) for p, raw in generated["archives"].items()},
+                 boot_members=generated["boot_members"], archives=generated["archive_hashes"],
+                 generated=_generated(generated), sources=generated["sources"])
     # Exercise the same projection after the actual serialization boundary.
     value = identity.decode(identity.encode(value))
     registered, replay, rebuilt = _compiler(value, target, plan, None)
@@ -538,7 +598,7 @@ def validate(evidence, target, plan, report, *, files, link_map, symbols, source
     """
     try:
         identity._fields(evidence, ("schema", "target", "plan", "registrations", "interfaces", "imports",
-                                    "indexes", "archives", "generated", "sources", "linked", "inventory"),
+                                    "indexes", "archives", "generated", "sources", "linked", "inventory", "routes", "boot_members"),
                          "interface projection")
         identity._number(evidence["schema"], "schema", 1)
         _need(evidence["target"] == target, "wrong compiler evidence target")
@@ -561,6 +621,10 @@ def validate(evidence, target, plan, report, *, files, link_map, symbols, source
         else:
             audit._linux(link_map, symbols, trace, target)
         actual = trace.finish(indexes)
+        actual["owners"] = audit.selected(target, units, trace, link_map, symbols, indexes,
+                                           evidence["boot_members"], registered,
+                                           {k: row["members"] for k, row in evidence["indexes"].items()},
+                                           evidence["archives"])
         audit._interfaces(units, registered, trace, replay)
         audit._materials(target, files)
         app = files["bin/repoconductor"]["sha256"]

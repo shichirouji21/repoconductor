@@ -20,6 +20,7 @@ from gmp import need
 import identity
 import intent
 import interface_evidence
+import interface_sources
 import linux_loader
 import map_evidence
 import native_audit
@@ -396,16 +397,26 @@ def _links(folder,tree,row,pristine,logs):
                              if item["ordinal"] and item["ordinal"] not in sdk)
             claimed = Counter((item["evidence"],item["live"]) for item in unit["objects"].values())
             need(actual==claimed,"changed live or discarded native member evidence")
+    _dashboard(folder,tree,row,pristine,maps,app)
+    evidence.guard(native,target)
+
+
+def _dashboard(folder,tree,row,pristine,maps,app):
+    """Reconcile the compiler and source records with the same extracted target."""
+    target=row["target"]
     plan=document(folder/"plan.json",canonical=False)
     mapping=maps["app.map"]
     symbols=maps["app.symbols"]
-    interface_evidence.validate(document(folder/"interfaces.json"),target,plan,app["graph"],
+    identity._fields(app, ("graph","interfaces","source_boundary","bignum","selected"), "dashboard proof")
+    need(archives.digest(folder/"interfaces.json")==app["interfaces"], "changed dashboard compiler proof")
+    need(interface_sources.validate(app["source_boundary"],tree)==target, "wrong dashboard source boundary")
+    result=interface_evidence.validate(document(folder/"interfaces.json"),target,plan,app["graph"],
         files=row["files"],source_root=pristine if (pristine / provenance.BOOT).is_dir() else None,
         link_map=evidence.read(folder/"app.map"),symbols=evidence.read(folder/"app.symbols"),
         map_sha256=mapping["replay_sha256"],symbols_sha256=symbols["replay_sha256"],
         original_map_sha256=mapping["sha256"],original_symbols_sha256=symbols["sha256"])
-    evidence.guard(native,target)
     evidence.guard(app,target)
+    return result
 
 
 def _sdk_ordinals(data):

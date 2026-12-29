@@ -264,6 +264,10 @@ The record binds every extracted path, type, permission and file digest. On **ea
 
 Reconcile the plan, registrations, selected objects, inlining and generated inputs against version-matched upstream trees and supplied notices. Require the tests for substituted GHC licences, wrong versions, omitted embedded works, missing credits, altered sources and unusable replacement materials. Preserve the evidence that the packaged instructions selected a compatible replacement. Keep binaries and source kits private until explicitly cleared for transfer. Any unexplained difference goes back to engineering.
 
+In each native transport, compare `interfaces.json` with the compiler evidence digest in `dashboard.json`. Check the GHC source paths and declarations against the pinned source archive. Two Unix modules re-export dynamic loading functions. The compiler can register those exports even when the application never calls them. Check the incoming imports, identifier uses, aliases and inlined references for both modules and both `System.Process.CommunicationHandle` interfaces. Stop if a linked member or an application module can reach any of the four.
+
+Match each selected `unix` and `process` object to its archive position, defining unit, section and symbol evidence. Names such as `ByteString.o` and `Common.o` repeat. Check discarded regions separately, including the C helpers for dynamic loading. Inspect the packaged sources and notices for copied material, even in files that were never compiled. If a contribution remains unclear or a registration, source or tool changes, stop and return the evidence for review.
+
 ## Create the tag and draft
 
 For production, first recheck the designated final rehearsal bundle using the preceding commands. Reconfirm integration, authorization and exclusive access. Prepare and approve each request only after verifying the preceding result.

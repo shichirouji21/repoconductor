@@ -26,6 +26,7 @@ import embedded
 import gmp
 from gmp import need
 import identity
+import interface_sources
 import link_audit
 import linux_loader
 import materials
@@ -329,11 +330,14 @@ def _links(root, tree, target, plan, packed):
                  for module in modules} for name, modules in generated["interfaces"].items()}
     registration_dir = root / "dist/packagedb" / plan["compiler-id"]
     local = {file.stem:file.read_bytes() for file in registration_dir.glob("*.conf")}
-    _save(root, "interfaces.json", interface_evidence.collect(
+    primary = _save(root, "interfaces.json", interface_evidence.collect(
         target, plan, config, generated, hi_digests=hi, local_registrations=local))
     members = replacement.link_map((root / "program/link.map").read_bytes(),
                                     root / "prefix/lib" / ("libgmp.dylib" if target == native.MAC else "libgmp.so"))
-    return dict(graph=result, bignum=json.loads((root / "bignum.json").read_bytes()), selected=members)
+    boundary = interface_sources.collect(root / "inputs" / interface_sources.BOOT, tree)
+    need(boundary["target"] == target, "wrong source boundary target")
+    return dict(graph=result, interfaces=primary, source_boundary=boundary,
+                bignum=json.loads((root / "bignum.json").read_bytes()), selected=members)
 
 
 def inspect(root, tree, target, tag, epoch):

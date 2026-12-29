@@ -20,6 +20,8 @@ import embedded
 import gmp
 import gmp_table
 import hs_notices
+import interface_routes as routes
+import link_owners
 import sources
 import targets
 
@@ -107,6 +109,10 @@ for _key, (_package, _member, _pattern) in CHECKS.items():
 
 def _sensitive(name):
     _need("DynamicLinker" not in name and "GModule" not in name, "DynamicLinker contribution")
+    _validation(name)
+
+
+def _validation(name):
     _need(not any(s in name.lower() for s in ("simdutf", "validatezisimd", "validate.simd",
                                              "_hs_text_is_valid_utf8")),
           "simdutf contribution")
@@ -385,7 +391,8 @@ def _imports(module, data):
     headers = re.findall(r"^interface[ \t]+(?:[\w.-]+:)?([\w.']+)", text, re.M)
     _need(headers == [module] and "\nexports:" in text and text.endswith("\n"),
           f"invalid interface for {module}")
-    _sensitive(text)
+    _validation(text)
+    routes.inspect(module, text)
     imports = set()
     for line in re.findall(r"^import[ \t]+(.+)$", text, re.M):
         names = re.findall(r"(?:^|[: \t])([A-Z][\w']*(?:\.[A-Z][\w']*)*)(?=[ \t]|$)", line)
@@ -474,12 +481,26 @@ def _generated(target, generated, units):
         _need(type(files) is dict and files == registry[pkg]["files"], f"changed source evidence for {pkg}")
 
 
+def selected(target, units, trace, link_map, symbols, indexes, observed, registered, listings, archives):
+    """Join original ar order, all boot modules and the actual selected occurrences."""
+    result = link_owners.verify(target, units, trace, link_map, symbols, indexes, observed)
+    for pkg, modules in result["modules"].items():
+        members = observed[pkg]["members"]
+        _need(archives[pkg] == observed[pkg]["sha256"], "wrong boot library identity")
+        ordered = [name for name in listings[pkg] if name not in ("__.SYMDEF", "__.SYMDEF SORTED")]
+        _need(ordered == [row["name"] for row in members], "wrong boot library member order")
+        supplied = {row["module"] for row in members if row["module"] is not None}
+        _need(supplied == registered[pkg], "boot library and registration disagree")
+        _need(not set(modules).intersection(routes.CUT | routes.SENSITIVE), "selected inactive POSIX route")
+    return result
+
+
 def verify(target, plan, link_map_bytes, symbols_bytes, registrations, generated) -> dict:
     """Require independent native evidence. Raise on unresolved selection."""
     root, units, _, paths, libs = _layout(target, plan)
     required = {"Lexer.hs", "Parser.hs", "Paths_repoconductor.hs", "data/AlexTemplate.hs",
                 "data/HappyTemplate.hs", "archives", "interfaces", "sources", "files",
-                "expected_files", "archive_hashes", "linked"}
+                "expected_files", "archive_hashes", "linked", "boot_members"}
     if target == MAC:
         required.add("required.o")
     _need(type(generated) is dict and generated.keys() == required, "missing generated or build evidence")
@@ -498,6 +519,10 @@ def verify(target, plan, link_map_bytes, symbols_bytes, registrations, generated
         _linux(link_map_bytes, symbols_bytes, trace, target)
     report = trace.finish(indexes)
     interfaces = _interfaces(units, registered, trace, generated["interfaces"])
+    report["owners"] = selected(target, units, trace, link_map_bytes, symbols_bytes, indexes,
+                                generated["boot_members"], registered,
+                                {k: raw.decode().splitlines() for k, raw in generated["archives"].items()},
+                                digests)
     files = generated["files"]
     _need(files == generated["expected_files"], "package inventory mismatch")
     _materials(target, files)
@@ -592,6 +617,8 @@ def evidence(root, authenticated_sources, target, plan, package, expected_files,
         listing = retain / (pkg + ".members") if retain is not None else None
         generated["archives"][pkg] = _inspect(root, listing, "/usr/bin/ar", "-t", archive)
         generated["archive_hashes"][pkg] = archives.digest(archive)
+    generated["boot_members"] = link_owners.archive(target, units, {
+        pkg: _file(Path(path)).read_bytes() for path, pkg in libs.items() if pkg in link_owners.PACKAGES})
     ghc = (root / "ghc/bin/ghc").resolve(strict=True)
     _need(ghc.is_relative_to(root / "ghc") and ghc.is_file(), "wrong private GHC")
     for pkg in sorted(_active_units(units)):
