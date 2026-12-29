@@ -1,0 +1,207 @@
+{
+  "git-2.56.1/connect.c": {
+    "after": "1ca57f2733a5a55b25cb62370b7ac1d3d02c64bc5c17f9c83762dd9bbe9ba4b8",
+    "before": "02363f9f84e69ca02a4ebda07629ec234a38662d24a46dd348aee7c4ecc635e1",
+    "hunks": [
+      [
+        0,
+        "#define USE_THE_REPOSITORY_VARIABLE\n\n#include \"git-compat-util.h\"\n#include \"config.h\"\n#include \"environment.h\"\n#include \"gettext.h\"\n#include \"hex.h\"\n#include \"pkt-line.h\"\n",
+        "/* Modified for RepoConductor, 2026-12-29. Resolve private tools. */\n#define USE_THE_REPOSITORY_VARIABLE\n\n#include \"git-compat-util.h\"\n#include \"config.h\"\n#include \"environment.h\"\n#include \"exec-cmd.h\"\n#include \"gettext.h\"\n#include \"hex.h\"\n#include \"pkt-line.h\"\n"
+      ],
+      [
+        1400,
+        "\t\t\t  int flags)\n{\n\tconst char *ssh;\n\tenum ssh_variant variant;\n\n\tif (looks_like_command_line_option(ssh_host))\n",
+        "\t\t\t  int flags)\n{\n\tconst char *ssh;\n\tchar *bundled_ssh = NULL;\n\tenum ssh_variant variant;\n\n\tif (looks_like_command_line_option(ssh_host))\n"
+      ],
+      [
+        1418,
+        "\n\t\tssh = getenv(\"GIT_SSH\");\n\t\tif (!ssh)\n\t\t\tssh = \"ssh\";\n\t\tvariant = determine_ssh_variant(ssh, 0);\n\t}\n\n",
+        "\n\t\tssh = getenv(\"GIT_SSH\");\n\t\tif (!ssh)\n\t\t\tssh = bundled_ssh = system_path(\"libexec/ssh/ssh\");\n\t\tvariant = determine_ssh_variant(ssh, 0);\n\t}\n\n"
+      ],
+      [
+        1438,
+        "\t}\n\n\tstrvec_push(&conn->args, ssh);\n\tpush_ssh_options(&conn->args, &conn->env, variant, port, version,\n\t\t\t flags);\n\tstrvec_push(&conn->args, ssh_host);\n",
+        "\t}\n\n\tstrvec_push(&conn->args, ssh);\n\tfree(bundled_ssh);\n\tpush_ssh_options(&conn->args, &conn->env, variant, port, version,\n\t\t\t flags);\n\tstrvec_push(&conn->args, ssh_host);\n"
+      ]
+    ]
+  },
+  "git-2.56.1/exec-cmd.c": {
+    "after": "fa518a2de9c48ce353ae523352a413286ea458b1fe2d6fe8f9154b54ed3b84fc",
+    "before": "3c6d08239b7e7527c0154a95787817f240bd5b0775dbaaf4b305ddd362b36962",
+    "hunks": [
+      [
+        0,
+        "#include \"git-compat-util.h\"\n#include \"abspath.h\"\n#include \"environment.h\"\n",
+        "/* Modified for RepoConductor, 2026-12-29. Resolve private tools. */\n#include \"git-compat-util.h\"\n#include \"abspath.h\"\n#include \"environment.h\"\n"
+      ],
+      [
+        53,
+        "\t    !(prefix = strip_path_suffix(executable_dirname, GIT_EXEC_PATH)) &&\n\t    !(prefix = strip_path_suffix(executable_dirname, BINDIR)) &&\n\t    !(prefix = strip_path_suffix(executable_dirname, \"git\"))) {\n\t\tprefix = FALLBACK_RUNTIME_PREFIX;\n\t\ttrace_printf(\"RUNTIME_PREFIX requested, \"\n\t\t\t\t\"but prefix computation failed.  \"\n\t\t\t\t\"Using static fallback '%s'.\\n\", prefix);\n\t}\n\treturn prefix;\n}\n",
+        "\t    !(prefix = strip_path_suffix(executable_dirname, GIT_EXEC_PATH)) &&\n\t    !(prefix = strip_path_suffix(executable_dirname, BINDIR)) &&\n\t    !(prefix = strip_path_suffix(executable_dirname, \"git\"))) {\n\t\tdie(\"cannot locate private Git installation\");\n\t}\n\treturn prefix;\n}\n"
+      ]
+    ]
+  },
+  "git-2.56.1/git-merge-octopus.sh": {
+    "after": "dde3a4936770072a962101e092b13fc7c0ca0132a8b8a09144a23b2dce8dc632",
+    "before": "c5d08a8c4e5afc8b48d965c309d3b98930592da304cf04ac265c8b24ea3d6891",
+    "hunks": [
+      [
+        0,
+        "#!/bin/sh\n#\n# Copyright (c) 2005 Junio C Hamano\n#\n",
+        "#!/bin/sh\n# Modified for RepoConductor, 2026-12-29. Use private script utilities.\n#\n# Copyright (c) 2005 Junio C Hamano\n#\n"
+      ],
+      [
+        43,
+        "if ! git diff-index --quiet --cached HEAD --\nthen\n    gettextln \"Error: Your local changes to the following files would be overwritten by merge\"\n    git diff-index --cached --name-only HEAD -- | sed -e 's/^/    /'\n    exit 2\nfi\nMRC=$(git rev-parse --verify -q $head)\n",
+        "if ! git diff-index --quiet --cached HEAD --\nthen\n    gettextln \"Error: Your local changes to the following files would be overwritten by merge\"\n    git diff-index --cached --name-only HEAD -- | \"$GIT_EXEC_PATH/../toybox\" sed -e 's/^/    /'\n    exit 2\nfi\nMRC=$(git rev-parse --verify -q $head)\n"
+      ],
+      [
+        65,
+        "\teval pretty_name=\\${GITHEAD_$SHA1:-$SHA1}\n\tif test \"$SHA1\" = \"$pretty_name\"\n\tthen\n\t\tSHA1_UP=\"$(echo \"$SHA1\" | tr a-z A-Z)\"\n\t\teval pretty_name=\\${GITHEAD_$SHA1_UP:-$pretty_name}\n\tfi\n\tcommon=$(git merge-base --all $SHA1 $MRC) ||\n",
+        "\teval pretty_name=\\${GITHEAD_$SHA1:-$SHA1}\n\tif test \"$SHA1\" = \"$pretty_name\"\n\tthen\n\t\tSHA1_UP=\"$(echo \"$SHA1\" | \"$GIT_EXEC_PATH/../toybox\" sed y/abcdef/ABCDEF/)\"\n\t\teval pretty_name=\\${GITHEAD_$SHA1_UP:-$pretty_name}\n\tfi\n\tcommon=$(git merge-base --all $SHA1 $MRC) ||\n"
+      ]
+    ]
+  },
+  "git-2.56.1/git-merge-one-file.sh": {
+    "after": "cb07159c459fe16a00b5e4e7b697a710b91b885314946f93cb0360add802c102",
+    "before": "496bd3daaca988726b23252e8032f8e3cc38913dbe2a0d9f1bafd7b7276ae717",
+    "hunks": [
+      [
+        0,
+        "#!/bin/sh\n#\n# Copyright (c) Linus Torvalds, 2005\n#\n",
+        "#!/bin/sh\n# Modified for RepoConductor, 2026-12-29. Use private script utilities.\n#\n# Copyright (c) Linus Torvalds, 2005\n#\n"
+      ],
+      [
+        58,
+        "\tfi\n\tif test -f \"$4\"\n\tthen\n\t\trm -f -- \"$4\" &&\n\t\trmdir -p \"$(expr \"z$4\" : 'z\\(.*\\)/')\" 2>/dev/null || :\n\tfi &&\n\t\texec git update-index --remove -- \"$4\"\n\t;;\n",
+        "\tfi\n\tif test -f \"$4\"\n\tthen\n\t\t\"$GIT_EXEC_PATH/../toybox\" rm -f -- \"$4\" &&\n\t\t\"$GIT_EXEC_PATH/../toybox\" rmdir -p \"$(if test \"${4%/*}\" != \"$4\"; then printf '%s\\n' \"${4%/*}\"; fi)\" 2>/dev/null || :\n\tfi &&\n\t\texec git update-index --remove -- \"$4\"\n\t;;\n"
+      ],
+      [
+        138,
+        "\n\t# Create the working tree file, using \"our tree\" version from the\n\t# index, and then store the result of the merge.\n\tgit checkout-index -f --stage=2 -- \"$4\" && cat \"$src1\" >\"$4\" || exit 1\n\trm -f -- \"$orig\" \"$src1\" \"$src2\"\n\n\tif test \"$6\" != \"$7\"\n\tthen\n",
+        "\n\t# Create the working tree file, using \"our tree\" version from the\n\t# index, and then store the result of the merge.\n\tgit checkout-index -f --stage=2 -- \"$4\" && \"$GIT_EXEC_PATH/../toybox\" cat \"$src1\" >\"$4\" || exit 1\n\t\"$GIT_EXEC_PATH/../toybox\" rm -f -- \"$orig\" \"$src1\" \"$src2\"\n\n\tif test \"$6\" != \"$7\"\n\tthen\n"
+      ]
+    ]
+  },
+  "git-2.56.1/git-merge-resolve.sh": {
+    "after": "f0531858b13d1312ad9cce83a935abde6a97a52d3047e68587380eaaed746c1b",
+    "before": "5638e11ae0ffa26607545afc060cc603083863acb1f7c723547d6dc1d3ff29c9",
+    "hunks": [
+      [
+        0,
+        "#!/bin/sh\n#\n# Copyright (c) 2005 Linus Torvalds\n# Copyright (c) 2005 Junio C Hamano\n",
+        "#!/bin/sh\n# Modified for RepoConductor, 2026-12-29. Use private script utilities.\n#\n# Copyright (c) 2005 Linus Torvalds\n# Copyright (c) 2005 Junio C Hamano\n"
+      ],
+      [
+        10,
+        "if ! git diff-index --quiet --cached HEAD --\nthen\n    gettextln \"Error: Your local changes to the following files would be overwritten by merge\"\n    git diff-index --cached --name-only HEAD -- | sed -e 's/^/    /'\n    exit 2\nfi\n\n",
+        "if ! git diff-index --quiet --cached HEAD --\nthen\n    gettextln \"Error: Your local changes to the following files would be overwritten by merge\"\n    git diff-index --cached --name-only HEAD -- | \"$GIT_EXEC_PATH/../toybox\" sed -e 's/^/    /'\n    exit 2\nfi\n\n"
+      ]
+    ]
+  },
+  "git-2.56.1/git-sh-i18n.sh": {
+    "after": "e21d7f68385804141545b1fffe07d05e81d749034f51b9b732cb44974e8604e9",
+    "before": "7e737b61612d686583fd28e5344e4c33eaf4dc621599c12de28c09459b0a4a63",
+    "hunks": [
+      [
+        11,
+        "\tTEXTDOMAINDIR=\"@LOCALEDIR@\"\n",
+        "\t# Modified for RepoConductor, 2026-12-29. Use a relocatable locale path.\n\tTEXTDOMAINDIR=\"$GIT_EXEC_PATH/../../share/locale\"\n"
+      ]
+    ]
+  },
+  "git-2.56.1/git-sh-setup.sh": {
+    "after": "032229d4e55df0e5ab519269b776c5a09387d43ea10e9024bb7dc5c214260be2",
+    "before": "42476ea2da7bcfcd3f6515d204432303f2b7eb3e0b2354b8f3d7a424d0c3854a",
+    "hunks": [
+      [
+        0,
+        "# This shell scriplet is meant to be included by other shell scripts\n# to set up some variables pointing at the normal git directories and\n# a few helper shell functions.\n\n",
+        "# This shell scriplet is meant to be included by other shell scripts\n# Modified for RepoConductor, 2026-12-29. Use private script utilities.\n# to set up some variables pointing at the normal git directories and\n# a few helper shell functions.\n\n"
+      ],
+      [
+        74,
+        "\t\techo exit $?\n\t)\"\nelse\n\tdashless=$(basename -- \"$0\" | sed -e 's/-/ /')\n\tusage() {\n\t\tdie \"$(eval_gettext \"usage: \\$dashless \\$USAGE\")\"\n\t}\n",
+        "\t\techo exit $?\n\t)\"\nelse\n\tdashless=$(\"$GIT_EXEC_PATH/../toybox\" basename -- \"$0\" | \"$GIT_EXEC_PATH/../toybox\" sed -e 's/-/ /')\n\tusage() {\n\t\tdie \"$(eval_gettext \"usage: \\$dashless \\$USAGE\")\"\n\t}\n"
+      ],
+      [
+        289,
+        "\n\n# Platform specific tweaks to work around some commands\ncase $(uname -s) in\n*MINGW*)\n\t# Windows has its own (incompatible) sort and find\n\tsort () {\n",
+        "\n\n# Platform specific tweaks to work around some commands\ncase $(\"$GIT_EXEC_PATH/../toybox\" uname -s) in\n*MINGW*)\n\t# Windows has its own (incompatible) sort and find\n\tsort () {\n"
+      ]
+    ]
+  },
+  "git-2.56.1/git-submodule.sh": {
+    "after": "d82c678076174c40412ef88406c14426c3694582c856e73a4cf7bcd15d683ea8",
+    "before": "55a1a450b48fb98cc8c3f5745c411e3391ac7659f46eb4b7eef9053aa3614353",
+    "hunks": [
+      [
+        0,
+        "#!/bin/sh\n#\n# git-submodule.sh: add, init, update or list git submodules\n#\n# Copyright (c) 2007 Lars Hjemli\n\ndashless=$(basename \"$0\" | sed -e 's/-/ /')\nUSAGE=\"[--quiet] [--cached]\n   or: $dashless [--quiet] add [-b <branch>] [-f|--force] [--name <name>] [--reference <repository>] [--] <repository> [<path>]\n   or: $dashless [--quiet] status [--cached] [--recursive] [--] [<path>...]\n",
+        "#!/bin/sh\n# Modified for RepoConductor, 2026-12-29. Use private script utilities.\n#\n# git-submodule.sh: add, init, update or list git submodules\n#\n# Copyright (c) 2007 Lars Hjemli\n\ndashless=$(\"$GIT_EXEC_PATH/../toybox\" basename \"$0\" | \"$GIT_EXEC_PATH/../toybox\" sed -e 's/-/ /')\nUSAGE=\"[--quiet] [--cached]\n   or: $dashless [--quiet] add [-b <branch>] [-f|--force] [--name <name>] [--reference <repository>] [--] <repository> [<path>]\n   or: $dashless [--quiet] status [--cached] [--recursive] [--] [<path>...]\n"
+      ],
+      [
+        667,
+        "\tusage\nfi\n\n\"cmd_$(echo $command | sed -e s/-/_/g)\" \"$@\"\n",
+        "\tusage\nfi\n\n\"cmd_$(echo $command | \"$GIT_EXEC_PATH/../toybox\" sed -e s/-/_/g)\" \"$@\"\n"
+      ]
+    ]
+  },
+  "openssh-10.6p2/ssh-sk-client.c": {
+    "after": "ec112456d8b00b6e13a9ee478c9762dc6a4cc30ba85b1e4e6971824ca03a6851",
+    "before": "cef926755c9a54d6ba56cbe8a42c2f807dd8d1d44dc6fb8fc3ecd16f1cac4498",
+    "hunks": [
+      [
+        0,
+        "/* $OpenBSD: ssh-sk-client.c,v 1.18 2026/03/11 09:10:59 dtucker Exp $ */\n/*\n * Copyright (c) 2019 Google LLC\n",
+        "/* Modified for RepoConductor, 2026-12-29. Locate private client tools. */\n/* $OpenBSD: ssh-sk-client.c,v 1.18 2026/03/11 09:10:59 dtucker Exp $ */\n/*\n * Copyright (c) 2019 Google LLC\n"
+      ],
+      [
+        39,
+        "#include \"ssh-sk.h\"\n#include \"misc.h\"\n\n/* #define DEBUG_SK 1 */\n\nstatic int\n",
+        "#include \"ssh-sk.h\"\n#include \"misc.h\"\n\nchar *rc_sk_helper;\n\n/* #define DEBUG_SK 1 */\n\nstatic int\n"
+      ],
+      [
+        56,
+        "\n\thelper = getenv(\"SSH_SK_HELPER\");\n\tif (helper == NULL || strlen(helper) == 0)\n\t\thelper = _PATH_SSH_SK_HELPER;\n#ifdef DEBUG_SK\n\tverbosity = \"-vvv\";\n#endif\n",
+        "\n\thelper = getenv(\"SSH_SK_HELPER\");\n\tif (helper == NULL || strlen(helper) == 0)\n\t\thelper = rc_sk_helper;\n    if (helper == NULL)\n        return SSH_ERR_SYSTEM_ERROR;\n#ifdef DEBUG_SK\n\tverbosity = \"-vvv\";\n#endif\n"
+      ]
+    ]
+  },
+  "openssh-10.6p2/ssh.c": {
+    "after": "be0ab87790980b044ea9fe643fb145d2149199e2466a673c962ae5375be5e7b0",
+    "before": "3ebc245466a9b4515eadf9b9eafbbf20a9a8c1a0a43a257dfe815ed01ca28f99",
+    "hunks": [
+      [
+        0,
+        "/* $OpenBSD: ssh.c,v 1.642 2026/09/23 21:42:39 djm Exp $ */\n/*\n * Author: Tatu Ylonen <ylo@cs.hut.fi>\n",
+        "/* Modified for RepoConductor, 2026-12-29. Locate private client tools. */\n/* $OpenBSD: ssh.c,v 1.642 2026/09/23 21:42:39 djm Exp $ */\n/*\n * Author: Tatu Ylonen <ylo@cs.hut.fi>\n"
+      ],
+      [
+        612,
+        "\t}\n}\n\n/*\n * Main program for the ssh client.\n */\n",
+        "\t}\n}\n\n\n/* The client starts a private helper unless the user selected one. */\nextern char *rc_sk_helper;\n\n/* ProxyJump runs percent expansion and then passes the command to a shell. */\nstatic char *\nrc_proxy_path(const char *s)\n{\n    char *result = xcalloc(strlen(s) + 1, 4), *p = result;\n\n    *p++ = '\\'';\n    for (; *s; s++) {\n        if (*s == '\\'') {\n            *p++ = '\\'';\n            *p++ = '\\\\';\n            *p++ = '\\'';\n        } else if (*s == '%') {\n            *p++ = '%';\n        }\n        *p++ = *s;\n    }\n    *p++ = '\\'';\n    *p = '\\0';\n    return result;\n}\n\n/*\n * Main program for the ssh client.\n */\n"
+      ],
+      [
+        697,
+        "\tuse_syslog = 0;\n\tlogfile = NULL;\n\targv0 = av[0];\n\n again:\n\t/* remaining: HUdhjruz */\n",
+        "\tuse_syslog = 0;\n\tlogfile = NULL;\n\targv0 = av[0];\n    if (argv0[0] != '/')\n        fatal(\"private SSH requires an absolute path\");\n    xasprintf(&rc_sk_helper, \"%.*s/ssh-sk-helper\",\n        (int)(strrchr(argv0, '/') - argv0), argv0);\n\n again:\n\t/* remaining: HUdhjruz */\n"
+      ],
+      [
+        1276,
+        "\t */\n\tif (options.jump_host != NULL) {\n\t\tchar port_s[8];\n\t\tconst char *jumpuser = options.jump_user, *sshbin = argv0;\n\t\tint port = options.port, jumpport = options.jump_port;\n\n\t\tif (port <= 0)\n",
+        "\t */\n\tif (options.jump_host != NULL) {\n\t\tchar port_s[8];\n\t\tconst char *jumpuser = options.jump_user;\n        char *sshbin, *config_arg;\n\t\tint port = options.port, jumpport = options.jump_port;\n\n\t\tif (port <= 0)\n"
+      ],
+      [
+        1289,
+        "\t\t    strcmp(options.user, jumpuser) == 0)\n\t\t\tfatal(\"jumphost loop via %s\", options.jump_host);\n\n\t\t/*\n\t\t * Try to use SSH indicated by argv[0], but fall back to\n\t\t * \"ssh\" if it appears unavailable.\n\t\t */\n\t\tif (strchr(argv0, '/') != NULL && access(argv0, X_OK) != 0)\n\t\t\tsshbin = \"ssh\";\n\n\t\t/* Consistency check */\n\t\tif (options.proxy_command != NULL &&\n",
+        "\t\t    strcmp(options.user, jumpuser) == 0)\n\t\t\tfatal(\"jumphost loop via %s\", options.jump_host);\n\n        sshbin = rc_proxy_path(argv0);\n        config_arg = config == NULL ? NULL : rc_proxy_path(config);\n\n\t\t/* Consistency check */\n\t\tif (options.proxy_command != NULL &&\n"
+      ],
+      [
+        1317,
+        "\t\t    options.jump_extra == NULL ? \"\" : options.jump_extra,\n\t\t    /* Optional \"-F\" argument if -F specified */\n\t\t    config == NULL ? \"\" : \" -F \",\n\t\t    config == NULL ? \"\" : config,\n\t\t    /* Optional \"-v\" arguments if -v set */\n\t\t    debug_flag ? \" -\" : \"\",\n\t\t    debug_flag, \"vvv\",\n\t\t    /* Mandatory hostname */\n\t\t    options.jump_host);\n\t\tdebug(\"Setting implicit ProxyCommand from ProxyJump: %s\",\n\t\t    options.proxy_command);\n\t}\n\n",
+        "\t\t    options.jump_extra == NULL ? \"\" : options.jump_extra,\n\t\t    /* Optional \"-F\" argument if -F specified */\n\t\t    config == NULL ? \"\" : \" -F \",\n\t\t    config_arg == NULL ? \"\" : config_arg,\n\t\t    /* Optional \"-v\" arguments if -v set */\n\t\t    debug_flag ? \" -\" : \"\",\n\t\t    debug_flag, \"vvv\",\n\t\t    /* Mandatory hostname */\n\t\t    options.jump_host);\n\t\tfree(sshbin);\n        free(config_arg);\n        debug(\"Setting implicit ProxyCommand from ProxyJump: %s\",\n\t\t    options.proxy_command);\n\t}\n\n"
+      ]
+    ]
+  }
+}
