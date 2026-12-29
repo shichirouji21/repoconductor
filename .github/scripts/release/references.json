@@ -1,0 +1,397 @@
+{
+  "inputs": {
+    "15.1.0-DerivedCoreProperties.txt": {
+      "url": "https://www.unicode.org/Public/15.1.0/ucd/DerivedCoreProperties.txt",
+      "sha256": "f55d0db69123431a7317868725b1fcbf1eab6b265d756d1bd7f0f6d9f9ee108b",
+      "scope": "all"
+    },
+    "15.1.0-DerivedNormalizationProps.txt": {
+      "url": "https://www.unicode.org/Public/15.1.0/ucd/DerivedNormalizationProps.txt",
+      "sha256": "8875dccee2bc1a7c1fe568a3b502a9e78c9e0495afd96b6568b4294d0ed1f7e1",
+      "scope": "linux"
+    },
+    "15.1.0-Idna2008.txt": {
+      "url": "https://www.unicode.org/Public/idna/idna2008derived/Idna2008-15.1.0.txt",
+      "sha256": "0729ec8d63ede7fe9f90b14e069cee550050bbdecc0356162a975d3aa9cb6322",
+      "scope": "linux"
+    },
+    "15.1.0-IdnaMappingTable.txt": {
+      "url": "https://www.unicode.org/Public/idna/15.1.0/IdnaMappingTable.txt",
+      "sha256": "402cbd285f1f952fcd0834b63541d54f69d3d8f1b8f8599bf71a1a14935f82c4",
+      "scope": "linux"
+    },
+    "15.1.0-UnicodeData.txt": {
+      "url": "https://www.unicode.org/Public/15.1.0/ucd/UnicodeData.txt",
+      "sha256": "2fc713e6a31a87c4850a37fe2caffa4218180fadb5de86b43a143ddb4581fb86",
+      "scope": "all"
+    },
+    "16.0.0-CaseFolding.txt": {
+      "url": "https://www.unicode.org/Public/16.0.0/ucd/CaseFolding.txt",
+      "sha256": "6f1f9c588eb4a5c718d9e8f93b782685e5c7fec872cf05e8e6878053599e09bb",
+      "scope": "all"
+    },
+    "16.0.0-SpecialCasing.txt": {
+      "url": "https://www.unicode.org/Public/16.0.0/ucd/SpecialCasing.txt",
+      "sha256": "8d5de354eef79f2395a54c9c7dcebbaf3d30fc962d0f85611ea97aa973a0c451",
+      "scope": "all"
+    },
+    "17.0.0-EastAsianWidth.txt": {
+      "url": "https://www.unicode.org/Public/17.0.0/ucd/EastAsianWidth.txt",
+      "sha256": "ea7ce50f3444a050333448dffef1cadd9325af55cbb764b4a2280faf52170a33",
+      "scope": "all"
+    },
+    "17.0.0-UnicodeData.txt": {
+      "url": "https://www.unicode.org/Public/17.0.0/ucd/UnicodeData.txt",
+      "sha256": "2e1efc1dcb59c575eedf5ccae60f95229f706ee6d031835247d843c11d96470c",
+      "scope": "all"
+    },
+    "3.2.0-CompositionExclusions.txt": {
+      "url": "https://www.unicode.org/Public/3.2-Update/CompositionExclusions-3.2.0.txt",
+      "sha256": "1d3a450d0f39902710df4972ac4a60ec31fbcb54ffd4d53cd812fc1200c732cb",
+      "scope": "linux"
+    },
+    "3.2.0-UnicodeData.txt": {
+      "url": "https://www.unicode.org/Public/3.2-Update/UnicodeData-3.2.0.txt",
+      "sha256": "5e444028b6e76d96f9dc509609c5e3222bf609056f35e5fcde7e6fb8a58cd446",
+      "scope": "linux"
+    },
+    "Ranged-sets-0.5.0.LICENSE": {
+      "url": "https://hackage-content.haskell.org/package/Ranged-sets-0.5.0/src/LICENSE.txt",
+      "sha256": "613d61e006c5c42aed8062bb110c7a160dcec7ae2508c1c6b612943452ea2c83",
+      "scope": "all"
+    },
+    "Win32-2.13.4.0.LICENSE": {
+      "url": "https://hackage-content.haskell.org/package/Win32-2.13.4.0/src/LICENSE",
+      "sha256": "be5f35ab473d27de3e13e04acd79119b97a661d10e3a3c0a826cee472462fb47",
+      "scope": "all"
+    },
+    "filepath-1.4.2.2.LICENSE": {
+      "url": "https://hackage-content.haskell.org/package/filepath-1.4.2.2/src/LICENSE",
+      "sha256": "ab5d673bec862e824a264b00113a4ba4fe3edfd303fa7175da85d4e1c7e595cd",
+      "scope": "all"
+    },
+    "hh_avx2.h": {
+      "url": "https://raw.githubusercontent.com/google/highwayhash/0aaf66b/highwayhash/hh_avx2.h",
+      "sha256": "3719f936a833a8f9c5fe95ca6ba293f4bcb6b21eb89d6cabfc13bb824f5ba2d6",
+      "scope": "all"
+    },
+    "hh_vsx-0aaf66b.h": {
+      "url": "https://raw.githubusercontent.com/google/highwayhash/0aaf66b/highwayhash/hh_vsx.h",
+      "sha256": "16a788b70c0e74133191884fbc9fd624eb06d37ae0dd8d44a431c1188209ce36",
+      "scope": "all"
+    },
+    "highwayhash-0aaf66b.LICENSE": {
+      "url": "https://raw.githubusercontent.com/google/highwayhash/0aaf66b/LICENSE",
+      "sha256": "8c6db340475136df3c1201d458fa5755698eace76e510471ecc9d857d6083dac",
+      "scope": "all"
+    },
+    "old-locale-1.0.0.7.LICENSE": {
+      "url": "https://hackage-content.haskell.org/package/old-locale-1.0.0.7/src/LICENSE",
+      "sha256": "e06262d9e31494d84bb3a2f3ef5805502deb7568cea6e677a81a28b69153f557",
+      "scope": "all"
+    },
+    "primitive-0.7.4.0.LICENSE": {
+      "url": "https://hackage-content.haskell.org/package/primitive-0.7.4.0/src/LICENSE",
+      "sha256": "cd6b51ecce7bc97a7bbd8500797c350a72f2f9c8e3aaf9d7154b9064d16316ea",
+      "scope": "all"
+    },
+    "pytorch.LICENSE": {
+      "url": "https://raw.githubusercontent.com/endorno/pytorch/master/LICENSE",
+      "sha256": "2fb47786d7f4411b9771c5867bcc227b8a6e98befa67aab20fe9cc772992c882",
+      "scope": "all"
+    },
+    "simdutf-5.2.8.LICENSE-APACHE": {
+      "url": "https://raw.githubusercontent.com/simdutf/simdutf/v5.2.8/LICENSE-APACHE",
+      "sha256": "3d34610fc6b5e1b0bfe4e2f36171c2d62c28ef05cb8d704f5a0073be41a43b3d",
+      "scope": "all"
+    },
+    "simdutf-5.2.8.LICENSE-MIT": {
+      "url": "https://raw.githubusercontent.com/simdutf/simdutf/v5.2.8/LICENSE-MIT",
+      "sha256": "fc8dbc04e03ad4efc08a647ffe7f995b811a95bc04c0e85a56d5277c6593fa5f",
+      "scope": "all"
+    },
+    "singletons-2.4.1.LICENSE": {
+      "url": "https://hackage-content.haskell.org/package/singletons-2.4.1/src/LICENSE",
+      "sha256": "0570e5dff3a7f66dfdf19a9b59bc08fda5453f9a1a93ef2ddabd844ec7ad9038",
+      "scope": "all"
+    },
+    "unicode-license.txt": {
+      "url": "https://www.unicode.org/license.txt",
+      "sha256": "e7a93b009565cfce55919a381437ac4db883e9da2126fa28b91d12732bc53d96",
+      "scope": "all"
+    },
+    "wcwidth.c": {
+      "url": "https://www.cl.cam.ac.uk/~mgk25/ucs/wcwidth.c",
+      "sha256": "6e661fc7f9e0c7a28905ba5fcb12f6b76dd881f948d4d65cad0e00547890613c",
+      "scope": "all"
+    },
+    "xxHash-0.8.3.LICENSE": {
+      "url": "https://raw.githubusercontent.com/Cyan4973/xxHash/v0.8.3/LICENSE",
+      "sha256": "6ffedbc0f7878612d2b23589f1ff2ab15633e1df7963a5d9fc750ec5500c7e7a",
+      "scope": "all"
+    }
+  },
+  "origins": {
+    "filepath": {
+      "scope": "all",
+      "finding": "All three template-haskell modules name filepath 1.4.2.2. Its BSD licence names Neil Mitchell 2005–2020. Preserve this independent origin even though the text coincides with the newer filepath package. The vendored source files have edits.",
+      "sources": {
+        "ghc-9.10.3/libraries/template-haskell/vendored-filepath/System/FilePath.hs": "59ea80ce7f385f9ad10be8dd6c18248e687a93aca168d000185e573096e1548b",
+        "ghc-9.10.3/libraries/template-haskell/vendored-filepath/System/FilePath/Posix.hs": "e04f064cb8b52400cef596cd609d3291b0316cfc589263c4cb264e01f8f4326e",
+        "ghc-9.10.3/libraries/template-haskell/vendored-filepath/System/FilePath/Windows.hs": "6b595ec2ce6658ecbe296ebd87ea5a234d5ad766b1d2e4d953189ccd861139c9"
+      },
+      "comparison": {
+        "url": "https://hackage-content.haskell.org/package/filepath-1.4.2.2.tar.gz",
+        "sha256": "bdd64be4dcdb0f712651a73833351c6ee0768e367786fc63e3510bf53e952667",
+        "members": {
+          "filepath-1.4.2.2/LICENSE": "ab5d673bec862e824a264b00113a4ba4fe3edfd303fa7175da85d4e1c7e595cd",
+          "filepath-1.4.2.2/System/FilePath.hs": "752e597e948c58fd549d981784a71997a3b0c2207181666e77ad718156876e80",
+          "filepath-1.4.2.2/System/FilePath/Posix.hs": "8621b0221278e91c679b8a0c5024fec90b844b8194ecd4821f4c0bcc6647b6c0",
+          "filepath-1.4.2.2/System/FilePath/Windows.hs": "732c41945b70529a604f9032474c55c84ce5f9fdcf11f52969844aa3f7374daa"
+        }
+      }
+    },
+    "ghc": {
+      "scope": "all",
+      "finding": "GHC’s ucd2haskell script specifies both Unicode 15.1.0 checksums. Retain the separate Composewell notice.",
+      "sources": {
+        "ghc-9.10.3/libraries/ghc-internal/tools/ucd2haskell/ucd.sh": "0bb245b6d87030314c17a11d83fc517d7c0e14d7b6565b9bb40d8d20fab36d05",
+        "ghc-9.10.3/libraries/ghc-internal/tools/ucd2haskell/unicode_version": "345d4a8356060729c191b5fd513b5fac0e2fbcf11b861777a0a5d2752b49e64d",
+        "ghc-9.10.3/libraries/ghc-internal/src/GHC/Internal/Unicode/Char/DerivedCoreProperties.hs": "51e94ab38597aa08eb5730fe934e905e0f7b9809f0603befa976f00ffd1241f1",
+        "ghc-9.10.3/libraries/ghc-internal/src/GHC/Internal/Unicode/Char/UnicodeData/GeneralCategory.hs": "b555db4d6b90e29ede5c8f9e6508bd0156a870ce17389df8760587063e76ce81"
+      }
+    },
+    "git": {
+      "scope": "all",
+      "finding": "Git’s generator uses the latest Unicode data. The Unicode 17.0.0 category and width ranges reproduce the complete header. The Cambridge source credits Markus Kuhn and supplies his 2007 permission notice. Git points to his directory, without an exact import revision.",
+      "sources": {
+        "git-2.56.1/tools/update-unicode/update_unicode.sh": "bea83a2db175ccd2c3a1ac42b1972edd91ae32866bee9ec343ea0120134bc2a2",
+        "git-2.56.1/unicode-width.h": "d2d39ae6ca5b0cb0ee1ae1ecd436fb84453259b42430fa971decbe271955a234",
+        "git-2.56.1/utf8.c": "89ad0454991338829e11625b3d0e4593bc5e470bc64082c8555f5bc71dd4d82f"
+      }
+    },
+    "gmodule": {
+      "scope": "all",
+      "finding": "The unix modules cite the BSD text in libraries/base and a GModule.chs origin in c2hs. The checked c2hs releases do not contain that file. Its historical terms remain unresolved. Do not assign the later tool’s licence to these modules by inference.",
+      "sources": {
+        "ghc-9.10.3/libraries/unix/System/Posix/DynamicLinker/Prim.hsc": "ad66d3be4581f062bff7ea5131aa02793cf94d6f7593a361c57c208b3d52a5ca",
+        "ghc-9.10.3/libraries/unix/System/Posix/DynamicLinker/Module.hsc": "0b0d16a25a63a043ca1a41e1498599145f8826dca284fc538628a98d36815300",
+        "ghc-9.10.3/libraries/unix/System/Posix/DynamicLinker/Module/ByteString.hsc": "ef60f8f48860382f779effe5623bd66a51fe9d0c229ddb1c0d8940dc70fad7a3"
+      },
+      "checked": [
+        {
+          "url": "https://hackage-content.haskell.org/package/c2hs-0.15.1.tar.gz",
+          "sha256": "a9938d6a8cc63bfd5d498159316624a8fe91f7f05d4e919e31be22f4b64c9aca"
+        },
+        {
+          "url": "https://hackage-content.haskell.org/package/c2hs-0.16.0.tar.gz",
+          "sha256": "33b6a7c5d6d8bfba25110d3a727f4bee3cb1dd3dc5ab66042d09e4fc106256cc"
+        },
+        {
+          "url": "https://hackage-content.haskell.org/package/c2hs-0.17.2.tar.gz",
+          "sha256": "b32ff232cf59d41ed875579400f95661bf5a194b94ccf4ea935315df7e0433f7"
+        },
+        {
+          "url": "https://hackage-content.haskell.org/package/c2hs-0.28.8.tar.gz",
+          "sha256": "390632cffc561c32483af474aac50168a68f0fa382096552e37749923617884c"
+        }
+      ]
+    },
+    "highwayhash": {
+      "scope": "all",
+      "finding": "The vendored xxHash 0.8.3 header matches upstream. It credits an adapted VSX passage from an unversioned Google HighwayHash branch and references hh_avx2.h at 0aaf66b. Preserve Google’s notice and Apache licence from that revision for comparison. The VSX source snapshot is not identified by the attribution.",
+      "sources": {
+        "hashable-1.5.1.0/xxHash-0.8.3/xxhash.h": "17973c0dc49d9854ca26caa191f0e12f7a424b68858d9a78de3860d959d85e4b"
+      },
+      "checked": [
+        {
+          "url": "https://raw.githubusercontent.com/Cyan4973/xxHash/v0.8.3/xxhash.h",
+          "sha256": "17973c0dc49d9854ca26caa191f0e12f7a424b68858d9a78de3860d959d85e4b"
+        },
+        {
+          "url": "https://raw.githubusercontent.com/google/highwayhash/master/highwayhash/hh_vsx.h",
+          "sha256": "8f0975e7e837e758471e28322ac96318d2b9f985d7772acfe1130a555ffa75e6"
+        },
+        {
+          "url": "https://raw.githubusercontent.com/google/highwayhash/master/LICENSE",
+          "sha256": "8c6db340475136df3c1201d458fa5755698eace76e510471ecc9d857d6083dac"
+        }
+      ],
+      "comparison": {
+        "url": "https://codeload.github.com/google/highwayhash/tar.gz/0aaf66b",
+        "sha256": "25830e06dd50e76b3f665dbc778cf171cfb00bb17fcade5aed9797f453096281",
+        "members": {
+          "highwayhash-0aaf66b/LICENSE": "8c6db340475136df3c1201d458fa5755698eace76e510471ecc9d857d6083dac",
+          "highwayhash-0aaf66b/highwayhash/hh_avx2.h": "3719f936a833a8f9c5fe95ca6ba293f4bcb6b21eb89d6cabfc13bb824f5ba2d6",
+          "highwayhash-0aaf66b/highwayhash/hh_vsx.h": "16a788b70c0e74133191884fbc9fd624eb06d37ae0dd8d44a431c1188209ce36"
+        },
+        "commit": "0aaf66bb8a1634ceee4b778df51a652bdf4e1f17"
+      }
+    },
+    "krb5": {
+      "scope": "linux",
+      "finding": "The Unicode 3.2 update matches UnicodeData exactly. CompositionExclusions changes only the scheme of a comment URL from HTTP to HTTPS. Keep the Kerberos UCD-Terms and NOTICE with the generated table evidence.",
+      "sources": {
+        "krb5-1.22.3/src/lib/krb5/unicode/UnicodeData.txt": "5e444028b6e76d96f9dc509609c5e3222bf609056f35e5fcde7e6fb8a58cd446",
+        "krb5-1.22.3/src/lib/krb5/unicode/CompositionExclusions.txt": "d20ee903ebfd3bfc98d78177a2db1b16fca6763cc2192585dfbf0b356bb50f68",
+        "krb5-1.22.3/src/lib/krb5/unicode/UCD-Terms": "74c6c810661f7f651d67eb2c134f89de4b7ae039fc9836a6e0dc650b91078ce3",
+        "krb5-1.22.3/src/lib/krb5/unicode/ucdata/uctable.h": "c3221099fcb31d4e73a6d232a8a1cab59153e7310ba169e2cd27b06b74f7cd2a"
+      }
+    },
+    "libidn2": {
+      "scope": "linux",
+      "finding": "All three Unicode 15.1.0 files match upstream. Retain the package’s older COPYING.unicode as well as the current Unicode notice and individual data credits.",
+      "sources": {
+        "libidn2-2.3.8/COPYING.unicode": "01d621eef165cf4d3d3dbb737aa0699178d94c6f18cf87e9dde6db3ca7790f46",
+        "libidn2-2.3.8/lib/Makefile.am": "6934de56011114ed8896ce175b4c4b407878aebed6a91271d7e3b3ed27b484ca",
+        "libidn2-2.3.8/lib/DerivedNormalizationProps.txt": "8875dccee2bc1a7c1fe568a3b502a9e78c9e0495afd96b6568b4294d0ed1f7e1",
+        "libidn2-2.3.8/lib/Idna2008.txt": "0729ec8d63ede7fe9f90b14e069cee550050bbdecc0356162a975d3aa9cb6322",
+        "libidn2-2.3.8/lib/IdnaMappingTable.txt": "402cbd285f1f952fcd0834b63541d54f69d3d8f1b8f8599bf71a1a14935f82c4"
+      }
+    },
+    "libunistring": {
+      "scope": "linux",
+      "finding": "The 1.4 release notes identify Unicode 17.0.0. The comparison file in tests contains a 1991–2024 Unicode V3 notice followed by the exact upstream UnicodeData bytes. Retain that notice alongside the current Unicode grant. The test data alone does not establish linked tables.",
+      "sources": {
+        "libunistring-1.4.2/tests/uniname/UnicodeData.txt": "a97d08b5e3d1a55b3c885f8078798da466dc5507ff041b784dcc1e0342168005",
+        "libunistring-1.4.2/NEWS": "5f5f85e5a4e50e9ae6f1603e5ec32fdce868b4ba2529bf9c91369c4998223a37",
+        "libunistring-1.4.2/lib/uniname/gen-uninames.lisp": "cea3ebd222d537788a28776f419dc8b9ea0ed3c51ab3bbe9a6c1d1a55a2ce9a5",
+        "libunistring-1.4.2/lib/uniname/uninames.h": "92488b6a562d0fdea0ffb8e20964c479bbcdcef3f90882357576579f02ce5a99"
+      }
+    },
+    "musl": {
+      "scope": "linux",
+      "finding": "libpsl identifies modified musl inet_pton code. The comparison release provides the full Rich Felker et al. copyright and MIT grant. The imported revision is unspecified.",
+      "sources": {
+        "musl-1.2.6/COPYRIGHT": "b870108ec5e7790e9f9919064f1b9421d62d5f9b0e6c230c6adf7ea2da62e97b",
+        "musl-1.2.6/src/network/inet_pton.c": "32a7094a7dc9eea10d067f5fcafbcf2651b86c459ff89cd3cd3f7b7f16e58bbe",
+        "libpsl-0.23.3/src/psl.c": "b1c0fe26da82e50d693576ec68970a07d85064967b9aade4e41dbbf6c68d00cc"
+      }
+    },
+    "old-locale": {
+      "scope": "all",
+      "finding": "Data.Time.Format.Locale identifies the earlier System.Locale and University of Glasgow attribution. The reference release is a comparison, not a reconstruction of the unspecified imported version.",
+      "sources": {
+        "ghc-9.10.3/libraries/time/lib/Data/Time/Format/Locale.hs": "768a8f803885687d08022c8d8fee2a92e37a31f43dc7932974c39d52eec8bb79"
+      },
+      "comparison": {
+        "url": "https://hackage-content.haskell.org/package/old-locale-1.0.0.7.tar.gz",
+        "sha256": "dbaf8bf6b888fb98845705079296a23c3f40ee2f449df7312f7f7f1de18d7b50",
+        "members": {
+          "old-locale-1.0.0.7/LICENSE": "e06262d9e31494d84bb3a2f3ef5805502deb7568cea6e677a81a28b69153f557",
+          "old-locale-1.0.0.7/System/Locale.hs": "70766132ef82334ed03a9f421bbcf883b355dd8a8497462813520ba0682de70a"
+        }
+      }
+    },
+    "primitive": {
+      "scope": "all",
+      "finding": "Data.Array.Byte names primitive. The comparison release’s Data.Primitive.ByteArray header names Roman Leshchinskiy 2009–2012. Retain the package BSD notice as well. The original release is unspecified.",
+      "sources": {
+        "ghc-9.10.3/libraries/base/src/Data/Array/Byte.hs": "12e4bc741e9738cc8f25551a1d67e24ead432db543d0fc47821d653ef171e104"
+      },
+      "comparison": {
+        "url": "https://hackage-content.haskell.org/package/primitive-0.7.4.0.tar.gz",
+        "sha256": "5b2d6dc2812eb2f6a115f05fcbe3e723d3aeff7894b012c617e075130581add5",
+        "members": {
+          "primitive-0.7.4.0/LICENSE": "cd6b51ecce7bc97a7bbd8500797c350a72f2f9c8e3aaf9d7154b9064d16316ea",
+          "primitive-0.7.4.0/Data/Primitive/ByteArray.hs": "047eb39d7ec32d5df667658d941c66e9765ed396ab2f59fa0c623dda43407a56"
+        }
+      }
+    },
+    "pytorch": {
+      "scope": "all",
+      "finding": "The ISA detection header explicitly calls the PyTorch source highly modified. Its complete BSD attribution agrees with the cited fork’s licence modulo whitespace. The cited master URL supplies no import revision.",
+      "sources": {
+        "ghc-9.10.3/libraries/text/simdutf/simdutf.h": "ebb64d4d9c2531c7278b7ae18e50bc12925e76db0a815c6d32e465d8e9b522e1"
+      },
+      "comparison": {
+        "url": "https://raw.githubusercontent.com/endorno/pytorch/master/torch/lib/TH/generic/simd/simd.h",
+        "sha256": "d3a6fd5c24e45ccda5c1cb3a104b6646bc3e795220ed119ad3d5a74663469273"
+      }
+    },
+    "ranged": {
+      "scope": "all",
+      "finding": "Alex includes Paul Johnson’s Data.Ranged modules. The comparison release’s entry module matches exactly. Its three submodules differ. Retain the Ranged-sets BSD notice for source copies without asserting an original release.",
+      "sources": {
+        "alex-3.5.4.2/src/Data/Ranged.hs": "f9866dc76e075a169beb71bc7c7ff0fe6b9d61624c4afe673a753c1ea7f7254e",
+        "alex-3.5.4.2/src/Data/Ranged/Ranges.hs": "e092c3c83321b819f021110bdc0f3ad32bb8ed2f8ac5b21597828568b1bd99dc",
+        "alex-3.5.4.2/src/Data/Ranged/RangedSet.hs": "95b998fceea73bc8dbe3f728e64b979010967a68181e66c1c8ced4cc9d73c7eb",
+        "alex-3.5.4.2/src/Data/Ranged/Boundaries.hs": "01001a8e4e6418bd7dbb0e19c4be92d211e34b11cf04a7f2f2f2a00f00355225"
+      },
+      "comparison": {
+        "url": "https://hackage-content.haskell.org/package/Ranged-sets-0.5.0.tar.gz",
+        "sha256": "8040bd0a1587ba1de8f53ebce5e8e44f36c35e41c2c8496123fd504b6823450c",
+        "members": {
+          "Ranged-sets-0.5.0/LICENSE.txt": "613d61e006c5c42aed8062bb110c7a160dcec7ae2508c1c6b612943452ea2c83",
+          "Ranged-sets-0.5.0/Data/Ranged.hs": "f9866dc76e075a169beb71bc7c7ff0fe6b9d61624c4afe673a753c1ea7f7254e",
+          "Ranged-sets-0.5.0/Data/Ranged/Ranges.hs": "b7038c07f32f1a9932594a72b8ff6fb7caa582ff87cc8f40343ff940c111878d",
+          "Ranged-sets-0.5.0/Data/Ranged/Boundaries.hs": "5fbd3db6db19c78a5a1e7c83e9b842a2570835750c91e4a0aad7bd25e6abb5b9",
+          "Ranged-sets-0.5.0/Data/Ranged/RangedSet.hs": "c57c1696ba4a09a69c7eeb97bd95956958730e3f57544d6b9867f9d19640f6c4"
+        }
+      }
+    },
+    "simdutf": {
+      "scope": "all",
+      "finding": "The embedded scalar header matches simdutf v5.2.8 and credits Apache-licensed Google Fuchsia code for fallback or RVV. Neither source identifies an exact Fuchsia revision or file. The ISA detection header omits a portability include during amalgamation. The MIT grant matches exactly. The Apache text differs by one trailing space on the author line.",
+      "sources": {
+        "ghc-9.10.3/libraries/text/simdutf/LICENSE-MIT": "fc8dbc04e03ad4efc08a647ffe7f995b811a95bc04c0e85a56d5277c6593fa5f",
+        "ghc-9.10.3/libraries/text/simdutf/LICENSE-APACHE": "0f009071e566feef91923797658317a78790393797d21eb85dfdb6126358c772",
+        "ghc-9.10.3/libraries/text/simdutf/simdutf.h": "ebb64d4d9c2531c7278b7ae18e50bc12925e76db0a815c6d32e465d8e9b522e1",
+        "ghc-9.10.3/libraries/text/simdutf/simdutf.cpp": "aa4434803d74a7612e7ddb601fdbf6287cb46c25a51cdcf2c16c9c59fe1c287e"
+      },
+      "comparison": {
+        "url": "https://codeload.github.com/simdutf/simdutf/tar.gz/refs/tags/v5.2.8",
+        "sha256": "2706f1bef85a6d8598f82defd3848f1c5100e2e065c5d416d993118b53ea8d77",
+        "members": {
+          "simdutf-5.2.8/LICENSE-APACHE": "3d34610fc6b5e1b0bfe4e2f36171c2d62c28ef05cb8d704f5a0073be41a43b3d",
+          "simdutf-5.2.8/LICENSE-MIT": "fc8dbc04e03ad4efc08a647ffe7f995b811a95bc04c0e85a56d5277c6593fa5f",
+          "simdutf-5.2.8/src/scalar/utf8.h": "79c781bb611d2b04a70ffbfc696ff6cb7c083284867ad827e6fb84475060880b",
+          "simdutf-5.2.8/include/simdutf/internal/isadetection.h": "aee25395e644fa2127ed623f53b459f3b3545c857f1a72af3797f62604d5e825"
+        },
+        "commit": "1c3c809681c86d6d59cb05d0fc61400484624b6e"
+      }
+    },
+    "singletons": {
+      "scope": "all",
+      "finding": "GHC.Internal.Generics credits copied singletons code. The comparison release’s Data.Singletons.Internal defines SingI and SingKind and names Richard Eisenberg. Preserve its BSD notice without inferring the imported revision.",
+      "sources": {
+        "ghc-9.10.3/libraries/ghc-internal/src/GHC/Internal/Generics.hs": "7faee13d2f51576f4a64e86a122cf62195f5028f8f83c0ee9ce5aef94082d1b3"
+      },
+      "comparison": {
+        "url": "https://hackage-content.haskell.org/package/singletons-2.4.1.tar.gz",
+        "sha256": "5d7a200c814a5f1ac16db04456fdafbdea39fc0ee6c934a9ef7bcd2d6da2f9cf",
+        "members": {
+          "singletons-2.4.1/LICENSE": "0570e5dff3a7f66dfdf19a9b59bc08fda5453f9a1a93ef2ddabd844ec7ad9038",
+          "singletons-2.4.1/src/Data/Singletons/Internal.hs": "430bdcf6fe1cbc6ee002eae3c69c63e0071756863a771429223c8ba55b8579e4"
+        }
+      }
+    },
+    "text": {
+      "scope": "all",
+      "finding": "CaseMapping names the Unicode 16.0.0 CaseFolding and SpecialCasing inputs and dates. The regeneration script uses a floating latest URL. The pinned references match those headers, without establishing a historically identical download.",
+      "sources": {
+        "ghc-9.10.3/libraries/text/src/Data/Text/Internal/Fusion/CaseMapping.hs": "0e87ff3fdef641ea0203f66d4699bec7acb9ea2f02ccc230e28d1484217d5bab",
+        "ghc-9.10.3/libraries/text/scripts/regenerate.sh": "dc23aab969def208679b3ef9a54be9a75b5f78f96eba0b157b46cfb5081ca846"
+      }
+    },
+    "win32": {
+      "scope": "all",
+      "finding": "The renamed ANSI compatibility functions cite Win32 2.13.4.0. Preserve the package’s BSD text for source copies. These are Windows sources outside the three release architectures.",
+      "sources": {
+        "ansi-terminal-1.1.5/win/c-source/errors.c": "a0ba52c6acff161223fb25f09d3b177e96262102d70f7c48d3e1be37727fdf97",
+        "ansi-terminal-1.1.5/win/include/errors.h": "7ce54638877ef1fcf4543137d0dce14fb9f01a9f2a9ed2bd8237824940358411",
+        "ansi-terminal-1.1.5/win/include/HsWin32.h": "e8cc0e0116f12b063dc8c1563904ffc6de89d4085145d6359a15cd510e03d82d"
+      },
+      "comparison": {
+        "url": "https://hackage-content.haskell.org/package/Win32-2.13.4.0.tar.gz",
+        "sha256": "514630b74e501917c2b9db8af79f6ef0957904066f6525a25dcdb2924ab7a8da",
+        "members": {
+          "Win32-2.13.4.0/LICENSE": "be5f35ab473d27de3e13e04acd79119b97a661d10e3a3c0a826cee472462fb47",
+          "Win32-2.13.4.0/cbits/errors.c": "f6513dca78fffb89762e96eb6d4a481b961d903356c4448368c0d8afab3b7972",
+          "Win32-2.13.4.0/include/HsWin32.h": "0bd472fefd2b34cd25d9f5d2ad7ef763f7ee07c19ed10bc7f6f3029b160a2b7c",
+          "Win32-2.13.4.0/include/errors.h": "7c304fc3804c9811c4a43e7f2ca6e89fa30978f7dd4978d2c39c917e3675a17c"
+        }
+      }
+    }
+  }
+}

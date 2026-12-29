@@ -12,6 +12,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import shlex
 import stat
 import subprocess
 import sys
@@ -136,7 +137,8 @@ class Build:
             need(path.resolve(strict=True) == path and path.is_relative_to(root), "non-private build environment")
         need(re.fullmatch(r"[1-9][0-9]{8,9}", self.env["SOURCE_DATE_EPOCH"]), "invalid source epoch")
         self.env.update(PATH=str(self.bin) + ":" + SYSTEM, LC_ALL="C", TZ="UTC", ZERO_AR_DATE="1",
-                        PYTHONDONTWRITEBYTECODE="1", CONFIG_SITE="/dev/null", RC_MAPS=str(self.maps))
+                        PYTHONDONTWRITEBYTECODE="1", CONFIG_SITE="/dev/null", RC_MAPS=str(self.maps),
+                        RC_TARGET=self.target, RC_NATIVE=str(self.build))
         if not self.mac:
             self.env["LD_LIBRARY_PATH"] = str(self.prefix / "lib")
 
@@ -149,6 +151,15 @@ class Build:
     def tools(self):
         self.maps.mkdir()
         self.bin.mkdir(parents=True)
+        for file in ("record_cc.py","idn.py","linux_libs.sh"):
+            install(HERE / file, self.root / "recipes" / file, 0o644)
+        executable = Path(sys.executable).resolve(strict=True)
+        # Keep the shell recipe, Meson and compiler recorder on the same
+        # reviewed interpreter. Run Meson from its pinned source directory.
+        (self.bin / "python3").symlink_to(executable)
+        (self.bin / "python").symlink_to(executable)
+        need(Path(shutil.which("python3", path=self.env["PATH"])).samefile(executable),
+             "wrong native build Python")
         pkg = self.build / "pkgconf-pkgconf-2.5.1"
         # Makefile.lite emits HAVE_* but bsdstubs.c tests HAVE_DECL_*.
         # macOS and our glibc 2.39 build hosts declare all three. The lite
@@ -172,11 +183,11 @@ class Build:
             self.run("make", "-j4", cwd=sed)
             install(sed / "sed/sed", self.bin / "sed")
         else:
-            for folder, executable in (("gperf-3.3", "src/gperf"), ("patchelf-0.19.3", "src/patchelf")):
+            for folder, program in (("gperf-3.3", "src/gperf"), ("patchelf-0.19.3", "src/patchelf")):
                 tool = self.build / folder
                 self.run("./configure", f"--prefix={self.bin.parent}", cwd=tool)
                 self.run("make", "-j4", cwd=tool)
-                install(tool / executable, self.bin / Path(executable).name)
+                install(tool / program, self.bin / Path(program).name)
             cmake = self.cmake()
             ninja = self.build / "ninja-1.13.2"
             self.run(cmake, "-S", ".", "-B", "out", "-G", "Unix Makefiles",
@@ -185,30 +196,14 @@ class Build:
             self.run("make", "-C", "out", "-j4", "ninja", cwd=ninja)
             install(ninja / "out/ninja", self.bin / "ninja")
             script = self.build / "meson-1.12.1/meson.py"
-            self.wrapper("meson", f'exec /usr/bin/python3 -Bs {script} "$@"\n')
+            self.wrapper("meson", f'exec {shlex.quote(str(executable))} -BEs {script} "$@"\n')
             need(self.run("meson", "--version", cwd=self.root, capture=True).strip() == b"1.12.1",
                  "wrong meson")
         self.cmake()
-        # The wrapper records each final program separately, with the original
-        # compiler arguments. Configure tests and object compilations are unchanged.
-        flag = "-Wl,-map," if self.mac else "-Wl,-Map="
-        programs = "|".join((*GIT_PROGRAMS, *SSH, "generated/unstripped/toybox"))
-        self.wrapper("record-cc", f"""
-output=
-previous=
-for arg; do
-    if test "$previous" = -o; then output=$arg; fi
-    previous=$arg
-done
-case "$output" in
-    {programs})
-        dest="$RC_MAPS/${{output##*/}}.map"
-        test ! -f "$dest"
-        set -- "$@" "{flag}$dest"
-        ;;
-esac
-exec cc "$@"
-""")
+        # Record compilation inputs and final links without changing the
+        # user's compiler, configuration or PATH outside this build.
+        driver = shlex.join([str(Path(sys.executable).resolve()), "-IB", str(self.root / "recipes/record_cc.py")])
+        self.wrapper("record-cc", f'exec {driver} "$@"\n')
 
     def wrapper(self, name, body):
         file = self.bin / name
@@ -227,8 +222,8 @@ exec cc "$@"
     def linux(self):
         need(not self.mac, "Linux libraries require a Linux host")
         self.prefix.mkdir()
-        self.run("/bin/bash", HERE / "linux_libs.sh", self.build, self.prefix, "4", cwd=self.root,
-                 CFLAGS=self.cflags, LDFLAGS="-Wl,-z,now")
+        self.run("/bin/bash", self.root / "recipes/linux_libs.sh", self.build, self.prefix, "4", cwd=self.root,
+                 CC="record-cc", CFLAGS=self.cflags, LDFLAGS="-Wl,-z,now")
 
     def toybox(self):
         work = self.build / "toybox-0.8.15"
@@ -261,7 +256,7 @@ exec cc "$@"
         self.run("/usr/bin/perl", "Configure", platform[self.target], "no-shared", "no-module",
                  "no-tests", "--prefix=/usr", "--openssldir=/etc/ssl", "--libdir=lib", cwd=work, CC="cc")
         for rule in ("build_generated", "libcrypto.a"):
-            self.run("make", "-j4", rule, cwd=work, CC="cc")
+            self.run("make", "-j4", "V=1", rule, cwd=work, CC="cc")
         crypto = self.root / "crypto"
         install(work / "libcrypto.a", crypto / "lib/libcrypto.a", 0o644)
         shutil.copytree(work / "include", crypto / "include")
@@ -337,7 +332,7 @@ exec cc "$@"
                  "--with-security-key-builtin", cwd=work, **settings)
         config = (work / "config.h").read_text().splitlines()
         ssh_features(config)
-        self.run("make", "-j4", "LD=record-cc", *SSH, cwd=work, **settings)
+        self.run("make", "-j4", "CC=record-cc", "LD=record-cc", *SSH, cwd=work, **settings)
         self.maps_for(*SSH)
 
     def copy(self):

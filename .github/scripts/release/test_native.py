@@ -1,6 +1,9 @@
 """Private source edits, build wiring and role separation without a compiler."""
 
 import hashlib
+import os
+import shlex
+from unittest.mock import patch
 from pathlib import Path
 import subprocess
 import sys
@@ -59,6 +62,24 @@ class BuildTests(unittest.TestCase):
                 bad[i] = actual[i].rsplit(" ", 1)[0] + change
                 with self.assertRaisesRegex(ValueError, "missing OpenSSH"):
                     native.ssh_features(bad)
+
+    def test_linux_build_programs_keep_the_release_interpreter(self):
+        env = dict(HOME=str(self.root), TMPDIR=str(self.root), SOURCE_DATE_EPOCH="1798564997")
+        with patch.dict(os.environ,env,clear=True),patch.object(targets,"check_host"):
+            build=native.Build(self.root,"linux-x64")
+        pkg=build.build / "pkgconf-pkgconf-2.5.1/libpkgconf"
+        pkg.mkdir(parents=True)
+        for key in ["buffer"] + [str(i) for i in range(14)]:
+            (pkg / (key+".c")).touch()
+        def run(*args, **kwargs):
+            return {"pkg-config":b"2.5.1", "meson":b"1.12.1"}.get(args[0], b"")
+        with patch.object(build,"run",run),patch.object(build,"cmake",return_value="cmake"), \
+                patch.object(native,"install"):
+            build.tools()
+        for name in ("meson","record-cc"):
+            command = shlex.split((build.bin/name).read_text().splitlines()[-1])
+            self.assertEqual(command[1],str(Path(sys.executable).resolve()))
+        self.assertTrue((build.bin / "python3").samefile(sys.executable))
 
     def test_git_is_separate_from_private_openssl(self):
         for target in targets.TARGETS:

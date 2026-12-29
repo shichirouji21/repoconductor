@@ -120,6 +120,8 @@ If Git reports `Unsupported SSL backend`, check [`http.sslBackend`](https://git-
 
 To supply a trusted CA file, use `http.sslCAInfo` or `GIT_SSL_CAINFO`. For a certificate directory, use `http.sslCAPath` or `GIT_SSL_CAPATH` where the backend supports it. The environment values override the corresponding Git settings. Keep certificate verification enabled.
 
+On Linux, the archive supports PKCS#11 through p11-kit. Supply the module and credentials your site requires. The archive omits GnuTLS’s TPM and TPM2 integrations for HTTPS.
+
 ### SSH in the archive
 
 The [v2 archive](installation.md#git-in-the-archive) uses portable OpenSSH by default. Vendor-specific settings such as Apple’s `UseKeychain` can cause it to reject your SSH configuration. RepoConductor leaves your settings alone and won’t switch clients automatically.
@@ -135,6 +137,12 @@ This requires Apple’s client at that path. The command applies to every reposi
 The archive client uses its **internal** FIDO security key provider by default. Setting `SSH_SK_PROVIDER` alone doesn’t select a different one. To use the provider named by that variable, set `SecurityKeyProvider $SSH_SK_PROVIDER` in the relevant host section of your SSH configuration. You can also name an installed provider directly. Your token or agent still needs to be available.
 
 GSSAPI authentication and credential delegation are off unless configured. GSSAPI needs a working ticket service and credentials. Host-based authentication needs an administrator-configured host identity and a compatible system `ssh-keysign`. Configuration checks alone cannot establish that a server will accept your credentials.
+
+### Kerberos in the Linux archives
+
+The Linux builds support GSSAPI, SPNEGO, native Kerberos SPAKE and the FILE, DIR, MEMORY, KCM and KEYRING credential caches. You still need access to your ticket service and a usable cache.
+
+If your site reaches its Kerberos key distribution center only through an HTTPS proxy, Git may fail to get a service ticket even after you’ve signed in. The archive omits the Kerberos HTTPS proxy module (`k5tls`). This affects ticket requests independently of HTTPS connections to Git remotes. The Linux archives also omit PKINIT and the extra SPAKE groups that require OpenSSL. Source and Nix builds use their own Git installation’s capabilities.
 
 ### Submodules and hooks
 

@@ -67,21 +67,30 @@ def fetch(target, directory, *, names=None):
             raise ValueError("unapproved download selection")
         selected = {name: selected[name] for name in sorted(set(names))}
     for name, spec in selected.items():
-        final = directory / name
-        if final.exists() or final.is_symlink():
-            verified(final, spec["sha256"])
-            continue
-        with tempfile.TemporaryDirectory(dir=directory) as work:
-            part = Path(work) / name
-            subprocess.run(
-                ["/usr/bin/curl", "-q", "--fail", "--silent", "--show-error", "--location",
-                 "--proto", "=https", "--proto-redir", "=https", "--max-redirs", "4",
-                 "--connect-timeout", "15", "--max-time", "180", "--max-filesize",
-                 str(MAX_DOWNLOAD), "--output", name, spec["url"]],
-                check=True, timeout=185, cwd=work, stdin=subprocess.DEVNULL,
-                env={"HOME": work, "TMPDIR": work, "PATH": "/usr/bin:/bin", "LC_ALL": "C"})
-            verified(part, spec["sha256"])
-            final.hardlink_to(part)
+        download(name, spec, directory)
+
+
+def download(name, spec, directory):
+    """Acquire one entry of an authenticated lock in a stable private directory."""
+    if type(name) is not str or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._+-]+", name):
+        raise ValueError("invalid pinned download")
+    final = directory / name
+    if final.exists() or final.is_symlink():
+        verified(final, spec["sha256"])
+        return
+    if not isinstance(spec.get("url"), str) or not spec["url"].startswith("https://"):
+        raise ValueError("invalid pinned download URL")
+    with tempfile.TemporaryDirectory(dir=directory) as work:
+        part = Path(work) / name
+        subprocess.run(
+            ["/usr/bin/curl", "-q", "--fail", "--silent", "--show-error", "--location",
+             "--proto", "=https", "--proto-redir", "=https", "--max-redirs", "4",
+             "--connect-timeout", "15", "--max-time", "180", "--max-filesize",
+             str(MAX_DOWNLOAD), "--output", name, spec["url"]],
+            check=True, timeout=185, cwd=work, stdin=subprocess.DEVNULL,
+            env={"HOME": work, "TMPDIR": work, "PATH": "/usr/bin:/bin", "LC_ALL": "C"})
+        verified(part, spec["sha256"])
+        final.hardlink_to(part)
 
 
 def extract(path: Path, destination: Path, sha256: str) -> None:

@@ -6,6 +6,8 @@ The SSH tests prove routing to local stand-ins, not the real client's behavior.
 
 from contextlib import contextmanager, suppress
 import os
+import hashlib
+from contextvars import ContextVar
 from pathlib import Path
 import re
 import select
@@ -22,6 +24,76 @@ import time
 def require(condition, message):
     if not condition:
         raise ValueError(message)
+
+
+_history = ContextVar("native_operations", default=None)
+
+
+@contextmanager
+def observe():
+    """Only the native verifier opts in. Do not retain terminal contents."""
+    rows = []
+    token = _history.set(rows)
+    try:
+        yield rows
+    finally:
+        _history.reset(token)
+
+
+def _shape(tool, args, terminal):
+    """Classify only this fixture vocabulary. Never record private values."""
+    if terminal:
+        require(tool=="repoconductor", "non-dashboard PTY")
+        return "dashboard", ["--path", "--no-recurse", "--debug"]
+    require(args, "missing operation")
+    if tool=="ssh":
+        flags = list(args[:-2])
+        require(flags in (["-G","-T","-F"],["-v","-G","-T","-F"]), "wrong SSH fixture")
+        return "ssh-settings", flags
+    # Only flags preceding the verb can be global Git settings. For example
+    # switch -q -c witness creates a branch and has no global configuration.
+    if tool=="git" and args[0]=="switch":
+        require(tuple(args)==("switch","-q","-c","witness"), "unexpected switch fixture")
+        return "switch", list(args)
+    if tool=="git" and args[0]=="-c":
+        fields = []
+        while args and args[0]=="-c":
+            require(len(args)>2 and isinstance(args[1],str) and "=" in args[1], "incomplete Git option")
+            key = args[1].partition("=")[0]
+            args=args[2:]
+            if key=="credential.helper":
+                fields.append("credential.helper")
+            elif key=="core.sshCommand":
+                fields.append("core.sshCommand")
+            elif re.fullmatch(r"http(?:\.https://(?:fixture|other)\.invalid/)?\.sslBackend",key):
+                fields.append("http.sslBackend")
+            else:
+                raise ValueError("unapproved Git configuration")
+        if tuple(args)==("credential","fill"):
+            require(fields in (["credential.helper"],["credential.helper"]*2),"wrong credential settings")
+            return "credential", ["-c","credential.helper"]*len(fields)+["credential","fill"]
+        if args[0]=="config":
+            require(fields==["core.sshCommand"] and tuple(args[1:])==("--get","core.sshCommand"),
+                    "wrong configuration fixture")
+            return "configuration", ["-c","core.sshCommand","config","--get"]
+        require(fields==["http.sslBackend"] and tuple(args[:2])==("remote-https","probe")
+                and len(args)==3, "wrong backend configuration fixture")
+        return "configuration", ["-c","http.sslBackend","remote-https","probe"]
+    return str(args[0]), [str(args[0])]
+
+
+def observation(started, argv, status, stdout, stderr, *, terminal=False):
+    rows = _history.get()
+    if rows is None:
+        return
+    tool = Path(argv[0]).name
+    require(tool in ("repoconductor", "git", "ssh"), "unrecognized release fixture command")
+    action,shape = _shape(tool,argv[1:],terminal)
+    rows.append(dict(start_ns=started, end_ns=time.monotonic_ns(), tool=tool, operation=action, shape=shape,
+                     argv_sha256=hashlib.sha256(b"\0".join(map(os.fsencode, argv))).hexdigest(),
+                     status=status, stdout_size=len(stdout), stderr_size=len(stderr),
+                     stdout_sha256=hashlib.sha256(stdout).hexdigest(),
+                     stderr_sha256=hashlib.sha256(stderr).hexdigest()))
 
 
 class SessionRecord:
@@ -62,10 +134,12 @@ def reap(child, record=None):
 
 
 def run(cwd, env, *argv):
+    started = time.monotonic_ns()
     child = subprocess.Popen(argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL,
                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
     try:
         stdout, stderr = child.communicate(timeout=20)
+        observation(started, argv, child.returncode, stdout, stderr)
         require(child.returncode == 0, f"fixture command failed ({Path(argv[0]).name} {argv[1]})")
         return stdout, stderr
     except subprocess.TimeoutExpired:
@@ -265,8 +339,15 @@ class Fixture:
     @contextmanager
     def dashboard(self, scan, *, direct=False, **settings):
         entry = self.app if direct else "repoconductor"
-        with terminal(self.box, self.env | settings, entry, "--path", scan, "--no-recurse", "--debug") as term:
-            yield term
+        argv = (entry, "--path", scan, "--no-recurse", "--debug")
+        started = time.monotonic_ns()
+        record = SessionRecord() if _history.get() is not None else None
+        try:
+            with terminal(self.box, self.env | settings, *argv, record=record) as term:
+                yield term
+        finally:
+            if record and record.events:
+                observation(started, argv, record.events[-1]["exit"], record.output, b"", terminal=True)
         self.check_host()
 
 
@@ -346,6 +427,9 @@ def publication(f, term, repo, origin):
             and git(repo, "status", "--porcelain") == b"?? untracked"
             and git(origin, "ls-tree", "--name-only", "HEAD") == b"tracked", "wrong publication readback")
     require(hook.read_text().splitlines() == [str(f.core)], "wrong Git hook environment")
+    return dict(local_before=before[0].decode(), remote_before=before[1].decode(),
+                local_after=after[0].decode(), remote_after=after[1].decode(),
+                cancelled_snapshot=hashlib.sha256(b"\0".join(before)).hexdigest())
 
 
 def local(f, version):
@@ -399,10 +483,11 @@ def local(f, version):
         require(b"| Fetch" in details and b"Fetch | err" not in details and fetched() == witness != base
                 and git(repo, "rev-parse", "HEAD") == base, "local fetch did not transfer new ref")
         term.step(b"d")
-        publication(f, term, repo, origin)
+        effects = publication(f, term, repo, origin)
         integrations(f, term, repo)
     require(tags.read_bytes() == b"ignored/legacy\n" and git(ignored, "rev-parse", "HEAD") == witness
             and git(ignored, "rev-parse", "origin/main") == base, "excluded repository or tags changed")
+    return dict(fetch_before=base.decode(), fetch_after=witness.decode(), **effects)
 
 
 def recorder(path, label):
@@ -533,7 +618,7 @@ def exercise(tree: Path, workspace: Path, version: str) -> dict:
         prefix = shutil.copytree(tree, root / "user's 75% 雪 installation")
         f = Fixture(root / "file", prefix)
         command_line(f, version)
-        local(f, version)
+        observations = local(f, version)
     with tempfile.TemporaryDirectory(dir=workspace) as path:
         root = Path(path)
         prefix = shutil.copytree(tree, root / "user's 75% 雪 installation")
@@ -544,7 +629,7 @@ def exercise(tree: Path, workspace: Path, version: str) -> dict:
         mixed = pull(Fixture(root / "mixed", prefix), True)
         counts = inventory_controls(Fixture(root / "inventory", prefix))
 
-    return {"entry_points": 2, "status_and_filter": True, "excluded_and_tags_unchanged": True,
+    return {"readback": observations, "entry_points": 2, "status_and_filter": True, "excluded_and_tags_unchanged": True,
             "prompt_refused": True, "file_fetch": True, "cancel_unchanged": True, "file_push_readback": True,
             "manual_journal": True, "lazygit": True, "plain_ssh_recordings": plain,
             "mixed_ssh_recordings": mixed, **counts}

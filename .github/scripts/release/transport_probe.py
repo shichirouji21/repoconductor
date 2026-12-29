@@ -5,13 +5,14 @@ No connection, authentication, provider loading or TLS handshake is tested.
 """
 
 import os
+import time
 from pathlib import Path
 import shlex
 import shutil
 import subprocess
 import tempfile
 
-from runtime_probe import Fixture, GIT_CHILD, reap, require, script
+from runtime_probe import Fixture, GIT_CHILD, reap, require, script, observation
 import targets
 
 
@@ -23,10 +24,12 @@ PROXIES = {key: "http://127.0.0.1:65536" for key in ("http_proxy", "https_proxy"
 
 
 def invoke(f, *argv, data=b"", settings=None):
+    started = time.monotonic_ns()
     child = subprocess.Popen(argv, cwd=f.box, env=f.env | (settings or {}), start_new_session=True,
                              stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     try:
         out, err = child.communicate(data, timeout=10)
+        observation(started, argv, child.returncode, out, err)
         return child.returncode, out, err
     except subprocess.TimeoutExpired:
         raise ValueError("transport probe timed out") from None

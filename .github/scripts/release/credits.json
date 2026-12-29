@@ -1,0 +1,694 @@
+{
+  "decisions": {
+    "embedded": "e255067c3d6e3800b8fbdd28fc39b934fbd86663896b4cf3ac9f3b5611921da1",
+    "haskell": "3265e6b63543e2515e736f61bcd4f9fc1b1592814cf2c2f202b1b9c3f3b8934d",
+    "native": "882b517ab74cb77d39a1d3b51d3eae6b8f816c078c11b3429e80d0e9926b7070",
+    "references": "6f4df5e7cc554a81269105ab510d05b3c2a35d66cfcb24b6e602ddedc46f02a5"
+  },
+  "documents": [
+    "ghc-internal/tools/ucd2haskell/LICENSE",
+    "happy/LICENSE",
+    "rts/linker/ELFRelocs/LICENSE-LLVM.TXT",
+    "text/simdutf/LICENSE-APACHE",
+    "text/simdutf/LICENSE-MIT",
+    "transformers-compat/tests/LICENSE"
+  ],
+  "inputs": {
+    "embedded": "304b015cda14b0cb5baacafabbd5c2dd03cb9c1d6debacacf6b368ff9d46aee9",
+    "haskell": "8262d0dcd3006fbdb1f331ae04f16596e322aaa9605301e64e9cfe83e0321a30",
+    "native": "34bed024dc8485193ab8d2892af1e22f17e18276dcee72eebd93efe456c44fba",
+    "references": "38adeeb0e5106ad1232102987c1135e8979dfa544828d718c7d8e2152e0149f0"
+  },
+  "passages": {
+    "embedded": {
+      "alex/data/AlexTemplate.hs": [
+        [
+          1,
+          5
+        ]
+      ],
+      "ansi-terminal/win/c-source/errors.c": [
+        [
+          7,
+          11
+        ]
+      ],
+      "ansi-terminal/win/include/HsWin32.h": [
+        [
+          7,
+          11
+        ]
+      ],
+      "ansi-terminal/win/include/errors.h": [
+        [
+          6,
+          10
+        ]
+      ],
+      "async/Control/Concurrent/Async/Warden.hs": [
+        [
+          1,
+          7
+        ]
+      ],
+      "async/Control/Concurrent/Stream.hs": [
+        [
+          1,
+          7
+        ]
+      ],
+      "base/src/Data/Array/Byte.hs": [
+        [
+          1,
+          9
+        ]
+      ],
+      "bytestring/cbits/aarch64/is-valid-utf8.c": [
+        [
+          1,
+          29
+        ]
+      ],
+      "bytestring/cbits/fpstring.c": [
+        [
+          1,
+          30
+        ]
+      ],
+      "bytestring/cbits/is-valid-utf8.c": [
+        [
+          1,
+          29
+        ],
+        [
+          77,
+          79
+        ]
+      ],
+      "colour/Data/Colour/Names.hs": [
+        [
+          1,
+          22
+        ],
+        [
+          24,
+          26
+        ]
+      ],
+      "ghc-internal/src/GHC/Internal/Data/Functor/Utils.hs": [
+        [
+          98,
+          100
+        ]
+      ],
+      "ghc-internal/src/GHC/Internal/Generics.hs": [
+        [
+          25,
+          33
+        ],
+        [
+          1700,
+          1700
+        ]
+      ],
+      "ghc-internal/src/GHC/Internal/Unicode/Bits.hs": [
+        [
+          5,
+          14
+        ]
+      ],
+      "ghc-internal/src/GHC/Internal/Unicode/Char/DerivedCoreProperties.hs": [
+        [
+          1,
+          2
+        ],
+        [
+          7,
+          14
+        ]
+      ],
+      "ghc-internal/src/GHC/Internal/Unicode/Char/UnicodeData/GeneralCategory.hs": [
+        [
+          1,
+          2
+        ],
+        [
+          7,
+          14
+        ]
+      ],
+      "ghc-internal/src/GHC/Internal/Unicode/Char/UnicodeData/SimpleLowerCaseMapping.hs": [
+        [
+          1,
+          2
+        ],
+        [
+          7,
+          14
+        ]
+      ],
+      "ghc-internal/src/GHC/Internal/Unicode/Char/UnicodeData/SimpleTitleCaseMapping.hs": [
+        [
+          1,
+          2
+        ],
+        [
+          7,
+          14
+        ]
+      ],
+      "ghc-internal/src/GHC/Internal/Unicode/Char/UnicodeData/SimpleUpperCaseMapping.hs": [
+        [
+          1,
+          2
+        ],
+        [
+          7,
+          14
+        ]
+      ],
+      "ghc-internal/src/GHC/Internal/Unicode/Version.hs": [
+        [
+          1,
+          1
+        ],
+        [
+          6,
+          13
+        ],
+        [
+          21,
+          22
+        ]
+      ],
+      "hashable/xxHash-0.8.3/xxhash.h": [
+        [
+          1,
+          34
+        ],
+        [
+          4306,
+          4306
+        ],
+        [
+          5003,
+          5003
+        ]
+      ],
+      "rts/linker/ELFRelocs/AArch64.def": [
+        [
+          6,
+          8
+        ]
+      ],
+      "rts/linker/Elf.c": [
+        [
+          627,
+          629
+        ]
+      ],
+      "rts/linker/elf_compat.h": [
+        [
+          1,
+          9
+        ]
+      ],
+      "rts/xxhash.h": [
+        [
+          1,
+          34
+        ],
+        [
+          4306,
+          4306
+        ],
+        [
+          5003,
+          5003
+        ]
+      ],
+      "template-haskell/vendored-filepath/System/FilePath.hs": [
+        [
+          1,
+          1
+        ],
+        [
+          8,
+          10
+        ]
+      ],
+      "template-haskell/vendored-filepath/System/FilePath/Posix.hs": [
+        [
+          1,
+          1
+        ],
+        [
+          9,
+          12
+        ]
+      ],
+      "template-haskell/vendored-filepath/System/FilePath/Windows.hs": [
+        [
+          1,
+          1
+        ],
+        [
+          9,
+          12
+        ]
+      ],
+      "text/cbits/aarch64/measure_off.c": [
+        [
+          1,
+          3
+        ]
+      ],
+      "text/cbits/is_ascii.c": [
+        [
+          1,
+          3
+        ]
+      ],
+      "text/cbits/measure_off.c": [
+        [
+          1,
+          3
+        ]
+      ],
+      "text/cbits/reverse.c": [
+        [
+          1,
+          3
+        ]
+      ],
+      "text/cbits/utils.c": [
+        [
+          1,
+          3
+        ]
+      ],
+      "text/simdutf/simdutf.cpp": [
+        [
+          5173,
+          5173
+        ]
+      ],
+      "text/simdutf/simdutf.h": [
+        [
+          628,
+          671
+        ]
+      ],
+      "text/src/Data/Text/Internal/Fusion/CaseMapping.hs": [
+        [
+          1,
+          6
+        ]
+      ],
+      "time/lib/Data/Time/Format/Locale.hs": [
+        [
+          3,
+          3
+        ]
+      ],
+      "toml-parser/src/Toml/Syntax/Lexer.x": [
+        [
+          3,
+          7
+        ]
+      ],
+      "toml-parser/src/Toml/Syntax/Parser.y": [
+        [
+          3,
+          7
+        ]
+      ],
+      "unix/System/Posix/DynamicLinker/Module.hsc": [
+        [
+          2,
+          16
+        ]
+      ],
+      "unix/System/Posix/DynamicLinker/Module/ByteString.hsc": [
+        [
+          3,
+          17
+        ]
+      ],
+      "unix/System/Posix/DynamicLinker/Prim.hsc": [
+        [
+          5,
+          19
+        ]
+      ],
+      "unix/cbits/execvpe.c": [
+        [
+          1,
+          10
+        ],
+        [
+          32,
+          67
+        ]
+      ]
+    },
+    "native": {
+      "eudev": {
+        "src/shared/MurmurHash2.c": [
+          [
+            1,
+            3
+          ]
+        ],
+        "src/shared/siphash24.c": [
+          [
+            1,
+            16
+          ]
+        ],
+        "src/shared/utf8.c": [
+          [
+            1,
+            42
+          ]
+        ]
+      },
+      "git": {
+        "compat/obstack.c": [
+          [
+            1,
+            18
+          ]
+        ],
+        "compat/obstack.h": [
+          [
+            1,
+            18
+          ]
+        ],
+        "compat/regex/regcomp.c": [
+          [
+            1,
+            18
+          ]
+        ],
+        "ewah/ewah_bitmap.c": [
+          [
+            1,
+            18
+          ]
+        ],
+        "list.h": [
+          [
+            1,
+            23
+          ]
+        ],
+        "sh-i18n--envsubst.c": [
+          [
+            1,
+            50
+          ]
+        ],
+        "utf8.c": [
+          [
+            7,
+            7
+          ]
+        ],
+        "versioncmp.c": [
+          [
+            9,
+            14
+          ]
+        ],
+        "xdiff/xdiff.h": [
+          [
+            1,
+            21
+          ]
+        ],
+        "xdiff/xhistogram.c": [
+          [
+            1,
+            42
+          ]
+        ]
+      },
+      "gnutls": {
+        "README.md": [
+          [
+            181,
+            205
+          ]
+        ],
+        "lib/accelerated/aarch64/elf/sha256-armv8.S": [
+          [
+            1,
+            54
+          ]
+        ],
+        "lib/accelerated/aarch64/elf/sha512-armv8.S": [
+          [
+            1,
+            54
+          ]
+        ]
+      },
+      "keyutils": {
+        "keyutils.c": [
+          [
+            1,
+            10
+          ]
+        ]
+      },
+      "krb5": {
+        "src/lib/krb5/krb/deltat.c": [
+          [
+            1,
+            35
+          ]
+        ],
+        "src/lib/krb5/krb/strptime.c": [
+          [
+            1,
+            36
+          ]
+        ]
+      },
+      "libfido2": {
+        "openbsd-compat/explicit_bzero.c": [
+          [
+            1,
+            6
+          ]
+        ],
+        "src/hid_linux.c": [
+          [
+            1,
+            6
+          ]
+        ],
+        "src/hid_osx.c": [
+          [
+            1,
+            6
+          ]
+        ],
+        "src/nfc_linux.c": [
+          [
+            1,
+            6
+          ]
+        ]
+      },
+      "libidn2": {
+        "README.md": [
+          [
+            43,
+            64
+          ]
+        ],
+        "lib/DerivedNormalizationProps.txt": [
+          [
+            1,
+            8
+          ]
+        ],
+        "lib/Idna2008.txt": [
+          [
+            1,
+            12
+          ]
+        ],
+        "lib/IdnaMappingTable.txt": [
+          [
+            1,
+            10
+          ]
+        ]
+      },
+      "libpsl": {
+        "src/lookup_string_in_fixed_set.c": [
+          [
+            1,
+            6
+          ]
+        ],
+        "src/psl-make-dafsa": [
+          [
+            2,
+            4
+          ]
+        ],
+        "src/psl.c": [
+          [
+            341,
+            376
+          ],
+          [
+            1661,
+            1665
+          ]
+        ]
+      },
+      "libtasn1": {
+        "README.md": [
+          [
+            5,
+            24
+          ]
+        ],
+        "lib/ASN1.c": [
+          [
+            1,
+            35
+          ]
+        ]
+      },
+      "libunistring": {
+        "README": [
+          [
+            45,
+            66
+          ]
+        ],
+        "lib/uniname/uninames.h": [
+          [
+            1,
+            29
+          ]
+        ]
+      },
+      "nettle": {
+        "nettle.texinfo": [
+          [
+            186,
+            200
+          ]
+        ]
+      },
+      "openssh": {
+        "libcrux-mlkem-mldsa.c": [
+          [
+            1,
+            16
+          ]
+        ],
+        "libcrux_internal.h": [
+          [
+            1,
+            27
+          ],
+          [
+            613,
+            625
+          ],
+          [
+            3997,
+            4009
+          ],
+          [
+            8540,
+            8552
+          ],
+          [
+            9014,
+            9026
+          ],
+          [
+            15740,
+            15752
+          ],
+          [
+            15867,
+            15879
+          ],
+          [
+            20511,
+            20523
+          ],
+          [
+            20684,
+            20696
+          ],
+          [
+            20872,
+            20884
+          ],
+          [
+            21045,
+            21057
+          ]
+        ],
+        "umac.c": [
+          [
+            1,
+            23
+          ]
+        ]
+      },
+      "p11-kit": {
+        "common/base64.c": [
+          [
+            1,
+            41
+          ]
+        ],
+        "common/pkcs11.h": [
+          [
+            1,
+            13
+          ]
+        ],
+        "p11-kit/gen-fixed-closures.py": [
+          [
+            3,
+            5
+          ]
+        ],
+        "p11-kit/gen-wrappers.py": [
+          [
+            3,
+            5
+          ]
+        ],
+        "subprojects/pkcs11-json/gen.py": [
+          [
+            3,
+            5
+          ]
+        ]
+      },
+      "psl": {
+        "public_suffix_list.dat": [
+          [
+            1,
+            8
+          ]
+        ]
+      }
+    }
+  }
+}

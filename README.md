@@ -46,6 +46,15 @@ The v1.4.0 download predates the numbered dashboard and the new tag format. Chec
 
 The archive installation requires the [v2.0.0 release](https://github.com/shichirouji21/RepoConductor/releases). Until the matching archive appears there, use a checkout or pin the Nix input to the source you want.
 
+With [mise](https://mise.jdx.dev/) active in your shell, select this release explicitly.
+
+```bash
+mise use -g github:shichirouji21/RepoConductor@2.0.0
+repoconductor --version
+```
+
+See [version selection](docs/installation.md#imperative-mise) for the latest eligible release, or [install the complete archive manually](docs/installation.md#manual-installation).
+
 ### Declarative (Nix)
 
 Add the flake input.

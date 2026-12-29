@@ -175,7 +175,8 @@ build_date=$(date -u -d "@$SOURCE_DATE_EPOCH" +%F)
 "${compiler[@]}" -I. "${compile_flags[@]}" -fPIC -DPKGBUILD="\"$build_date\"" \
     '-DPKGVERSION="keyutils-1.6.3"' '-DAPIVERSION="libkeyutils-1.10"' -c keyutils.c -o keyutils.os
 "${compiler[@]}" "${link_flags[@]}" -shared -Wl,-soname,libkeyutils.so.1 \
-    -Wl,--version-script,version.lds -o "$lib/libkeyutils.so.1.10" keyutils.os
+    -Wl,--version-script,version.lds -o libkeyutils.so.1.10 keyutils.os
+cp libkeyutils.so.1.10 "$lib/"
 ln -s libkeyutils.so.1.10 "$lib/libkeyutils.so.1"
 ln -s libkeyutils.so.1 "$lib/libkeyutils.so"
 cp keyutils.h "$prefix/include/"

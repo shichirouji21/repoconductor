@@ -1,0 +1,528 @@
+{
+  "curl": {
+    "archive": "curl-8.24.0.tar.xz",
+    "url": "https://curl.se/download/curl-8.24.0.tar.xz",
+    "sha256": "fc2186817a3966cc99567da5d7284bcd5ed0538d654a634f666ebeeeebe4b174",
+    "scope": "linux",
+    "terms": "Daniel Stenberg and contributors’ curl licence. Check the GnuTLS adapter and protocol sources against the actual Linux library build.",
+    "source_only": [],
+    "documents": {
+      "COPYING": "82f2f4427d6545ee5aaac4f0b80428da6cc8ba41c2cf5da3a03680ec327b9681",
+      "docs/THANKS": "94f24ff462e69036c50a6d4ec045452ec5ea983c01eb58493f372b5e561298f5"
+    },
+    "selected_sources": {
+      "lib/vtls/gtls.c": "d393b304c465f07c3d61066a3b2fd80829038af9ab4c4a91c47718ab391293c9",
+      "lib/vtls/vtls.c": "d95f99d86ddb65355579bd3cf84e494a9608f512613401c30d04ce7c0dc21689"
+    },
+    "sources_sha256": "025b64110716f20700b898db567253ca25111b21f454d9b8ea0c183fd72eb591",
+    "attributions_sha256": "28af284ac60f531af14418295f0fe607f2691fbf7eb5740fffa4a54ffe7abb22"
+  },
+  "eudev": {
+    "archive": "eudev-3.3.2.tar.gz",
+    "url": "https://codeload.github.com/eudev-project/eudev/tar.gz/refs/tags/v3.3.2",
+    "sha256": "82730f91d0e1fb6ba099f90420fae9ac7e9b3a39963658e05c544d96ca2ae7e1",
+    "scope": "linux",
+    "terms": "libudev and shared sources carry their own terms including LGPL-2.1-or-later, GLib contributions, CC0 SipHash and Austin Appleby’s MurmurHash2 dedication. Preserve the individual notices and the complete LICENSES set. Root COPYING covers GPL material.",
+    "source_only": [],
+    "documents": {
+      "COPYING": "ab15fd526bd8dd18a9e77ebc139656bf4d33e97fc7238cd11bf60e2b9b8666c6",
+      "LICENSES/README.md": "71f2cf5917b29c68e600487831c762b2307dd71485cbca6221612c1f418ef8c1",
+      "LICENSES/CC0-1.0.txt": "a2010f343487d3f7618affe54f789f5487602331c0a8d03f49e9a7c547cf0499",
+      "LICENSES/BSD-3-Clause.txt": "83bb6bd9ccd2cf5230cb1807ed16258289768dc4d9cb80069a814e04415a1275",
+      "LICENSES/GPL-2.0-or-later.txt": "ab15fd526bd8dd18a9e77ebc139656bf4d33e97fc7238cd11bf60e2b9b8666c6",
+      "LICENSES/LGPL-2.0-or-later.txt": "c7e6735d511987e7ed4c4a08b335d578335088e06225955ec8944973dbc0640c",
+      "LICENSES/LGPL-2.1-or-later.txt": "6d9bb3b7fc818a8facc4cc296060a0883fef8710d6498f86165335846e82ee9d",
+      "LICENSES/Linux-syscall-note.txt": "5bcef4fedbfc08776630e65d5d0d074dd31208037eddb167ca46a9ec4f737764",
+      "LICENSES/MIT.txt": "b85dcd3e453d05982552c52b5fc9e0bdd6d23c6f8e844b984a88af32570b0cc0",
+      "LICENSES/murmurhash2-public-domain.txt": "2a98749f6bec00dfaed86fa9c1edea871aaae4f11ee4d100b671aaf4ce353a73"
+    },
+    "selected_sources": {
+      "src/libudev/libudev-enumerate.c": "f8abed89ec4b681a02bbc38dd1e1a4ccf3835a6cf8f56cdb79b2496d345b74a7",
+      "src/libudev/libudev.h": "e6459b379e0e789b372bd5a3b06bb37e3b6e859adbc8a89453873e6b204a6d18",
+      "src/shared/MurmurHash2.c": "78613e3a0e6c1d2cc5006af6dbca0d1d1c010a0293c545c1b029787167a12f9f",
+      "src/shared/siphash24.c": "28eed9058f251a86e257c5efdac76103a1ae7e85532528a8d9983f083d8520c8",
+      "src/shared/utf8.c": "ba4e18457d60b0dcf5bdd46e655945889be65d649d1acbad4876107f9cc3eb12"
+    },
+    "sources_sha256": "c23be5f6353f4c543bd139e6b2b6d86a0b940aeed5b4705d7c3e43ebd5a20b9c",
+    "attributions_sha256": "df17400c3baf30881ffe25ff778b6dcb097d8127411d9af93c899b0351f937e2"
+  },
+  "expat": {
+    "archive": "expat-2.11.0.tar.xz",
+    "url": "https://github.com/libexpat/libexpat/releases/download/R_2_11_0/expat-2.11.0.tar.xz",
+    "sha256": "61e7614b602201c28a189dafee78f5bceaee192bbde46a930752ff09cf5542fa",
+    "scope": "linux",
+    "terms": "MIT. Thai Open Source Software Center Ltd, Clark Cooper and Expat maintainers. Preserve the individual contributors in generated tables and headers.",
+    "source_only": [],
+    "documents": {
+      "COPYING": "31b15de82aa19a845156169a17a5488bf597e561b2c318d159ed583139b25e87",
+      "AUTHORS": "59f14371c6b75912cfebb46e6247ee5146766e803a0365b124e5d3011e7d0877"
+    },
+    "selected_sources": {
+      "lib/xmltok.c": "14cc3ff861c70528c7807a1fccf794c7e0c5c00185462e5066092e61e3e1d23c"
+    },
+    "sources_sha256": "1a3251ce6b849e1d5766f0c9ccfe0fcf625b976c15606e13936cd14678670674",
+    "attributions_sha256": "562cae45f462e5aea472633f292a955ad48ab726bacf3e6dc1292a5a7f0e8188"
+  },
+  "git": {
+    "archive": "git-2.56.1.tar.xz",
+    "url": "https://www.kernel.org/pub/software/scm/git/git-2.56.1.tar.xz",
+    "sha256": "f0b0bf89264b9bd2e1c640363e7529643989da76281600473c50745cd34a607f",
+    "scope": "all",
+    "terms": "GPL-2.0-only unless individually stated. Preserve Git contributors’ notices, LibXDiff and glibc LGPL terms, the explicit versioncmp.c GPLv2 statement, Google and JGit EDL-1.0, GitHub and Lemire EWAH, Google reftable BSD, Stevens and Shumow MIT, both FSF envsubst origins and the Unicode table provenance.",
+    "source_only": [
+      "contrib/subtree/COPYING",
+      "t/unit-tests/clar/COPYING"
+    ],
+    "documents": {
+      "COPYING": "5b2198d1645f767585e8a88ac0499b04472164c0d2da22e75ecf97ef443ab32e",
+      "LGPL-2.1": "1922f45d2c49e390032c9c0ba6d7cac904087f7cec51af30c2b2ad022ce0e76a",
+      "reftable/LICENSE": "8aa118e56e554e9086beb82494e8044d0856d5eb0b162a9061f3553a58f04d67",
+      "sha1dc/LICENSE.txt": "9daac99c665ddc38fde6d7c91b9173c112d5e6c6e7e5f7d8bb8747c630efc83d",
+      "contrib/subtree/COPYING": "ab15fd526bd8dd18a9e77ebc139656bf4d33e97fc7238cd11bf60e2b9b8666c6",
+      "t/unit-tests/clar/COPYING": "a0a61b4b407c613e20119c52e502b0d4a6d52af61e0929b1f71f1daa9b83e8f9",
+      "tools/update-unicode/README": "55cba61887cd98f470337ad66206a96c1799ea3bc27e61da1f00fc95d35be75b"
+    },
+    "selected_sources": {
+      "compat/obstack.c": "736017571c3f98014b7ba51fa0bd68f838e0342f13ca527318c51bb2aea7c71b",
+      "compat/obstack.h": "8dc9426d9c534f56e70f024de6b9565171433556234578cb76180452aff62cb8",
+      "compat/regex/regcomp.c": "8f9a3e6a8f74e62989f5edc0b209a02cc392014e31ffbb534b50b89d0e4d64ed",
+      "connect.c": "02363f9f84e69ca02a4ebda07629ec234a38662d24a46dd348aee7c4ecc635e1",
+      "ewah/ewah_bitmap.c": "04c629624cea7efa2db3ab512b6d3babd285997806e73cd9b2b7d29bc7eee450",
+      "exec-cmd.c": "3c6d08239b7e7527c0154a95787817f240bd5b0775dbaaf4b305ddd362b36962",
+      "git-merge-octopus.sh": "c5d08a8c4e5afc8b48d965c309d3b98930592da304cf04ac265c8b24ea3d6891",
+      "git-merge-one-file.sh": "496bd3daaca988726b23252e8032f8e3cc38913dbe2a0d9f1bafd7b7276ae717",
+      "git-merge-resolve.sh": "5638e11ae0ffa26607545afc060cc603083863acb1f7c723547d6dc1d3ff29c9",
+      "git-sh-i18n.sh": "7e737b61612d686583fd28e5344e4c33eaf4dc621599c12de28c09459b0a4a63",
+      "git-sh-setup.sh": "42476ea2da7bcfcd3f6515d204432303f2b7eb3e0b2354b8f3d7a424d0c3854a",
+      "git-submodule.sh": "55a1a450b48fb98cc8c3f5745c411e3391ac7659f46eb4b7eef9053aa3614353",
+      "list.h": "f8ba80d231b53d6a8043cced5a88829e3f09ecc8f4afac01e4738b31fac2755b",
+      "sh-i18n--envsubst.c": "276054d248241fcef56e2c93e798c52d911d53f001d55c6f56cdc6eb9be5af84",
+      "templates/description": "85ab6c163d43a17ea9cf7788308bca1466f1b0a8d1cc92e26e9bf63da4062aee",
+      "templates/info/exclude": "6671fe83b7a07c8932ee89164d1f2793b2318058eb8b98dc5c06ee0a5a3b0ec1",
+      "tools/update-unicode/update_unicode.sh": "bea83a2db175ccd2c3a1ac42b1972edd91ae32866bee9ec343ea0120134bc2a2",
+      "unicode-width.h": "d2d39ae6ca5b0cb0ee1ae1ecd436fb84453259b42430fa971decbe271955a234",
+      "utf8.c": "89ad0454991338829e11625b3d0e4593bc5e470bc64082c8555f5bc71dd4d82f",
+      "versioncmp.c": "9f26ccd219ca7c9f8a12af406bd7cc75388ff0c2df1167b50e9429f1f0607cc6",
+      "xdiff/xdiff.h": "906854ed0e616f1c25dc294dbd894bbac80b15d539594de09e4f30e56bb90d92",
+      "xdiff/xhistogram.c": "2558f24a310bb1d77cd61f79aef84035831860070b14656616843be99ae178cd"
+    },
+    "sources_sha256": "9f3723ecd13d3ab795f03743c4e1a42d19db0be3910348cadf4cc23e7d34b7e6",
+    "attributions_sha256": "a26e4ada72f64e3f7b1d1dee75e0da101a2e465208b6031adb877cc4d93ccfb1"
+  },
+  "gmp": {
+    "archive": "gmp-6.3.0.tar.xz",
+    "url": "https://mirrors.dotsrc.org/gnu/gmp/gmp-6.3.0.tar.xz",
+    "sha256": "a3c2b80201b89e68616f4ad30bc66aee4927c3ce50e33929ca819d5c43538898",
+    "scope": "all",
+    "terms": "LGPL-3.0-or-later OR GPL-2.0-or-later. GNU MP, Free Software Foundation and contributors. Keep matching source, assembly inputs, changes and build records. The dashboard LGPL route also requires usable relinking materials. Evaluate the Linux Git dependency chain separately.",
+    "source_only": [],
+    "documents": {
+      "AUTHORS": "da5870e2f0482c5dc15b4cfed8bbfb51ce1279c8f8fc52bdb8c13c7cee949c32",
+      "COPYING": "8ceb4b9ee5adedde47b31e975c1d90c73ad27b6b165a1dcd80c7c545eb65b903",
+      "COPYINGv2": "8177f97513213526df2cf6184d8ff986c675afb514d4e68a404010521b880643",
+      "COPYINGv3": "e6037104443f9a7829b2aa7c5370d0789a7bda3ca65a0b904cdc0c2e285d9195",
+      "COPYING.LESSERv3": "a853c2ffec17057872340eee242ae4d96cbf2b520ae27d903e1b2fef1a5f9d1c",
+      "README": "5e9f9325fd702bc4bcda27d7a78fea88a2a09fa39b4b15ac7b9b205e0863dc7e"
+    },
+    "selected_sources": {
+      "mpn/arm64/aors_n.asm": "c0927a12cfb4b4e878c970809df9168b6fc2bd5618b23273d641ca24de5a3cf8",
+      "mpn/x86_64/aors_n.asm": "0d9ddcccdb17aa2b461ec6515934c3c4023f76031c81333550cb48d82719a125"
+    },
+    "sources_sha256": "af7800f41c462a68192410168a6bf9dff982fdf4d1774ae27d651975e34797c7",
+    "attributions_sha256": "6bccc6c187ae9544f121b473e1e3fcad5ae071512260808855b8613ef7b2610c"
+  },
+  "gnutls": {
+    "archive": "gnutls-3.8.14.tar.xz",
+    "url": "https://www.gnupg.org/ftp/gcrypt/gnutls/v3.8/gnutls-3.8.14.tar.xz",
+    "sha256": "7e2d258071f5db9620aa7ff34259331d004f7beafa3eb18560cfaf60acfbf02a",
+    "scope": "linux",
+    "terms": "LGPL-2.1-or-later for the main library, subject to file exceptions. Preserve the CRYPTOGAMS notices, the AArch64 terms including explicit GPLv2 permission, Daiki Ueno’s crau MIT notice and Ben Hoyt’s inih terms. Separate the GPLv3 programs from library inputs.",
+    "source_only": [
+      "doc/examples/tlsproxy/LICENSE"
+    ],
+    "documents": {
+      "COPYING": "3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986",
+      "COPYING.LESSERv2": "20e50fe7aae3e56378ebf0417d9de904f55a0e61e4df315333e632a4d3555d95",
+      "AUTHORS": "d9777d55324dce281c626418e6c7b9f4e3e070fa6cc2c786774f15ec4893715c",
+      "THANKS": "0795315b015c1b92beab235ce9b843e8bae9d89f47a599e5bed8fd578f35a8e3",
+      "lib/accelerated/x86/license.txt": "0c35a52bcfa4da2f0df4a1282a6034e211c976b8b6d43691a639eef9c8aebf7e",
+      "lib/crau/LICENSE": "b3c9aed2f5750f6bf698c74916d675d1734e12455b96bfdf6f90e23ab01595cd",
+      "lib/inih/LICENSE.txt": "9ae3b39e83e9158e44b67733baa3bb2d84e80efdcfb14a5820210a42c7abdf7f",
+      "doc/examples/tlsproxy/LICENSE": "b42dbe48110754b99f026ad30e69b1069f826fb07e7c616b526bd1090952fb1b"
+    },
+    "selected_sources": {
+      "README.md": "5e4aca90e8e08e47558dfd21e2a42251a139242b0016a06708739eeb8f0da60c",
+      "lib/accelerated/aarch64/Makefile.am": "a8a6fcbe6c4d04cd02482b0987a036bc156d885e5ceb20408cadfe6c074c1462",
+      "lib/accelerated/aarch64/elf/sha256-armv8.S": "1c9acf11113efc78a4f9540d3006a63f81b88e5f1fe592a43d27ca49def46e97",
+      "lib/accelerated/aarch64/elf/sha512-armv8.S": "caf98182fea651885e57585bfea2bbd153864be7195c53ae4a093ef551bcf504",
+      "lib/accelerated/x86/Makefile.am": "474a2c4e987cc01b9416c288c3f39adace44d6ee53d785c51a42114c76ef6cc3"
+    },
+    "sources_sha256": "7ddfd2949f7be1d82f2cda8a3715e9d6cbc1f10fc0452c42e402c0a21e6b2695",
+    "attributions_sha256": "555a606c39819dbc8ce097c502cf516857a4773ecd6b929ef82ea2e68da7b358"
+  },
+  "keyutils": {
+    "archive": "keyutils-1.6.3.tar.gz",
+    "url": "https://git.kernel.org/pub/scm/linux/kernel/git/dhowells/keyutils.git/snapshot/keyutils-1.6.3.tar.gz",
+    "sha256": "a61d5706136ae4c05bd48f86186bcfdbd88dd8bd5107e3e195c924cfc1b39bb4",
+    "scope": "linux",
+    "terms": "Red Hat and David Howells. The keyutils.c library notice names Lesser GPL version 2 or later. The included LICENCE.LGPL is version 2.1. Keep the GPL program terms separate.",
+    "source_only": [],
+    "documents": {
+      "LICENCE.GPL": "f46409d4822b2457b39bbd0e7881eecb396130eb8320b7748fa7e9488970aa6d",
+      "LICENCE.LGPL": "0d15593e3a8ad90917f8509b5ac1e4b5e5d196434a68029aa9dc0858a4a4c521"
+    },
+    "selected_sources": {
+      "keyutils.c": "19d1b02b73218c79ec13f0e3ceb8760fa0cd1b3434bc2169d367c3d1d6540289",
+      "keyutils.h": "aa66f40c97fb9db315850e68e002706695571c1ee6ec553569de723e0571fef1"
+    },
+    "sources_sha256": "168fde17ad006b885e63006e1eeb156a57dd99514bcbff4a1a7d752a1e69f6cb",
+    "attributions_sha256": "71698bce7b08581186a92e5665e50c4808c3a746699d266ac23d622a39927698"
+  },
+  "krb5": {
+    "archive": "krb5-1.22.3.tar.gz",
+    "url": "https://kerberos.org/dist/krb5/1.22/krb5-1.22.3.tar.gz",
+    "sha256": "fe90af8441ad9fa9b064b8e53077cefb782a96f8a68276b031dc54af1789ff0b",
+    "scope": "linux",
+    "terms": "MIT Kerberos and individual grants in NOTICE, including Berkeley and NetBSD advertising clauses. Preserve the Sun GSSAPI text, OpenLDAP and Unicode contributions, MIT and individual header notices, and the Bison parser exception.",
+    "source_only": [],
+    "documents": {
+      "NOTICE": "a11085f3471c71bead67a61038d45cb60b306434ccaaaeef2f59ffb4b474077e",
+      "src/lib/gssapi/LICENSE": "c4ab82b506f53b97e7bf7ee2b71152da792e0d5578da4089ed17b4dd8798aedf",
+      "src/lib/krb5/unicode/UCD-Terms": "74c6c810661f7f651d67eb2c134f89de4b7ae039fc9836a6e0dc650b91078ce3",
+      "src/plugins/preauth/spake/AUTHORS": "66d01f318df5af5ff196304ec80d6ad7eda4d4af0c946d3272629fbe89591bcd"
+    },
+    "selected_sources": {
+      "src/include/k5-queue.h": "6074ee76bdde96dfcf2a57134676baf7ae37fac7644ff349d3996b748a82d0bb",
+      "src/lib/krb5/krb/deltat.c": "22dc076114c42bfa54fb2c78b4491597fadc7b5be8aa1381e0f606f33fb2cd9f",
+      "src/lib/krb5/krb/strptime.c": "caaddd624afc888198bbcd8a8f72c48640567b6abf853779968cb6de36539e35",
+      "src/lib/krb5/unicode/CompositionExclusions.txt": "d20ee903ebfd3bfc98d78177a2db1b16fca6763cc2192585dfbf0b356bb50f68",
+      "src/lib/krb5/unicode/Makefile.in": "aa8aa8b943f577bbcefcf15622ab8be9a9a5e32c30c7d790c4614054f6410748",
+      "src/lib/krb5/unicode/UnicodeData.txt": "5e444028b6e76d96f9dc509609c5e3222bf609056f35e5fcde7e6fb8a58cd446",
+      "src/lib/krb5/unicode/ucdata/ucgendat.c": "c2b6d11e946339902319427a9ae1a388c3de5a03e74b94b812b7a9fdd2083476",
+      "src/lib/krb5/unicode/ucdata/uctable.h": "c3221099fcb31d4e73a6d232a8a1cab59153e7310ba169e2cd27b06b74f7cd2a"
+    },
+    "sources_sha256": "6e1ae00b7be3470f32bd7ba71283e9de283174135436ecf683b8be26a84cb37c",
+    "attributions_sha256": "aeda951e32229682d511dd6bfbd145cd5884ab7b3bae270c2ac3efdfecf26db0"
+  },
+  "libcbor": {
+    "archive": "libcbor-0.14.1.tar.gz",
+    "url": "https://codeload.github.com/PJK/libcbor/tar.gz/refs/tags/v0.14.1",
+    "sha256": "a8f3aa5c75a4e1e2c639a4928036a3a53fd1682037033db0964935965bd5f5da",
+    "scope": "all",
+    "terms": "MIT. Preserve Pavel Kalvoda’s licence and individual dates in the source headers.",
+    "source_only": [],
+    "documents": {
+      "LICENSE.md": "6a5e182d758db66ecad6e6fa304dc637d4d2585bafceb5003c86e8dc9f6344ff"
+    },
+    "selected_sources": {
+      "src/cbor.h": "afd1cbead7c877ad320f61df96aa03f5ed4cd385d8de785959d05f124d2a600d"
+    },
+    "sources_sha256": "abf962569ceaf8d4c4ddf6b4f6edc1f8b95b49fd21a1ed826e08be26f1faa64e",
+    "attributions_sha256": "b2cf9677e93efd95da100b25964e72dfadff4d7b2d23cca3742b16ee790ea60a"
+  },
+  "libffi": {
+    "archive": "libffi-3.8.3.tar.gz",
+    "url": "https://github.com/libffi/libffi/releases/download/v3.8.3/libffi-3.8.3.tar.gz",
+    "sha256": "ec4eced49619165c5a18a66b00a0a501250e74eb1b0e7b6547c8beabf95a98e2",
+    "scope": "linux",
+    "terms": "Anthony Green, Red Hat and contributors’ permissive terms. Retain the ARM and x86 source notices and Doug Lea’s dlmalloc dedication. Build and test tooling has separate terms.",
+    "source_only": [
+      "LICENSE-BUILDTOOLS"
+    ],
+    "documents": {
+      "LICENSE": "17b64dc60f3b6897a60f971e288b973f655c2edcdf08b25f3c3dd5549857881c",
+      "LICENSE-BUILDTOOLS": "e67978cd18816c0cb7d29aaaacde7b7447402c2fb321a051698890a8eaedda94"
+    },
+    "selected_sources": {
+      "src/aarch64/ffi.c": "9dd94a7cf62bda4bcb98215eafdcfba61244961517d006a41a579462507b094d",
+      "src/dlmalloc.c": "278cf587a7a067e37edd1b2a77d979d3a219e1e958f285746722c19faac4a5ac",
+      "src/x86/ffi64.c": "7df44c497a82794f19429f5516f148ed25c1ba29557d7754624e29e5bd72d623"
+    },
+    "sources_sha256": "7c456f72c505c51cc4db6a4f2a01463d450eb876993e1739d9a863e69675512c",
+    "attributions_sha256": "6c58298895770b614f41ca9e96e7358ca9b00aac143bacde58380b6f5be728f8"
+  },
+  "libfido2": {
+    "archive": "libfido2-1.17.0.tar.gz",
+    "url": "https://developers.yubico.com/libfido2/Releases/libfido2-1.17.0.tar.gz",
+    "sha256": "c1012c8871d71b65872fd5ff1a9d6b0838a55683a03e85ba97479ce57129c736",
+    "scope": "all",
+    "terms": "BSD-2-Clause and file-specific terms. Yubico AB, contributors and OpenBSD compatibility code. hid_osx is the Apple input. hid_linux and nfc_linux use Linux device support.",
+    "source_only": [],
+    "documents": {
+      "LICENSE": "4aad6cad5e570c10cccd1a6124bf2690eedb548b709fede991ed41326122ee2a"
+    },
+    "selected_sources": {
+      "openbsd-compat/explicit_bzero.c": "03f4616b96b71c3ed3e30fb0cbc50d62b247c944045b151b8e0146d00551a6c5",
+      "src/hid_linux.c": "eca7fed56ed3df3e9b877ae982367d571a331f86e5c85a2d1ef7770b9750889f",
+      "src/hid_osx.c": "d4b7df5f1da1621e8cda86b9313a22e00198a065d70cf2886dcd084ec7dd9f6b",
+      "src/nfc_linux.c": "76415a47e910adc2da23c535adb346b7dcbf64a317fd20e27c69b333e9374ebf"
+    },
+    "sources_sha256": "3ddb8ea4786c41de3fe8e08d0c3e5fadc9ca54f46dc4906ec8e96eeebbd05fad",
+    "attributions_sha256": "6d7e2fc6fc08f0e309b2005f05d270b5d7c596ed12d365f957d34e51737aeeaf"
+  },
+  "libidn2": {
+    "archive": "libidn2-2.3.8.tar.gz",
+    "url": "https://mirrors.dotsrc.org/gnu/libidn/libidn2-2.3.8.tar.gz",
+    "sha256": "f557911bf6171621e1f72ff35f5b1825bb35b52ed45325dcdee931e5d3c0787a",
+    "scope": "linux",
+    "terms": "Library GPL-2.0-or-later OR LGPL-3.0-or-later. Preserve Simon Josefsson and contributors’ notices and Unicode data attribution. Check the exact gnulib inputs separately from the GPLv3 tools.",
+    "source_only": [],
+    "documents": {
+      "AUTHORS": "7719304df806ca5cd68c1f1c7e0139e0c11ed14fede560ae192d3c4d1989e839",
+      "COPYING": "3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986",
+      "COPYINGv2": "edaef632cbb643e4e7a221717a6c441a4c1a7c918e6e4d56debc3d8739b233f6",
+      "COPYING.LESSERv3": "e3a994d82e644b03a792a930f574002658412f62407f5fee083f2555c5f23118",
+      "COPYING.unicode": "01d621eef165cf4d3d3dbb737aa0699178d94c6f18cf87e9dde6db3ca7790f46"
+    },
+    "selected_sources": {
+      "README.md": "fd8b5fd38cb6e5599ff412bf7411108e83c830aea75a47bcc96c86f05b8ff607",
+      "gl/progname.c": "6f8a4f9e8ca79cbbf3f74acde337db375264b55a880445a729ffdddce6ebbcb4",
+      "gl/version-etc.c": "7f071f98bcec8b6588ff598095d39e93a1c8c2c9f8faae191e3774a443ba6b44",
+      "lib/DerivedNormalizationProps.txt": "8875dccee2bc1a7c1fe568a3b502a9e78c9e0495afd96b6568b4294d0ed1f7e1",
+      "lib/Idna2008.txt": "0729ec8d63ede7fe9f90b14e069cee550050bbdecc0356162a975d3aa9cb6322",
+      "lib/IdnaMappingTable.txt": "402cbd285f1f952fcd0834b63541d54f69d3d8f1b8f8599bf71a1a14935f82c4",
+      "lib/Makefile.am": "6934de56011114ed8896ce175b4c4b407878aebed6a91271d7e3b3ed27b484ca",
+      "lib/gendata.c": "0a4b3be520855546cbde6d1ebad3201fc7abb4f56b3e0a2d0a36ccb835390e29",
+      "lib/gentr46map.c": "1399346313b21f48f56b5c741b77863c24c842857a97c7bc8508e28a89445dcf",
+      "lib/tr46map_data.c": "877abe8ead9d1f0df54fe9d53c162f133373c2886f9e7664f83569ab9f0783ee"
+    },
+    "sources_sha256": "729da8288d8f43a7379a0fe7ccaaf12e3842e9ccee529b455e4cb6f74980c85a",
+    "attributions_sha256": "a85c6956c1be33c19db318e113b9ffb32cc0d66d12c2b56aa468af9f50d04a45"
+  },
+  "libpsl": {
+    "archive": "libpsl-0.23.3.tar.gz",
+    "url": "https://codeload.github.com/rockdaboot/libpsl/tar.gz/refs/tags/0.23.3",
+    "sha256": "6ae8b6bd4d8632ca0808f496d490f92adf27fee1b4747505ee1a1f2d42a278b9",
+    "scope": "linux",
+    "terms": "MIT. Tim Rühsen and contributors. Retain Chromium lookup and generator BSD notices, Adam M. Costello’s conditional Punycode implementation terms and the modified musl inet_pton attribution. The public suffix data has separate terms.",
+    "source_only": [],
+    "documents": {
+      "AUTHORS": "f8583862f775c397643c7eac9c6645abfdd3f6d2918311e35f0fba719f8fa818",
+      "LICENSE": "e7c9f0d8498d28a360a7e8293ea70fd7bd952955b636938322c13d60a03b5a45",
+      "src/LICENSE.chromium": "1d7f52747a9169751cdf2641a8299c0098e9ecdf9429296ffd55bdb14c9ed5b3"
+    },
+    "selected_sources": {
+      "src/lookup_string_in_fixed_set.c": "f7837e035486e6fc62fd897525f2f7abd8d8b50c4c696ba686205ebaace0bbc5",
+      "src/psl-make-dafsa": "c598aeee7a0359fc3d67c0bdcd4345c315fc7dab7d5770ac0f57be65901c9617",
+      "src/psl.c": "b1c0fe26da82e50d693576ec68970a07d85064967b9aade4e41dbbf6c68d00cc"
+    },
+    "sources_sha256": "3ff01aaa483d76038f7ee6fd184c80b11590ed2a340632993311fed6fee9fc24",
+    "attributions_sha256": "e4f4a054da944ef379340f967e8c4a9cbc10d87b6b48dd3b1243d3cd9732239c"
+  },
+  "libtasn1": {
+    "archive": "libtasn1-4.21.0.tar.gz",
+    "url": "https://mirrors.dotsrc.org/gnu/libtasn1/libtasn1-4.21.0.tar.gz",
+    "sha256": "1d8a444a223cc5464240777346e125de51d8e6abf0b8bac742ac84609167dc87",
+    "scope": "linux",
+    "terms": "LGPL-2.1-or-later for the library with file-specific terms. Preserve the Bison parser skeleton exception and individual authors’ notices. Separate GPLv3 programs and examples.",
+    "source_only": [],
+    "documents": {
+      "AUTHORS": "34384e8860c713e31e9339a5d4eb0727a9a93d2a5bb74b36053d9a66920bff9e",
+      "COPYING": "3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986",
+      "COPYING.LESSERv2": "20e50fe7aae3e56378ebf0417d9de904f55a0e61e4df315333e632a4d3555d95",
+      "THANKS": "ecab40dd5d2abd8ef8197f4000312650830f01f324e029f0ef1bd120c90921a9"
+    },
+    "selected_sources": {
+      "README.md": "990ef6a87f29a9d3db33698b94ea026a5d0f81bbf9806333d73699a250b7e5d6",
+      "lib/ASN1.c": "6750afbce41f73401b682fcbdad98c76d20dfb3a0de27373b862da84ad7d617d"
+    },
+    "sources_sha256": "aad5cb584f7859eb931c017c205aace724f0364e585949bb4ea9cfb10d1a4060",
+    "attributions_sha256": "57be38401ed0291abeb2783a970f6108ca2c4bdd94b3bd78199cdd0668b0e7f8"
+  },
+  "libunistring": {
+    "archive": "libunistring-1.4.2.tar.gz",
+    "url": "https://mirrors.dotsrc.org/gnu/libunistring/libunistring-1.4.2.tar.gz",
+    "sha256": "e82664b170064e62331962126b259d452d53b227bb4a93ab20040d846fec01d8",
+    "scope": "linux",
+    "terms": "Library and headers LGPL-3.0-or-later OR GPL-2.0-or-later. Preserve the Free Software Foundation, gnulib and contributor notices and review generated Unicode data separately. GPLv2 text is also supplied with GMP.",
+    "source_only": [],
+    "documents": {
+      "AUTHORS": "9877ee5d24b5fa059fcc3ff2f4af36918f7c5676de000b9cb5ec11efa6aac149",
+      "COPYING": "3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986",
+      "COPYING.LIB": "a853c2ffec17057872340eee242ae4d96cbf2b520ae27d903e1b2fef1a5f9d1c",
+      "THANKS": "20443dc48e1a6cb6830fd4368d88645fd9aeedf85a5e321a8c991097dec1e273"
+    },
+    "selected_sources": {
+      "README": "10fd3440be369dfd4cff4ebc3da4e45c87014091a57cc279ab3ed9fbfe5fac6f",
+      "lib/uniname/gen-uninames.lisp": "cea3ebd222d537788a28776f419dc8b9ea0ed3c51ab3bbe9a6c1d1a55a2ce9a5",
+      "lib/uniname/uninames.h": "92488b6a562d0fdea0ffb8e20964c479bbcdcef3f90882357576579f02ce5a99",
+      "tests/uniname/UnicodeData.txt": "a97d08b5e3d1a55b3c885f8078798da466dc5507ff041b784dcc1e0342168005"
+    },
+    "sources_sha256": "e9684e780c4cc66e3d0b7f051bb35c7d3fc5b1530e28fe81853114fb762c2fac",
+    "attributions_sha256": "11736415c26e208af9683f3ea8bfcf6c8e0373a1dc1ed63153ea2e4ad4172b0e"
+  },
+  "nettle": {
+    "archive": "nettle-3.10.2.tar.gz",
+    "url": "https://mirrors.dotsrc.org/gnu/nettle/nettle-3.10.2.tar.gz",
+    "sha256": "fe9ff51cb1f2abb5e65a6b8c10a92da0ab5ab6eaf26e7fc2b675c45f1fb519b5",
+    "scope": "linux",
+    "terms": "GPL-2.0-or-later OR LGPL-3.0-or-later for Nettle and Hogweed, with file-specific grants and public-domain contributions. Retain AUTHORS and the applicable assembly notices.",
+    "source_only": [],
+    "documents": {
+      "AUTHORS": "6fd91e60caa0c33dd22888b710fcfa36532bbbef00d85c78de385dcd97f7b9ee",
+      "COPYINGv2": "8177f97513213526df2cf6184d8ff986c675afb514d4e68a404010521b880643",
+      "COPYINGv3": "e6037104443f9a7829b2aa7c5370d0789a7bda3ca65a0b904cdc0c2e285d9195",
+      "COPYING.LESSERv3": "a853c2ffec17057872340eee242ae4d96cbf2b520ae27d903e1b2fef1a5f9d1c"
+    },
+    "selected_sources": {
+      "nettle.texinfo": "2588b129ceb962a995c9364c746a6e5db8f91ac1c52a0105947e1db8e7b1b3fb"
+    },
+    "sources_sha256": "a8433d4a084a55112b55243fdb208e4b30821dd8b578560460140448455bbc35",
+    "attributions_sha256": "b5fdda4a40c2c0ec9c60f71ae43c159f8bde27dfbc16062710117b1c4de5e116"
+  },
+  "nghttp2": {
+    "archive": "nghttp2-1.71.0.tar.bz2",
+    "url": "https://github.com/nghttp2/nghttp2/releases/download/v1.71.0/nghttp2-1.71.0.tar.bz2",
+    "sha256": "22555ed7f1ca80b7cd76659ed2dbaa041242d1dbfb2c15f88efe4d93ae953537",
+    "scope": "linux",
+    "terms": "MIT. Tatsuhiro Tsujikawa and nghttp2 contributors. Keep the HTTP/2 library inputs separate from test, documentation and third-party program sources.",
+    "source_only": [
+      "doc/_exts/rubydomain/LICENSE.rubydomain",
+      "tests/munit/COPYING",
+      "third-party/mruby/AUTHORS",
+      "third-party/mruby/LICENSE",
+      "third-party/mruby/mrbgems/mruby-set/LICENSE"
+    ],
+    "documents": {
+      "AUTHORS": "417233e0bf447e39a3174ba72aa0562aa71e4175c394e0ff653781fa2364d0f5",
+      "COPYING": "6b94f3abc1aabd0c72a7c7d92a77f79dda7c8a0cb3df839a97890b4116a2de2a",
+      "doc/_exts/rubydomain/LICENSE.rubydomain": "2dee6027d254030e382dd8e9f0f1b4ac2c186bd409c85ca2bef80d38b4da283c",
+      "tests/munit/COPYING": "551a04ab9278e48e3d4ef8b0381ad54e54e84fac1a225c50247fa3669dfdef75",
+      "third-party/mruby/LICENSE": "07dc3c033f3f0ee600f76ac52211a04cbb67e722f8da44767687e86151586170",
+      "third-party/mruby/AUTHORS": "491fa84d35e6a7757e557c16833de8a94b48c1b93fecbdfe36302257aeb82529",
+      "third-party/mruby/mrbgems/mruby-set/LICENSE": "2c78d80cafa36acdd728d6a5ddd68aef42e603ae246b3d0c9ac85f09d87d7e17"
+    },
+    "selected_sources": {},
+    "sources_sha256": "3fc19ca0e542ce04774163cc2d4c07c205637d6bb634f06d234192fcc9b43a5f",
+    "attributions_sha256": "a18d524f6af08dfebb2e2d5592dfbceb879e989420d5d4026cff87e159f0b025"
+  },
+  "openssh": {
+    "archive": "openssh-10.6p2.tar.gz",
+    "url": "https://cdn.openbsd.org/pub/OpenBSD/OpenSSH/portable/openssh-10.6p2.tar.gz",
+    "sha256": "9ae44872090cf2f06b3cf9ff147e7f16f309671340763ed2f99248398ae29d5b",
+    "scope": "all",
+    "terms": "OpenSSH and OpenBSD authors’ individual terms in LICENCE and source blocks. Include the openbsd-compat notices, Ted Krovetz’s UMAC grant, Damien Miller’s wrapper and the Cryspen MIT and MIT or Apache-2.0 notices in libcrux_internal.h.",
+    "source_only": [],
+    "documents": {
+      "LICENCE": "5bb5b160726ef5756e4f32fe95b35249c294962419650f48d05134b486d27ccb",
+      "CREDITS": "7ce5ace3ef0c9859b1bce11f16b55764918098df7c252fedc0af0ac1cc19cf7a"
+    },
+    "selected_sources": {
+      "libcrux-mlkem-mldsa.c": "aee509b8a767aa487b2c22d0e2f88de5bd062c766a0dc6454d7e2ae65e19774a",
+      "libcrux_internal.h": "4e5d912e00ac0f585f29d7735fc547d0b7d2ceb134129c1074d3bc4892f79290",
+      "readconf.c": "437a1eadeb24e4f814265caa61f5266c1aa7fd62cfa04fc1cac9c64f860f9dff",
+      "ssh-keysign.c": "547d7f90a6c0c389cb4ace30551ff7c9a24434231d4a3c86fcbb6ba3b6313ccc",
+      "ssh-sk-client.c": "cef926755c9a54d6ba56cbe8a42c2f807dd8d1d44dc6fb8fc3ecd16f1cac4498",
+      "ssh-sk.c": "175f96f259eec1826b0de6caa053dedb9d088339084211fbe930fc7656dc821a",
+      "ssh.c": "3ebc245466a9b4515eadf9b9eafbbf20a9a8c1a0a43a257dfe815ed01ca28f99",
+      "sshconnect2.c": "f964fb728dbc29f202ad0211e4525a3fd6b04f2af78878ff451bbf8fb4b08df1",
+      "umac.c": "cec9c16cb1f914a0d8ed6ecbf434b9551b68d52516ffd2d085634484bafb84fe",
+      "umac128.c": "89b95246961c72eb1691697cb316f3157647a3246f6f354196e3eab7aedccf0c"
+    },
+    "sources_sha256": "a643364dad5e95567f7f986345494c6dfaa7eab6a8eb0913615efd3983f5b574",
+    "attributions_sha256": "ff3e95866d1e58512280a8bdf2c34440402ff3a01817013a7d8bdcf8646e67ef"
+  },
+  "openssl": {
+    "archive": "openssl-3.5.10.tar.gz",
+    "url": "https://github.com/openssl/openssl/releases/download/openssl-3.5.10/openssl-3.5.10.tar.gz",
+    "sha256": "809c73022dfbda5dc7c6c6908cb838d59cbbace61c02f4e6b5cbf0b3c456ca03",
+    "scope": "all",
+    "terms": "Apache-2.0 and individual file terms. See AUTHORS.md for copyright holders. Preserve provider, assembly, perlasm and external tool notices. This input belongs to the SSH review.",
+    "source_only": [
+      "external/perl/Text-Template-1.56/LICENSE"
+    ],
+    "documents": {
+      "LICENSE.txt": "7d5450cb2d142651b8afa315b5f238efc805dad827d91ba367d8516bc9d49e7a",
+      "AUTHORS.md": "b9f638dfc06b59c2d3b808186c3b30f713805a5db390f5b77b1703ac58acb83e",
+      "ACKNOWLEDGEMENTS.md": "58dee45791f007ced048114717f86672778fe75c551827c57e760861446ce3c3",
+      "external/perl/Text-Template-1.56/LICENSE": "9837f05336ef3cbacb6a96e1672a0426d81ad01191f214b8d48e22ca62338181"
+    },
+    "selected_sources": {
+      "crypto/perlasm/arm-xlate.pl": "06500f9322bc2906e60733b6eee81b80ef9c05a4674946e6749894c32768ad90",
+      "crypto/perlasm/x86_64-xlate.pl": "dbe1387bc0ec54d00c5d90a02097a6fa83182ee38445cb6337a88f12c4e16783"
+    },
+    "sources_sha256": "2b28247bd28b6fb9a9c4d5d130dcb0cb90a765fea6ff90c51bd65b9943b8ba2b",
+    "attributions_sha256": "a9ca71e5f2c1c03d6fa036903bd98a128e79a1ebfd19d073a9f2a29ffc562db1"
+  },
+  "p11-kit": {
+    "archive": "p11-kit-0.26.5.tar.xz",
+    "url": "https://github.com/p11-glue/p11-kit/releases/download/0.26.5/p11-kit-0.26.5.tar.xz",
+    "sha256": "f2cc09111e44bf3fea58f023180b33acea90aa82d042d6fbb623fbc5ba033bb7",
+    "scope": "linux",
+    "terms": "BSD-3-Clause and individual terms. Preserve the g10 Code, Andreas Jellinghaus and Red Hat PKCS #11 header exception, ISC and IBM notices and the pkcs11-json and wrapper generator declarations.",
+    "source_only": [],
+    "documents": {
+      "AUTHORS": "cde5ccbf5083e28d1b38333b5817be06c158fb3218f21ee5594b6125a9372591",
+      "COPYING": "2e1ba993904df807a10c3eda1e5c272338edc35674b679773a8b3ad460731054"
+    },
+    "selected_sources": {
+      "common/base64.c": "b6d7ed1936cca5458e6ac137fdfe2f52df4d627cc17db03175219489cf395126",
+      "common/pkcs11.h": "669d76b12dfdb36001a31685f21f94d8c51d108db6487f5af3724dfbd486699b",
+      "p11-kit/gen-fixed-closures.py": "ae0609d7e5aa045fa0dc96c3e6e2e0d428fd5e78b5a245051e1b140ec2cf12ce",
+      "p11-kit/gen-pkcs11-gnu.sh": "a4c779ba909b49fb26168f4145d8dc6415392e110d7a3d2aabaaa76f55ce0e02",
+      "p11-kit/gen-wrappers.py": "a4db8df405d987cf602a81d642f63fa77c1b1e7ec5fcad1b57b958eb0d74e3ed",
+      "subprojects/pkcs11-json/README.md": "19cf924016c87660a51be7eb414403312c9edcb4685f5b555c1ce412c1f4e853",
+      "subprojects/pkcs11-json/gen.py": "9b6a7c6b9c765cf4bdcaaaec4f4de41ba9d9396ac2a3be3f93f269b94e88e0d2",
+      "subprojects/pkcs11-json/generated/pkcs11.json": "e56519da4348994ad2a62d5c5e6ade4a34ecc8827a0cf56ba8e26114f7670a62",
+      "subprojects/pkcs11-json/meson.build": "44e49070afc313abf2ac3d9bae85c9c884b613c69ea38717f00021be80c0c3f6"
+    },
+    "sources_sha256": "fbbc112624ef8078bdb7d40a3d6b8a771d7c718bad76d535d219b6d921847f1f",
+    "attributions_sha256": "bd9dda8c4e6d31cac785caac239b9f87e122134c08b760b14a87bd0b8ccab1cf"
+  },
+  "psl": {
+    "archive": "psl.tar.gz",
+    "url": "https://codeload.github.com/publicsuffix/list/tar.gz/5859c65f0bb9644f1e1c885281644491d08fd776",
+    "sha256": "69bc8c4220a44444e5b81dc491b11b62023d10bf320d0fb06149146a1ad98233",
+    "scope": "linux",
+    "terms": "MPL-2.0. Preserve the public suffix list notice, original list and pinned source identity. Record generated data and provide corresponding source.",
+    "source_only": [],
+    "documents": {
+      "LICENSE": "66a3107d5ad6a058aab753eaac2047ccb2ed0e39465dd0fe5844da3e300d5172"
+    },
+    "selected_sources": {
+      "public_suffix_list.dat": "306d4416c19d9f60677dbb10152738424cab881367f7b99aab1e22684aa024e3"
+    },
+    "sources_sha256": "f123ade6b0b085298c3b7173ccfcde81d4bdd5b279cd0036173e114ead66d010",
+    "attributions_sha256": "437f7fb8dfc53f5ebc2d48bbb01021f071c564f654e5c5c936b5b8c2aee038d9"
+  },
+  "toybox": {
+    "archive": "toybox-0.8.15.tar.gz",
+    "url": "https://codeload.github.com/landley/toybox/tar.gz/refs/tags/0.8.15",
+    "sha256": "52452b68a6cf50f9a9728b0f844b03c4dd1f70463675b202e6cf0475bda3934f",
+    "scope": "all",
+    "terms": "Rob Landley’s permissive grant and individual source notices. The six command inputs include Tryn Mirell’s basename. Shared library and generation sources are recorded separately from command selection.",
+    "source_only": [],
+    "documents": {
+      "LICENSE": "948039f91e7e23916019047a035c69214447323c5fc272aefc0fd21e505bf41d"
+    },
+    "selected_sources": {
+      "toys/posix/basename.c": "d68b007f698db5d154d9d6891dd28b23fb0b4f781df8fc7913c4cb7cabc27b36",
+      "toys/posix/cat.c": "989b0911387146522962dafe74e963bc527ff86259d4413782db4ec27521ec2d",
+      "toys/posix/rm.c": "4ea745757ce1625dd244e37ff766dc0e4f36618e4294e5533b37402163a9d605",
+      "toys/posix/rmdir.c": "b0f400d0b7eb4c875fe375a14b1cde2c92b3429cb722430acec31a71a54156c7",
+      "toys/posix/sed.c": "4c0c88181a9df675174942fd0a39f61c777230fd65c3c3b8a4ecc9772e10b1d1",
+      "toys/posix/uname.c": "e975c20933fd3b8994036cafc7800c47a11d8a2e04bdff7d5b218e79b38025a4"
+    },
+    "sources_sha256": "7d9ff2a80e800fe600cf67ba2066199ec2fadc30e775bd39719f2eea84e70b2b",
+    "attributions_sha256": "e471c46c08b3473ec7f8f30b7c3411f4c33c4067ff9ebdd65924a395d2bedd84"
+  },
+  "zlib": {
+    "archive": "zlib-1.4.tar.gz",
+    "url": "https://github.com/madler/zlib/releases/download/v1.4/zlib-1.4.tar.gz",
+    "sha256": "02dd159783677a749c04adbdd02b55b8a2bcc7e054f51b76b549199a916ad584",
+    "scope": "linux",
+    "terms": "zlib terms. Jean-loup Gailly, Mark Adler and individual contributors. Identify alterations and preserve the original source notice. Extras under contrib have separate notices.",
+    "source_only": [
+      "contrib/dotzlib/LICENSE_1_0.txt",
+      "contrib/minizip/LICENSE.Info-Zip"
+    ],
+    "documents": {
+      "LICENSE": "e32ff4e00d9d94930537635291da39e7e612703334bf6fde8c7f1686fe8a45a2",
+      "contrib/dotzlib/LICENSE_1_0.txt": "36266a8fd073568394cb81cdb2b124f7fdae2c64c1a7ed09db34b4d22efa2951",
+      "contrib/minizip/LICENSE.Info-Zip": "fc686023047ce5ce3a18a9b8a777156f0e475929d3de06bac279f3c025d2b2ca"
+    },
+    "selected_sources": {},
+    "sources_sha256": "bf0612768b02b58ec5f326749e98b42d2d98a5750c824318670a46000cdf6276",
+    "attributions_sha256": "5680fa36925569315c3be1e9a0606a8423da2dd4bbf87dfb928c066a41e39e21"
+  }
+}

@@ -222,6 +222,7 @@ class Observation:
         self.directory, self.start, self.record = directory, time.monotonic_ns(), SessionRecord()
         self.path = path
         self.files = dict(executable=binary, **files)
+        self.initial = {role:_fingerprint(file) for role,file in self.files.items()}
         self.identities = {}
         for role, file in self.files.items():
             present = file.is_file()
@@ -233,6 +234,10 @@ class Observation:
                     metadata = _output("readelf", "-h", "-d", "-V", "-W", file)
                 self.write(role + ".loads", metadata.encode())
         self.save("before")
+        need(self.stable(), "loader input changed during inspection")
+
+    def stable(self):
+        return self.initial == {role:_fingerprint(f) for role,f in self.files.items()}
 
     def write(self, name, data):
         file = self.path / (self.label + "." + name)
@@ -257,6 +262,11 @@ class Observation:
             info["no_marker"] = info["marker"] == 0
             info["expected_exit"] = code == (-6 if self.target == "macos-arm64" else 127)
         self.write(phase + ".json", json.dumps(info, indent=2, sort_keys=True).encode())
+        stable = self.stable()
+        stamp = dict(phase=phase, stable=stable, case=self.label, input_id=hashlib.sha256(
+            json.dumps(self.initial,sort_keys=True).encode()).hexdigest())
+        self.write(phase + ".identity", json.dumps(stamp,sort_keys=True).encode())
+        need(stable, "loader input changed during the measured session")
 
 
 def _command(directory, binary):
@@ -314,7 +324,86 @@ def loader_error(target, code, present, diagnostic):
              "wrong missing ELF dependency")
 
 
-def _contrast(target, root, original, changed, patchelf, evidence):
+EMPTY_SOURCE = "int rc_empty_library(void) { return 0; }\n"
+
+
+def empty_flags(target):
+    if target == "macos-arm64":
+        return ["-dynamiclib", "-Wl,-install_name," + gmp.DARWIN_LINK, "-current_version",
+                DARWIN_ABI, "-compatibility_version", DARWIN_ABI, "-fvisibility=hidden"]
+    return ["-fPIC", "-shared", "-Wl,-soname," + gmp.name(target)]
+
+
+def _fingerprint(path):
+    if not os.path.lexists(path):
+        return None
+    info = path.lstat()
+    need(stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and path.resolve() == path,
+         "unexpected link in loader control")
+    return [info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns, archives.digest(path)]
+
+
+def empty_image(target, source, private, evidence):
+    """Inspect an isolated, unmodified fixture immediately before its one use."""
+    mac = target == "macos-arm64"
+    before = _fingerprint(private)
+    machine = {"macos-arm64":"arm64","linux-arm64":"aarch64","linux-x64":"x86_64"}[target]
+    if mac:
+        gmp.run("/usr/bin/codesign","--verify","--strict",private,cwd=private.parent)
+        load = _output("otool","-hv","-l",private)
+        darwin_abi(load)
+        need({"ARM64","DYLIB","TWOLEVEL","NOUNDEFS"} <= set(load.split()), "wrong empty GMP image")
+        symbols = _output("nm","-gU",private)
+        need(not symbols.strip(), "exported symbol in controlled empty library")
+        names = []
+    else:
+        load = _output("readelf","-hW","-dW",private)
+        data = private.read_bytes()
+        need(data.startswith(b"\x7fELF\x02\x01\x01") and int.from_bytes(data[16:18],"little")==3
+             and int.from_bytes(data[18:20],"little")== (183 if machine=="aarch64" else 62)
+             and re.findall(r"\(SONAME\).*?\[([^\]]+)\]",load)==[gmp.name(target)],
+             "wrong empty ELF image or SONAME")
+        symbols = _output("readelf","--dyn-syms","-W",private)
+        names = [x[7] for line in symbols.splitlines() if len(x:=line.split())>=8
+                 and x[0].endswith(":") and x[6]!="UND" and x[4] in ("GLOBAL","WEAK")]
+        need(names == ["rc_empty_library"], "unexpected empty fixture definition")
+    need(before == _fingerprint(private) and source.read_bytes()==EMPTY_SOURCE.encode(), "changed test image")
+    result = dict(target=target, source=archives.digest(source), command=empty_flags(target), machine=machine,
+                  image=before[-1], size=before[2], exports=names, signature="ad-hoc" if mac else None,
+                  identity=gmp.DARWIN_LINK if mac else gmp.name(target), version=DARWIN_ABI if mac else None,
+                  inspected_ns=time.monotonic_ns(), load_metadata=hashlib.sha256(load.encode()).hexdigest(),
+                  export_metadata=hashlib.sha256(symbols.encode()).hexdigest())
+    for name,value in (("bad-header",load),("bad-exports",symbols),("bad-image.json",json.dumps(result))):
+        with (evidence/name).open("x") as stream:
+            stream.write(value)
+    return before
+
+
+def observed_diagnostic(target,case,app,provider,status,pid,diagnostic,required):
+    """Record the exact classified error without exposing any path or diagnostic text."""
+    present = case=="no-symbols"
+    loader_error(target,status,present,diagnostic)
+    mac = target=="macos-arm64"
+    symbol = None
+    if present:
+        found = re.findall(r"(?:Symbol not found|undefined symbol): (_+gmp\w+)",diagnostic)
+        need(len(found)==1 and found[0] in {v.partition("@")[0] for v in required}, "unrelated absent import")
+        symbol = found[0]
+    if mac:
+        need(diagnostic.startswith("dyld["+str(pid)+"]:") and str(app) in diagnostic,
+             "wrong diagnostic consumer")
+        if present:
+            need(str(provider) in diagnostic,"wrong provider in loader failure")
+    else:
+        need(str(app) in diagnostic and (present or gmp.name(target) in diagnostic),
+             "wrong diagnostic subject")
+    return dict(case=case,target=target,app=archives.digest(app),provider=gmp.name(target),
+                private=archives.digest(provider) if present else None, status=status,pid=pid,
+                stderr=hashlib.sha256(diagnostic.encode()).hexdigest(),
+                reason="missing import" if present else "missing library",symbol=symbol)
+
+
+def _contrast(target, root, original, changed, patchelf, evidence, required):
     """Exercise a real fallback, then remove the private provider from an exact copy."""
     mac = target == "macos-arm64"
     name = gmp.name(target)
@@ -357,16 +446,23 @@ def _contrast(target, root, original, changed, patchelf, evidence):
          and archives.digest(alt) == archives.digest(changed), "invalid alternate fixture identity")
     alternate = Observation(evidence, target, "fallback", box, fixture, alternative=alt,
                             private=private, pristine=shipped)
+    route = dict(provider=archives.digest(alt),subject=archives.digest(fixture),original=archives.digest(app),
+                 lookup=lookup if mac else name, search=search, target=target,
+                 load_metadata=hashlib.sha256(metadata.encode()).hexdigest(), signature="ad-hoc" if mac else None)
+    if mac:
+        need(darwin_symbols(_output("nm","-m",fixture),_output("nm","-m",alt))==required,
+             "altered control imported a different GMP API")
+    else:
+        need(linux_symbols(_output("readelf","--dyn-syms","-W",fixture),
+                           _output("readelf","--dyn-syms","-W",alt))==required,
+             "altered control imported a different GMP API")
     hits = _exercise(box, fixture, True, alternate)
 
     # A valid library with the correct install name but no GMP exports.
     # This exercises actual import lookup even with lazy binding.
-    flags = (["-dynamiclib", "-Wl,-install_name," + gmp.DARWIN_LINK,
-              "-current_version", DARWIN_ABI, "-compatibility_version", DARWIN_ABI,
-              "-fvisibility=hidden"] if mac else
-             ["-fPIC", "-shared", "-Wl,-soname," + name])
+    flags = empty_flags(target)
     source = box / "empty.c"
-    source.write_text("int rc_empty_library(void) { return 0; }\n")
+    source.write_text(EMPTY_SOURCE)
     results = {}
     for case in ("missing", "no-symbols"):
         directory = box / case
@@ -375,10 +471,7 @@ def _contrast(target, root, original, changed, patchelf, evidence):
             gmp.run("cc", *flags, source, "-o", private, cwd=box)
             if mac:
                 gmp.signature(private)
-                darwin_abi(_output("otool", "-l", private))
-                header = _output("otool", "-hv", private).split()
-                need({"ARM64", "DYLIB", "TWOLEVEL", "NOUNDEFS"} <= set(header)
-                     and not _output("nm", "-gU", private).strip(), "wrong empty GMP image")
+            inspected = empty_image(target, source, private, evidence)
             try:
                 binding(box, target)
             except ValueError as error:
@@ -389,20 +482,22 @@ def _contrast(target, root, original, changed, patchelf, evidence):
              and archives.digest(alt) == archives.digest(changed), "loader inputs changed")
         negative = Observation(evidence, target, case, directory, app, alternative=alt,
                                private=private, pristine=shipped, source=source)
+        need(negative.initial["private"] == (inspected if case=="no-symbols" else None),
+             "inspected provider changed before launch")
         try:
             with session(*_command(directory, app), record=negative.record) as channel:
                 channel.drain()
                 code = channel.child.returncode
                 negative.save("observed")
                 diagnostic = (directory / "trace").read_text()
-                loader_error(target, code, private.exists(), diagnostic)
+                subject = observed_diagnostic(target,case,app,private,code,channel.child.pid,diagnostic,required)
         finally:
             negative.save("final")
-        results[case] = {"exit": code, "diagnostic": diagnostic}
+        results[case] = {"exit": code, "diagnostic": diagnostic, "subject": subject}
     need(archives.digest(app) == archives.digest(shipped)
          and archives.digest(alt) == archives.digest(changed), "loader inputs changed")
     return {"alternative": archives.digest(alt), "control": archives.digest(fixture),
-            "calls": hits, "failures": results}
+            "calls": hits, "failures": results, "route": route}
 
 
 def prove(target: str, original: Path, changed: Path, relinked: Path, work: Path,
@@ -416,7 +511,7 @@ def prove(target: str, original: Path, changed: Path, relinked: Path, work: Path
     hits = {}
     with tempfile.TemporaryDirectory(dir=work, prefix="replacement proof ") as directory:
         root = Path(directory)
-        contrast = _contrast(target, root, original, changed, patchelf, evidence)
+        contrast = _contrast(target, root, original, changed, patchelf, evidence, imports)
         for label, executable, provider in (("normal", binary, library),
                                             ("changed", binary, changed),
                                             ("relinked", relinked, changed)):
@@ -450,6 +545,6 @@ def prove(target: str, original: Path, changed: Path, relinked: Path, work: Path
                                       pristine=binary, proposed=provider)
             hits[label] = _exercise(tree, app, label != "normal", observation)
     need(before == (archives.digest(binary), archives.digest(library)), "shipped files changed")
-    return {"contrast": contrast, "import_count": len(imports), "hits": hits, "original": before[0],
+    return {"contrast": contrast, "required": imports, "import_count": len(imports), "hits": hits, "original": before[0],
             "relinked": archives.digest(relinked), "library": before[1],
             "replacement": archives.digest(changed)}

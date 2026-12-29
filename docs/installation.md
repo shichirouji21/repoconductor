@@ -33,6 +33,60 @@ The archive’s Git reads `/etc/gitconfig` by default. It honors `GIT_CONFIG_SYS
 
 Archive installation depends on publication of the [v2.0.0 release](https://github.com/shichirouji21/RepoConductor/releases). If you don’t see an archive for your platform, use a checkout or select a Nix input that includes the changes.
 
+Activate [mise](https://mise.jdx.dev/) in your shell. The release procedure uses mise 2026.12.16. To select this exact version of RepoConductor, run
+
+```bash
+mise use -g github:shichirouji21/RepoConductor@2.0.0
+mise which repoconductor
+repoconductor --version
+```
+
+For the latest release eligible under your mise settings, use this command instead.
+
+```bash
+mise use -g github:shichirouji21/RepoConductor
+```
+
+The client used for release checks normally waits until a release is more than 24 hours old. During that interval the unpinned command may select an older version or report no match. Check the selected version before opening a repository. If you need 2.0.0 immediately, use the exact command above.
+
+## Manual installation
+
+Download `SHA256SUMS` and the matching file from the same trusted v2.0.0 release into a new directory. Use a native shell on Apple Silicon. Linux packages target glibc systems. Check the release notes for the minimum system versions for those specific files.
+
+| System | Archive |
+| --- | --- |
+| Apple Silicon | `repoconductor-v2.0.0-macos-arm64.tar.gz` |
+| Linux x86-64 | `repoconductor-v2.0.0-linux-x64.tar.gz` |
+| Linux ARM64 | `repoconductor-v2.0.0-linux-arm64.tar.gz` |
+
+In that directory, use Bash to check the file and unpack it into a fresh private destination. A checksum detects a changed download. You still need to trust the release and its checksum file.
+
+```bash
+set -eu
+case "$(uname -s)-$(uname -m)" in
+  Darwin-arm64) target=macos-arm64 ;;
+  Linux-x86_64) target=linux-x64 ;;
+  Linux-aarch64) target=linux-arm64 ;;
+  *) exit 1 ;;
+esac
+archive="repoconductor-v2.0.0-$target.tar.gz"
+expected="$(awk -v file="$archive" '$2 == file { print $1 }' SHA256SUMS)"
+[[ "$expected" =~ ^[0-9a-f]{64}$ ]]
+if [[ "$target" == macos-arm64 ]]; then
+  actual="$(shasum -a 256 "$archive")"
+else
+  actual="$(sha256sum "$archive")"
+fi
+test "${actual%% *}" = "$expected"
+dest="$HOME/.local/opt/repoconductor-2.0.0"
+mkdir -p "$HOME/.local/opt"
+mkdir -m 700 "$dest"
+/usr/bin/tar -xpf "$archive" -C "$dest"
+"$dest/bin/repoconductor" --version
+```
+
+If a destination already exists, stop and choose a new directory. Keep `bin`, `lib`, `libexec`, `share` and `licenses` together. Add the directory to the current shell’s search path with `export PATH="$dest/bin:$PATH"`. Check `command -v repoconductor` before using it. See `licenses/NOTICE.md` and `licenses/REBUILD.md` inside the installation for source and replacement instructions.
+
 ## Declarative (Nix)
 
 With flakes enabled, add this input to your flake. The unpinned GitHub reference follows the default branch. Your lock file selects the revision you actually build.
