@@ -14,10 +14,12 @@ import shlex
 import stat
 
 import build_history
+import compiler_display
 import identity
 import native
 import native_audit as audit
 import record_cc
+import sources
 import targets
 from gmp import need
 
@@ -108,35 +110,75 @@ def _location(root, cwd, word, target):
 
 # The only string-valued preprocessor definitions in reviewed commands.
 LITERALS = {
-    'BINDIR="bin"', 'DEFAULT_GIT_TEMPLATE_DIR="share/git-core/templates"', 'ETC_GITATTRIBUTES="/etc/gitattributes"',
-    'ETC_GITCONFIG="/etc/gitconfig"', 'FALLBACK_RUNTIME_PREFIX="/repoconductor-private"',
-    'GIT_HTML_PATH="share/doc/git-doc"', 'GIT_INFO_PATH="share/info"', 'GIT_LOCALE_PATH="share/locale"',
-    'GIT_MAN_PATH="share/man"', 'GIT_EXEC_PATH="libexec/git-core"', 'PAGER_ENV="LESS=FRX LV=-c"',
-    'SHA1DC_CUSTOM_INCLUDE_SHA1_C="git-compat-util.h"', 'SHA1DC_CUSTOM_INCLUDE_UBC_CHECK_C="git-compat-util.h"',
-    'SHELL_PATH="/bin/sh"', 'SSHDIR="/etc/ssh"', '_PATH_PRIVSEP_CHROOT_DIR="/var/empty"',
-    '_PATH_SFTP_SERVER="/usr/libexec/sftp-server"', '_PATH_SSHD_AUTH="/usr/libexec/sshd-auth"',
-    '_PATH_SSHD_SESSION="/usr/libexec/sshd-session"', '_PATH_SSH_ASKPASS_DEFAULT="/usr/libexec/ssh-askpass"',
-    '_PATH_SSH_KEY_SIGN="/usr/libexec/ssh-keysign"', '_PATH_SSH_PIDDIR="/var/run"',
-    '_PATH_SSH_PKCS11_HELPER="/usr/libexec/ssh-pkcs11-helper"', '_PATH_SSH_PROGRAM="/usr/bin/ssh"',
-    '_PATH_SSH_SK_HELPER="/usr/libexec/ssh-sk-helper"', 'ENGINESDIR="/usr/lib/engines-3"',
-    'MODULESDIR="/usr/lib/ossl-modules"', 'OPENSSLDIR="/etc/ssl"', "TLS=__thread", "TOYBOX_VERSION=0.8.15",
-    'PKGVERSION="keyutils-1.6.3"', 'APIVERSION="libkeyutils-1.10"',
+    audit.LINUX["libkeyutils.so.1"]: {
+        'APIVERSION="libkeyutils-1.10"',
+        'PKGVERSION="keyutils-1.6.3"',
+    },
+    audit.GIT: {
+        'BINDIR="bin"',
+        'DEFAULT_GIT_TEMPLATE_DIR="share/git-core/templates"',
+        'ETC_GITATTRIBUTES="/etc/gitattributes"',
+        'ETC_GITCONFIG="/etc/gitconfig"',
+        'FALLBACK_RUNTIME_PREFIX="/repoconductor-private"',
+        'GIT_EXEC_PATH="libexec/git-core"',
+        'GIT_HTML_PATH="share/doc/git-doc"',
+        'GIT_INFO_PATH="share/info"',
+        'GIT_LOCALE_PATH="share/locale"',
+        'GIT_MAN_PATH="share/man"',
+        'PAGER_ENV="LESS=FRX LV=-c"',
+        'SHA1DC_CUSTOM_INCLUDE_SHA1_C="git-compat-util.h"',
+        'SHA1DC_CUSTOM_INCLUDE_UBC_CHECK_C="git-compat-util.h"',
+        'SHELL_PATH="/bin/sh"',
+    },
+    SSL: {
+        'ENGINESDIR="/usr/lib/engines-3"',
+        'MODULESDIR="/usr/lib/ossl-modules"',
+        'OPENSSLDIR="/etc/ssl"',
+    },
+    audit.SSH: {
+        'SSHDIR="/etc/ssh"',
+        '_PATH_PRIVSEP_CHROOT_DIR="/var/empty"',
+        '_PATH_SFTP_SERVER="/usr/libexec/sftp-server"',
+        '_PATH_SSHD_AUTH="/usr/libexec/sshd-auth"',
+        '_PATH_SSHD_SESSION="/usr/libexec/sshd-session"',
+        '_PATH_SSH_ASKPASS_DEFAULT="/usr/libexec/ssh-askpass"',
+        '_PATH_SSH_KEY_SIGN="/usr/libexec/ssh-keysign"',
+        '_PATH_SSH_PIDDIR="/var/run"',
+        '_PATH_SSH_PKCS11_HELPER="/usr/libexec/ssh-pkcs11-helper"',
+        '_PATH_SSH_PROGRAM="/usr/bin/ssh"',
+        '_PATH_SSH_SK_HELPER="/usr/libexec/ssh-sk-helper"',
+    },
+    FIDO: {
+        'TLS=__thread',
+    },
 }
-DARWIN_DEFINES = set("""
-APPLE_COMMON_CRYPTO BSAES_ASM CBOR_HAS_BUILTIN_UNREACHABLE CBOR_HAS_NODISCARD_ATTRIBUTE
-ECP_NISTZ256_ASM ECP_SM2P256_ASM FREAD_READS_DIRECTORIES HAVE_ARC4RANDOM HAVE_ARC4RANDOM_BUF
-HAVE_ASPRINTF HAVE_BSD_SYSCTL HAVE_CLOCK_GETTIME HAVE_CONFIG_H HAVE_DEV_TTY HAVE_DEV_URANDOM
-HAVE_ERR_H HAVE_FSMONITOR_DAEMON_BACKEND HAVE_FSMONITOR_OS_SETTINGS HAVE_GETDELIM HAVE_GETLINE
-HAVE_GETOPT HAVE_MEMSET_S HAVE_NS_GET_EXECUTABLE_PATH HAVE_READPASSPHRASE HAVE_SIGNAL_H HAVE_STRLCAT
-HAVE_STRLCPY HAVE_STRSEP HAVE_SYSCONF HAVE_SYS_RANDOM_H HAVE_TIMINGSAFE_BCMP HAVE_UNISTD_H
-ICONV_RESTART_RESET KECCAK1600_ASM L_ENDIAN MD5_ASM NDEBUG NO_GETTEXT NO_MEMMEM NO_OPENSSL
-OPENSSL_API_COMPAT=0x10100000L OPENSSL_BN_ASM_MONT OPENSSL_BUILDING_OPENSSL OPENSSL_CPUID_OBJ OPENSSL_PIC
-OPENSSL_SM3_ASM OPEN_RETURNS_EINTR POLY1305_ASM PRECOMPOSE_UNICODE PROTECT_HFS_DEFAULT=1 RUNTIME_PREFIX
-SHA1DC_INIT_SAFE_HASH_DEFAULT=0 SHA1DC_NO_STANDARD_INCLUDES SHA1_ASM SHA1_DC SHA256_ASM SHA256_BLK
-SHA512_ASM SM4_ASM STATIC_LEGACY SUPPORTS_SIMPLE_IPC USE_CURL_FOR_IMAP_SEND USE_ENHANCED_BASIC_REGULAR_EXPRESSIONS
-USE_ST_TIMESPEC VPAES_ASM VPSM4_ASM _BSD_SOURCE _DARWIN_C_SOURCE _FIDO_INTERNAL _FIDO_MAJOR=1
-_FIDO_MINOR=17 _FIDO_PATCH=0 _FORTIFY_SOURCE=2 _POSIX_C_SOURCE=200809L _REENTRANT __STDC_WANT_LIB_EXT1__=1
-""".split())
+DARWIN_DEFINES = {
+    audit.GIT: set("""
+APPLE_COMMON_CRYPTO FREAD_READS_DIRECTORIES HAVE_ARC4RANDOM HAVE_BSD_SYSCTL HAVE_DEV_TTY
+HAVE_FSMONITOR_DAEMON_BACKEND HAVE_FSMONITOR_OS_SETTINGS HAVE_GETDELIM HAVE_NS_GET_EXECUTABLE_PATH
+ICONV_RESTART_RESET NO_GETTEXT NO_MEMMEM NO_OPENSSL OPEN_RETURNS_EINTR PRECOMPOSE_UNICODE
+PROTECT_HFS_DEFAULT=1 RUNTIME_PREFIX SHA1DC_INIT_SAFE_HASH_DEFAULT=0 SHA1DC_NO_STANDARD_INCLUDES SHA1_DC
+SHA256_BLK SUPPORTS_SIMPLE_IPC USE_CURL_FOR_IMAP_SEND USE_ENHANCED_BASIC_REGULAR_EXPRESSIONS USE_ST_TIMESPEC
+""".split()),
+    audit.SSH: set("""
+HAVE_CONFIG_H OPENSSL_API_COMPAT=0x10100000L
+""".split()),
+    CBOR: set("""
+CBOR_HAS_BUILTIN_UNREACHABLE CBOR_HAS_NODISCARD_ATTRIBUTE NDEBUG
+""".split()),
+    FIDO: set("""
+HAVE_ARC4RANDOM_BUF HAVE_ASPRINTF HAVE_CLOCK_GETTIME HAVE_DEV_URANDOM HAVE_ERR_H HAVE_GETLINE HAVE_GETOPT
+HAVE_MEMSET_S HAVE_READPASSPHRASE HAVE_SIGNAL_H HAVE_STRLCAT HAVE_STRLCPY HAVE_STRSEP HAVE_SYSCONF
+HAVE_SYS_RANDOM_H HAVE_TIMINGSAFE_BCMP HAVE_UNISTD_H NDEBUG OPENSSL_API_COMPAT=0x10100000L _BSD_SOURCE
+_DARWIN_C_SOURCE _FIDO_INTERNAL _FIDO_MAJOR=1 _FIDO_MINOR=17 _FIDO_PATCH=0 _FORTIFY_SOURCE=2
+_POSIX_C_SOURCE=200809L __STDC_WANT_LIB_EXT1__=1
+""".split()),
+    SSL: set("""
+BSAES_ASM ECP_NISTZ256_ASM ECP_SM2P256_ASM KECCAK1600_ASM L_ENDIAN MD5_ASM NDEBUG OPENSSL_BN_ASM_MONT
+OPENSSL_BUILDING_OPENSSL OPENSSL_CPUID_OBJ OPENSSL_PIC OPENSSL_SM3_ASM POLY1305_ASM SHA1_ASM SHA256_ASM
+SHA512_ASM SM4_ASM STATIC_LEGACY VPAES_ASM VPSM4_ASM _REENTRANT
+""".split()),
+}
 DARWIN_FLAGS = set("""
 MD MF MMD MP MQ MT O2 O3 Os Qunused-arguments Wall Wbad-function-cast Wbitwise-instead-of-logical
 Wcast-qual Wconversion Werror Werror=implicit-function-declaration Wextra Wformat-security
@@ -153,23 +195,59 @@ lkrb5 lm lopenbsd-compat lresolv lssh lutil lz
 """.split())
 
 
+TOY_VERSION = '-DTOYBOX_VERSION="0.8.15"'
+
+
+def _toybox_argv(argv, folder):
+    """The build script supplies a C string as the last common option."""
+    if folder != audit.TOY:
+        need(not any("TOYBOX_VERSION" in a for a in argv), "wrong Toybox definition owner")
+        return
+    need([a for a in argv if a.startswith(("-D", "-U", "-Wp,", "-Xpreprocessor"))
+          or "TOYBOX_VERSION" in a] == [TOY_VERSION], "missing or conflicting Toybox definition")
+    i = argv.index(TOY_VERSION)
+    need(i > 0 and argv[i-1] not in ("-o", "-I", "-L", "-MF", "-MT", "-isystem", "-isysroot", "-arch")
+         and argv.count("-o") == 1 and argv[-2] == "-o", "ambiguous Toybox option position")
+    args = argv[i+1:-2]
+    obj = r"generated/unstripped/obj/[a-zA-Z0-9_+-]+\.o"
+    if "-c" in argv:
+        need(len(args) == 2 and args[0] == "-c" and args[1].endswith(".c")
+             and argv.count("-c") == 1 and re.fullmatch(obj, argv[-1]), "wrong Toybox object purpose")
+    else:
+        need(args and re.fullmatch(obj, args[0]) and argv[-1] == "generated/unstripped/toybox",
+             "wrong Toybox link purpose")
+
+
 def _argv(argv, target, folder):
     need(type(argv) is list and 0 < len(argv) <= 8192, "missing or excessive compiler arguments")
     root = _root(target)
     cwd = root / "native" / _relative(folder)
     _package(folder, target)
-    for arg in argv:
+    need(all(type(arg) is str for arg in argv), "invalid compiler argument")
+    _toybox_argv(argv, folder)
+    package = folder.partition("/")[0]
+    seen = set()
+    for pos, arg in enumerate(argv):
+        if arg.startswith(("-D", "-U")):
+            key = arg[2:].partition("=")[0]
+            need(key not in seen and key and not arg.startswith("-U") and
+                 not (pos and argv[pos - 1] in ("-o", "-MF", "-MT", "-MQ", "-I", "-L", "-arch",
+                                               "-framework", "-isystem", "-isysroot")),
+                 "ineffective or conflicting compiler definition")
+            seen.add(key)
         need(type(arg) is str and 0 < len(arg) <= 2048 and arg.isascii() and arg.isprintable()
              and not re.search(r"[`$;&|<>@{}\\]|(?:password|private_key|secret|access_token|authorization|token)="
                                r"|^(?:-fplugin|-specs|-wrapper|-Wl,-(?:audit|plugin|dynamic-linker))",
                                arg, re.I), "forbidden compiler argument")
+        if folder == audit.TOY and arg == TOY_VERSION:
+            continue
         if arg.startswith("-D"):
             macro = arg[2:]
             linux = target != audit.MAC and (
                 re.fullmatch(r"[A-Z_][A-Z_0-9]{0,80}(?:=(?:\d{1,9}|0x[0-9a-fA-F]{1,8})L?)?", macro)
-                or re.fullmatch(r'PKGBUILD="\d{4}-\d\d-\d\d"', macro))
-            need(macro in LITERALS or macro in DARWIN_DEFINES or linux
-                 or macro == f'GIT_HOST_CPU="{targets.TARGETS[target].machine}"',
+                or package == audit.LINUX["libkeyutils.so.1"] and re.fullmatch(r'PKGBUILD="\d{4}-\d\d-\d\d"', macro))
+            need(macro in LITERALS.get(package, ()) or macro in DARWIN_DEFINES.get(package, ()) or linux
+                 or package == audit.GIT and macro == f'GIT_HOST_CPU="{targets.TARGETS[target].machine}"',
                  "unsupported compiler definition")
         elif arg.startswith("-Wl,"):
             need(target != audit.MAC or arg[4:] in ("-dead_strip", "-no_warn_duplicate_libraries",
@@ -221,8 +299,12 @@ def _dep(raw, root, cwd, target, obj):
     lines = raw.replace("\\\n", " ").splitlines()
     need(lines and ": " in lines[0], "missing dependency rule")
     dest, body = lines[0].split(": ", 1)
-    _location(root, cwd, dest, target)
-    need(Path(dest).name in (Path(obj).name, Path(obj).with_suffix(".lo").name),
+    # CMake passes -MT relative to its output directory, one level above src.
+    origin = cwd.parent if obj.partition("/")[0] in (FIDO, CBOR) else cwd
+    _location(root, origin, dest, target)
+    expected = os.path.relpath(root / "native" / obj, origin)
+    need(dest == expected or (obj.partition("/")[0] in audit.LINUX.values()
+                              and dest == str(Path(expected).with_suffix(".lo"))),
          "dependency for a different object")
     words = body.split()
     allowed = {word + ":" for word in words}
@@ -373,11 +455,11 @@ def _cc(raw, target):
     extra = item["extra"]
     if plan[0] == "object":
         _location(root, cwd, plan[2], target)
-        if owner == audit.GIT and Path(out).name in ("git.o", "connect.o", "exec-cmd.o"):
+        if owner == audit.GIT:
             features = {"NO_OPENSSL", "RUNTIME_PREFIX", "NO_GETTEXT", "SHA1_DC", "SHA256_BLK"}
-            need({"-D" + key for key in features} <= set(item["argv"]) and not any(
-                arg.startswith("-U") and arg[2:] in features for arg in item["argv"]),
-                "Git feature selection changed")
+            need({"-D" + key for key in features} <= set(item["argv"]), "Git feature selection changed")
+        if owner.partition("/")[0] == audit.SSH:
+            need("-DHAVE_CONFIG_H" in item["argv"], "missing SSH configure selection")
         if "-MF" in item["argv"] or "-MD" in item["argv"] or "-MMD" in item["argv"] or "inputs.d" not in item:
             need(extra == [], "changed explicit dependency options")
         else:
@@ -421,6 +503,9 @@ def _cmake(rows, pkg, target, records, digest):
         need(source.startswith("native/" + pkg + "/"), "foreign CMake input")
         argv = _parts(row["command"])
         _argv(argv, target, pkg + "/out/src")
+        need("-DNDEBUG" in argv and (pkg != FIDO or
+             {"-D_FIDO_MAJOR=1", "-D_FIDO_MINOR=17", "-D_FIDO_PATCH=0", "-D_FIDO_INTERNAL"} <= set(argv)),
+             "changed CMake release definitions")
         need(argv[-2:] == ["-c", row["file"]] and argv[-4] == "-o" and
              _location(root, cwd, argv[-3], target) == path, "wrong CMake compile arguments")
         actual = records[obj]["argv"]
@@ -532,10 +617,11 @@ def _generator_lines(stage, root):
     if stage == "git":
         rows = ["/bin/sh ./tools/generate-hooklist.sh . hook-list.h",
                 "/bin/sh ./tools/generate-configlist.sh . config-list.h .depend/config-list.h.d",
-                "/bin/sh ./tools/generate-cmdlist.sh " + chr(92),
+                "/bin/sh ./tools/generate-cmdlist.sh " + chr(92) + "\n\t\t " + chr(92) + "\n\t\t. command-list.h",
                 'GIT_BUILT_FROM_COMMIT="" GIT_DATE="" GIT_USER_AGENT="git/2.56.1" GIT_VERSION="" '
                 f'/bin/sh ""{git}"/GIT-VERSION-GEN" ""{git}"" "version-def.h.in" "version-def.h"']
         return rows + [f'./tools/generate-script.sh "{key}.sh" "{key}+" ./GIT-BUILD-OPTIONS && ' + chr(92)
+                       + f"\n\tmv {key}+ {key}"
                        for key in sorted(audit.SCRIPTS)]
     if stage == "toybox":
         return ["scripts/make.sh", "cc scripts/mkflags.c -o generated/unstripped/mkflags",
@@ -546,7 +632,81 @@ def _generator_lines(stage, root):
     return []
 
 
-def _stages(root, target, sdk, generated):
+def _recorded(commands, stage):
+    return {key: command for key, command in commands.items()
+            if command["cwd"].split("/")[0] == {"git":audit.GIT,"ssh":audit.SSH,"toybox":audit.TOY}[stage]}
+
+
+def _line_words(stage, obj, argv, target):
+    if stage != "fido":
+        return argv
+    cwd = _root(target) / "native" / _package(obj, target) / "out/src"
+    return ["cd", str(cwd), "&&", *argv]
+
+
+TOY_FILES = {
+    "scripts/make.sh": "d0c779d3ad09786e0ff7bdef0e2076bb0e71566e96c3ead923cae50511edca6c",
+    "main.c": "f8d61644f041345a894aff73e68806e2bda599e2add2c22c221028f355a3566a",
+    "toys.h": "97f5ebb48bbbf426680821b35a6d1af34d67d4ece8d010360bb4364b937fde6e",
+}
+
+
+def _toybox(commands, target, pristine, build_files, build=None):
+    """Match the version supplied by scripts/make.sh to every compiled object and the link."""
+    records = _recorded(commands, "toybox")
+    if audit.TOY not in audit.OWNERS.values():
+        need(not records, "orphan Toybox commands")
+        return {}
+    pin = sources.lock(target)[audit.TOY + ".tar.gz"]
+    need(pin["sha256"] == "52452b68a6cf50f9a9728b0f844b03c4dd1f70463675b202e6cf0475bda3934f"
+         and pin["kind"] == "native", "wrong Toybox input")
+    for key, digest in TOY_FILES.items():
+        need(_digest(pristine / audit.TOY / key) == digest, "changed Toybox source declaration")
+    links = [row for row in records.values() if row["kind"] == "program"]
+    need(len(links) == 1, "wrong Toybox program count")
+    argv = links[0]["argv"]
+    _toybox_argv(argv, audit.TOY)
+    pos = argv.index(TOY_VERSION)
+    common = argv[:pos+1]
+    required = {str(f.relative_to(pristine / audit.TOY)) for f in (pristine / audit.TOY / "lib").glob("*.c")}
+    need(required, "missing Toybox library sources")
+    required.update({"main.c", *("toys/posix/" + name + ".c" for name in audit.APPLETS)})
+    objects = set()
+    for row in records.values():
+        need(row["cwd"] == audit.TOY and row["argv"][:pos+1] == common, "different Toybox compile flags")
+        if row["kind"] == "object":
+            file = row["source"]
+            need(file in required, "unknown or duplicate Toybox translation unit")
+            required.remove(file)
+            name = ("lib_" if file.startswith("lib/") else "") + Path(file).stem + ".o"
+            output = "generated/unstripped/obj/" + name
+            need(row["output"] == output and output not in objects and
+                 row["argv"][pos+1:] == ["-c", file, "-o", output], "unbound Toybox compilation")
+            objects.add(output)
+    start = pos + 1
+    need(not required, "missing Toybox translation unit")
+
+    def order(path):
+        name = Path(path).name
+        return (0 if name.startswith("lib_") else 1 if name == "main.o" else 2, name)
+
+    ordered = sorted(objects, key=order)
+    need("generated/unstripped/obj/main.o" in objects and argv[start:start+len(objects)] == ordered
+         and all(arg.startswith(("-Wl,", "-l", "-L")) for arg in argv[start+len(objects):-2]),
+         "Toybox link inputs differ from compiled objects")
+    expansion = r"""'"${VERSION:+-DTOYBOX_VERSION=\"0.8.15\"}" #d"""
+    lines = ["VERSION='0.8.15'", "BUILD='record-cc  " + " ".join(common[:-1]) + " " + expansion]
+    recipe = audit.TOY + "/generated/build.sh"
+    if build is not None:
+        raw = _read(build / recipe)
+        need(_sha(raw) == build_files[recipe] and
+             [line for line in raw.decode().splitlines() if line.startswith(("VERSION=", "BUILD="))] == lines,
+             "changed Toybox version recipe")
+    return dict(archive=pin["sha256"], files=dict(TOY_FILES), objects=ordered, version=TOY_VERSION,
+                recipe=build_files[recipe], lines=[_sha(line.encode()) for line in lines])
+
+
+def _stages(root, target, sdk, generated, commands):
     result = {}
     for stage, expected in _recipes(target, sdk).items():
         data = _read(root / "build-history" / (stage + ".log"))
@@ -554,6 +714,13 @@ def _stages(root, target, sdk, generated):
         if stage in ("crypto", "fido"):
             row = _history(data, stage, target, generated if stage == "crypto" else {})
         lines = data.splitlines()
+        if stage in ("crypto", "fido"):
+            for name, item in (row["compiled"] | row["generated"]).items():
+                if item["argv"] != ["Configure"]:
+                    words = _line_words(stage, name, item["argv"], target)
+                    item["display"] = compiler_display.capture(lines[item["line"] - 1], words)
+        if stage in ("git", "ssh", "toybox"):
+            row["recorded"] = compiler_display.recorded(data, stage, _recorded(commands, stage))
         observed = []
         for argv in expected:
             literal = ("run " + " ".join(argv)).encode()
@@ -561,15 +728,18 @@ def _stages(root, target, sdk, generated):
             observed.append(dict(line=lines.index(literal) + 1, argv=argv, sha256=_sha(literal)))
         markers = []
         for marker in _generator_lines(stage, root):
-            need(lines.count(marker.encode()) == 1, f"missing {stage} generation event")
-            markers.append(dict(line=lines.index(marker.encode()) + 1, sha256=_sha(marker.encode())))
+            parts = marker.encode().splitlines()
+            need(lines.count(parts[0]) == 1, f"missing {stage} generation event")
+            start = lines.index(parts[0])
+            need(lines[start:start+len(parts)] == parts, "changed generator continuation")
+            markers.append(dict(line=start + 1, physical=len(parts), sha256=_sha(marker.encode())))
         receipt = identity.decode(_read(root / "build-history" / (stage + ".json")))
         result[stage] = dict(row, invocations=observed, markers=markers, receipt=receipt)
         result[stage]["projection_sha256"] = _sha(identity.encode(result[stage]))
     return result
 
 
-def _observed(values, target, config, sdk, generated):
+def _observed(values, target, config, sdk, generated, commands):
     recipes = _recipes(target, sdk)
     _exact(values, recipes)
     ordered = [stage for stage in build_history.BUILD if stage in values]
@@ -578,22 +748,32 @@ def _observed(values, target, config, sdk, generated):
     for stage, expected in recipes.items():
         info = values[stage]
         extra = ["compiled", "generated"] if stage in ("crypto", "fido") else []
-        _exact(info, ["size", "sha256", "invocations", "markers", "receipt", "projection_sha256", *extra])
+        displays = ["recorded"] if stage in ("git", "ssh", "toybox") else []
+        _exact(info, ["size", "sha256", "invocations", "markers", "receipt", "projection_sha256", *extra, *displays])
         need(0 < info["size"] <= LIMIT, "oversized compiler history")
         identity._hex(info["sha256"])
         need(info["size"] == info["receipt"]["size"] and info["sha256"] == info["receipt"]["log"]
              and info["projection_sha256"] == _sha(identity.encode(
                  {k: v for k, v in info.items() if k != "projection_sha256"})), "changed build log projection")
+        if displays:
+            compiler_display.reconcile(stage, info, _recorded(commands, stage))
         seen = set()
 
         for marker, literal in zip(info["markers"], _generator_lines(stage, _root(target)), strict=True):
-            _exact(marker, ("line", "sha256"))
-            need(type(marker["line"]) is int and 0 < marker["line"] <= info["size"] and marker["line"] not in seen
+            _exact(marker, ("line", "physical", "sha256"))
+            need(type(marker["line"]) is int and 0 < marker["line"] <= info["size"]
+                 and type(marker["physical"]) is int and marker["physical"] == len(literal.splitlines())
                  and marker["sha256"] == _sha(literal.encode()), "unexpected generation record")
-            seen.add(marker["line"])
+            region = set(range(marker["line"], marker["line"] + marker["physical"]))
+            need(seen.isdisjoint(region), "overlapping generation records")
+            seen.update(region)
 
-        def line(item):
-            _exact(item, ("line", "argv", "sha256"))
+        def line(item, command=None):
+            _exact(item, ["line", "argv", "sha256"] + ([] if command is None else ["display"]))
+            if command is not None:
+                words = _line_words(stage, command, item["argv"], target)
+                body = compiler_display.replay(item["display"], words)
+                need(_sha(body) == item["sha256"], "compiler display hash changed")
             identity._hex(item["sha256"])
             need(type(item["line"]) is int and 0 < item["line"] <= info["size"] and item["line"] not in seen,
                  "bad compiler history line")
@@ -607,14 +787,14 @@ def _observed(values, target, config, sdk, generated):
             continue
         _exact(info["generated"], generated if stage == "crypto" else {})
         for key, row in info["generated"].items():
-            argv = line(row)
+            argv = line(row, None if key == "include/openssl/configuration.h" else key)
             if key == "include/openssl/configuration.h":
                 need(argv == ["Configure"] and row["sha256"] == _sha(("Created " + key).encode()),
                      "unbound configuration header")
             else:
                 _generator(argv, target, key, generated[key])
         for obj, row in info["compiled"].items():
-            argv = line(row)
+            argv = line(row, obj)
             pkg = _package(obj, target)
             need(pkg in ((SSL,) if stage == "crypto" else (CBOR, FIDO)), "foreign compiler log entry")
             folder = pkg if pkg == SSL else pkg + "/out/src"
@@ -624,7 +804,7 @@ def _observed(values, target, config, sdk, generated):
                  _location(_root(target), _root(target) / "native" / folder,
                            argv[argv.index("-o")+1], target) == "native/" + obj, "wrong logged object")
             if pkg == SSL:
-                need(argv[0] == config and "-DOPENSSL_BUILDING_OPENSSL" in argv and "-fPIC" in argv,
+                need(argv[0] == config and {"-DOPENSSL_BUILDING_OPENSSL", "-DOPENSSL_PIC", "-fPIC"} <= set(argv),
                      "wrong crypto compiler flags")
             compiles[obj] = row
     return compiles
@@ -673,7 +853,7 @@ def _records(value, target, report):
     images, compiled = _facts(report, target)
     _settings(value["settings"], target)
     actual = _observed(value["history"], target, value["settings"]["openssl"]["CC"], value["sdk"],
-                       value["openssl_generators"])
+                       value["openssl_generators"], value["commands"])
     _exact(value["cmake"], (CBOR, FIDO))
     units = {}
     for pkg, rows in value["cmake"].items():
@@ -866,7 +1046,7 @@ def _validate(value, target, report, pristine):
                        checked, re.I), "forbidden content in compilation evidence")
     _exact(value, ("schema", "target", "sdk", "history", "settings", "objects", "commands", "depfiles",
                    "cmake", "archives", "inputs", "build_files", "openssl_generators", "openssl_sources",
-                   "generators", "generated", "headers", "linux_rules", "kerberos", "scripts", "recipes"))
+                   "generators", "generated", "headers", "linux_rules", "kerberos", "scripts", "recipes", "toybox"))
     need(type(value["schema"]) is int and value["schema"] == 1 and value["target"] == target,
          "invalid compilation evidence schema or target")
     need(pristine.is_absolute() and pristine.resolve(strict=True) == pristine and pristine.is_dir(),
@@ -897,6 +1077,8 @@ def _validate(value, target, report, pristine):
         for digest in pair:
             identity._hex(digest)
     _inputs(value, target, report)
+    need(value["toybox"] == _toybox(value["commands"], target, pristine, value["build_files"]),
+         "changed Toybox command proof")
     _sources(value, target, report, pristine)
     _archives(value["archives"], report, target, value["objects"])
     need(value["scripts"] == _script_inputs(report, pristine), "changed installed script evidence")
@@ -955,10 +1137,9 @@ def collect(root: Path, target: str, report: dict) -> dict:
     if target == audit.MAC:
         argv = _parts(cmake[CBOR][0]["command"])
         sdk = argv[argv.index("-isysroot")+1]
-    history = _stages(root, target, sdk, generated)
     files = {path: _digest(_private(work, path)) for path in report["build_files"]}
     archives = {key: _archive(_read(_private(root, key))) for key in report["archives"]}
-    value = dict(schema=1, target=target, settings=settings, cmake=cmake, sdk=sdk, history=history,
+    value = dict(schema=1, target=target, settings=settings, cmake=cmake, sdk=sdk,
                  build_files=files, commands={}, openssl_sources=openssl, openssl_generators=generated,
                  objects={}, archives=archives, depfiles={}, inputs={}, headers={}, generators={}, generated={}, kerberos={},
                  linux_rules={}, scripts=_script_inputs(report, pristine),
@@ -979,6 +1160,8 @@ def collect(root: Path, target: str, report: dict) -> dict:
                 continue
             deps[obj] = entry / "inputs.d" if "inputs.d" in command else None
         value["commands"][digest] = command
+    value["toybox"] = _toybox(value["commands"], target, pristine, files, work)
+    value["history"] = _stages(root, target, sdk, generated, value["commands"])
     for key in compiled:
         path = _private(work, key)
         if key.startswith(SSL + "/"):

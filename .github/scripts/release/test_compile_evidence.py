@@ -54,7 +54,9 @@ class CompileTests(unittest.TestCase):
             source(pkg, "test.c")
             write(folder / "out/src" / obj, "object")
             write(folder / "out/src" / (obj + ".d"), f"src/{obj}: {src}\n")
-            prefix = f"/usr/bin/cc -isysroot {SDK} -O3 "
+            prefix = f"/usr/bin/cc -isysroot {SDK} -O3 -DNDEBUG "
+            if pkg == ce.FIDO:
+                prefix += "-D_FIDO_MAJOR=1 -D_FIDO_MINOR=17 -D_FIDO_PATCH=0 -D_FIDO_INTERNAL "
             suffix = f"-o {obj} -c {src}"
             row = dict(directory=str(folder / "out/src"), command=prefix + suffix,
                        file=str(src), output="src/" + obj)
@@ -83,7 +85,7 @@ class CompileTests(unittest.TestCase):
         write(ssl / "unit.o", "synthetic object")
         write(ssl / "unit.d", "unit.o: unit.c include/openssl/configuration.h\n")
         stage["crypto"] += ["Created include/openssl/configuration.h",
-                            "cc -DOPENSSL_BUILDING_OPENSSL -fPIC -c -o unit.o unit.c"]
+                            "cc -DOPENSSL_BUILDING_OPENSSL -DOPENSSL_PIC -fPIC -c -o unit.o unit.c"]
         for key, lines in stage.items():
             lines += ce._generator_lines(key, root)
             data = "\n".join([*lines, "unapproved-private-context"]).encode()
@@ -120,6 +122,12 @@ class CompileTests(unittest.TestCase):
         link = dict(target=MAC, status=0, kind="program", cwd=GIT, output="git", source=None,
                     argv=["-o", "git", "git.o"], extra=[f"-Wl,-map,{root}/maps/git.map"],
                     sha256=HASH, **{"link.map": HASH})
+        log = root / "build-history/git.log"
+        receipt = log.with_suffix(".json")
+        previous = identity.decode(receipt.read_bytes())
+        body = log.read_text() + "\n" + "".join("record-cc " + " ".join(x["argv"]) + "\n" for x in (compiled, link))
+        previous.update(log=write(log, body), size=len(body))
+        write(receipt, identity.encode(previous))
         key = write(root / "maps/cc/tmp12345678/command.json", json.dumps(link, sort_keys=True))
         archive = "native/" + GIT + "/libgit.a"
         ar = write(root / archive, b"!<arch>\n" + member("git.o/", b"git object"))
@@ -181,6 +189,56 @@ class CompileTests(unittest.TestCase):
         (self.root / "build-history/crypto.log").unlink()
         with self.assertRaises(OSError):
             ce.collect(self.root, MAC, self.report)
+
+    def test_toybox_argv_keeps_literal_quotes_and_exact_position(self):
+        version = '-DTOYBOX_VERSION="0.8.15"'
+        output = "generated/unstripped/obj/main.o"
+        for target in (MAC, "linux-x64", "linux-arm64"):
+            for suffix in (["-c", "main.c", "-o", output],
+                           [output, "-o", "generated/unstripped/toybox"]):
+                good = ["-Os", version, *suffix]
+                ce._argv(good, target, audit.TOY)
+                for bad in ([], [version.replace('"', '')], [version.replace("15", "16")],
+                            ["-D", version[2:]], [version, version], [version, "-UTOYBOX_VERSION"],
+                            ["-Wp,-UTOYBOX_VERSION", version], ["-I", version],
+                            ["-DOTHER", version], [version, "-Os"]):
+                    with self.subTest(target=target, args=bad), self.assertRaisesRegex(ValueError, "Toybox"):
+                        ce._argv(["-Os", *bad, *suffix], target, audit.TOY)
+                with self.assertRaisesRegex(ValueError, "Toybox"):
+                    ce._argv(good, target, GIT)
+
+    def test_same_basename_in_another_directory_is_not_the_depfile(self):
+        wrong = "other/git.o: git.c input.h\n"
+        with self.assertRaisesRegex(ValueError, "different object"):
+            ce._dep(wrong, self.root, self.root / "native" / GIT, MAC, GIT + "/git.o")
+
+    def test_compiler_options_are_bound_to_owners(self):
+        for key, wrong in (('-DSSHDIR="/etc/ssh"', GIT), ("-DNO_OPENSSL", ce.FIDO),
+                           ("-DTLS=__thread", audit.SSH), ('-DGIT_HOST_CPU="arm64"', ce.SSL)):
+            with self.subTest(key=key), self.assertRaisesRegex(ValueError, "unsupported compiler definition"):
+                ce._argv([key], MAC, wrong)
+        for args in (["-DNO_OPENSSL", "-UNO_OPENSSL"], ["-I", "-DNO_OPENSSL"],
+                     ["-DNO_OPENSSL", "-DNO_OPENSSL"]):
+            with self.subTest(args=args), self.assertRaisesRegex(ValueError, "conflicting compiler"):
+                ce._argv(args, MAC, GIT)
+
+    def test_display_replay_also_checks_rewritten_digests(self):
+        value = ce.collect(self.root, MAC, self.report)
+        key = self.report["units"][GIT + "/git.o"]["command"]
+        row = value["commands"].pop(key)
+        row["argv"].append("-UNO_OPENSSL")
+        altered = ce._sha(json.dumps(row, sort_keys=True).encode())
+        value["commands"][altered] = row
+        self.report["units"][GIT + "/git.o"]["command"] = altered
+        history = value["history"]["git"]
+        item = history["recorded"].pop(key)
+        argv = ["record-cc", *row["argv"]]
+        item["layout"] = ce.compiler_display.capture(" ".join(argv).encode(), argv)
+        history["recorded"][altered] = item
+        history["projection_sha256"] = ce._sha(identity.encode(
+            {k: v for k, v in history.items() if k != "projection_sha256"}))
+        with self.assertRaisesRegex(ValueError, "conflicting compiler definition"):
+            ce.validate(value, MAC, self.report, self.pristine)
 
     def test_linux_records_and_response_file_refusal(self):
         for target in ("linux-x64", "linux-arm64"):

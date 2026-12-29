@@ -268,6 +268,8 @@ In each native transport, compare `interfaces.json` with the compiler evidence d
 
 Match each selected `unix` and `process` object to its archive position, defining unit, section and symbol evidence. Names such as `ByteString.o` and `Common.o` repeat. Check discarded regions separately, including the C helpers for dynamic loading. Inspect the packaged sources and notices for copied material, even in files that were never compiled. If a contribution remains unclear or a registration, source or tool changes, stop and return the evidence for review.
 
+In `compiler.json`, compare each recorded argument list with the corresponding build log entry. Toybox prints arguments after the shell has processed them. Its object builds and final link must each pass the literal argument `-DTOYBOX_VERSION="0.8.15"`, including both quote characters. Parsing that display as a shell command would remove them. Check each definition against the package, source and output it belongs to. Match dependency records to full object paths and reconcile copied headers, generated inputs and static library members against the approved sources.
+
 ## Create the tag and draft
 
 For production, first recheck the designated final rehearsal bundle using the preceding commands. Reconfirm integration, authorization and exclusive access. Prepare and approve each request only after verifying the preceding result.
