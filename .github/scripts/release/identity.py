@@ -124,9 +124,9 @@ def validate_run(run: dict) -> None:
         _hex(run["tag_object"], 40)
 
 
-def _receipt(row, run):
+def _receipt(row, run, compact):
     _fields(row, ("schema", "run", "target", "job_id", "host", "asset", "sha256", "size",
-                  "files", "checks"), "receipt")
+                  "files_sha256" if compact else "files", "checks"), "receipt")
     _number(row["schema"], "receipt schema", 1)
     validate_run(row["run"])
     if row["run"] != run:
@@ -146,6 +146,9 @@ def _receipt(row, run):
     # Each evidence digest covers a separate, named report.
     if len({r["sha256"] for r in row["checks"].values()}) != len(CHECKS):
         raise ValueError("one piece of evidence reused across checks")
+    if compact:
+        _hex(row["files_sha256"])
+        return
     entries = row["files"]
     archives.validate_inventory(entries)
     for name in (*BINARIES, *SCRIPTS, *DATA):
@@ -162,13 +165,17 @@ def sums(record: dict) -> bytes:
 
 def collect(expected_run: dict, rows: list) -> dict:
     """Reconstruct the record structure. Fresh native jobs also need collect_verified."""
+    return _collect(expected_run, rows, compact=False)
+
+
+def _collect(expected_run: dict, rows: list, *, compact: bool):
     validate_run(expected_run)
     if expected_run["mode"] == "report":
         raise ValueError("report-only runs cannot produce a candidate or attachment")
     if type(rows) is not list or len(rows) != len(targets.TARGETS):
         raise ValueError("need exactly three native receipts")
     for row in rows:
-        _receipt(row, expected_run)
+        _receipt(row, expected_run, compact)
     if {r["target"] for r in rows} != set(targets.TARGETS):
         raise ValueError("missing or duplicate target")
     if len({r["job_id"] for r in rows}) != len(rows):
@@ -208,10 +215,10 @@ def collect_verified(expected_run: dict, rows: list, reports: dict) -> dict:
     return record
 
 
-def _validate_record(record):
+def _validate_record(record, *, compact=False):
     _fields(record, ("schema", "run", "receipts", "sums"), "record")
     _number(record["schema"], "record schema", 1)
-    if collect(record["run"], record["receipts"]) != record:
+    if _collect(record["run"], record["receipts"], compact=compact) != record:
         raise ValueError("inconsistent receipt order or checksum manifest")
 
 
@@ -266,6 +273,11 @@ def _read(path):
 def verify_bundle(record: dict, directory: Path, work: Path) -> None:
     """Match an already bound manifest against a local, immutable bundle."""
     _validate_record(record)
+    _check_bytes(record, directory, work, compact=False)
+
+
+def _check_bytes(record, directory, work, *, compact):
+    full = deepcopy(record)
     expected = targets.assets(record["run"]["tag"])
     if (directory.is_symlink() or not directory.is_dir()
             or {p.name for p in directory.iterdir()} != expected):
@@ -282,10 +294,14 @@ def verify_bundle(record: dict, directory: Path, work: Path) -> None:
             raise ValueError("wrong archive digest")
     if work.is_symlink() or not work.is_dir() or work.resolve().is_relative_to(directory.resolve()):
         raise ValueError("separate work directory required")
-    for row in record["receipts"]:
+    for row in full["receipts"]:
         with tempfile.TemporaryDirectory(dir=work) as private:
             tree = Path(private) / "tree"
             items = archives.unpack(directory / row["asset"], tree, row["sha256"])
+            if compact:
+                if hashlib.sha256(encode(items)).hexdigest() != row.pop("files_sha256"):
+                    raise ValueError("archive disagrees with the original inventory")
+                row["files"] = items
             if items != row["files"] or archives.inventory(tree) != items:
                 raise ValueError("extracted tree differs from the retained inventory")
             for path in BINARIES:
@@ -294,6 +310,8 @@ def verify_bundle(record: dict, directory: Path, work: Path) -> None:
                 with (tree / path).open("rb") as stream:
                     if stream.readline(256) != b"#!/bin/sh\n":
                         raise ValueError("wrong release script interpreter")
+
+    return full
 
 
 def main():
