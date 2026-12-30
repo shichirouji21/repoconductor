@@ -38,11 +38,11 @@ The whole test suite ran with Git 2.56.1 on macOS and Linux. Status and Fetch we
 | macOS archive | macOS 11 or later | macOS 15.8.3 and 26.5.1 |
 | Linux archives | glibc 2.34 or later | Ubuntu 24.04, and a start with glibc 2.34 |
 
-On Linux, `ldd --version` shows your glibc. Nothing older or other than the systems in the last column has been tried. The Nix package and your own builds use the libraries of the system or package set that builds them.
+On Linux, `ldd --version` shows your glibc. We haven’t tried the archives on any other system. These versions are about the archives only. The Nix package and your own builds use the libraries of the system or package set they are built with.
 
 ## Imperative (mise)
 
-[Git](#git) has to be there already. mise installs only RepoConductor, from the same archives as below.
+[Install Git](#git) first. mise installs only RepoConductor, from the same archives as the manual installation.
 
 Archive installation depends on publication of the [v2.0.0 release](https://github.com/shichirouji21/RepoConductor/releases). If you don’t see an archive for your platform, use a checkout or select a Nix input that includes the changes.
 
@@ -64,7 +64,7 @@ The client used for release checks normally waits until a release is more than 2
 
 ## Manual installation
 
-[Git](#git) has to be there already. The archives do not contain it. Check the [lowest system version](#lowest-system-versions).
+[Install Git](#git) first, because the archives do not contain it. Then check that your system has at least the [lowest version](#lowest-system-versions).
 
 When v2.0.0 is released, download `SHA256SUMS` and the matching file from the same trusted release into a new directory. Use a native shell on Apple Silicon.
 
@@ -104,7 +104,7 @@ If a destination already exists, stop and choose a new directory. Keep `bin`, `l
 
 ## Declarative (Nix)
 
-The package contains RepoConductor and refers to the libraries it needs. It contains neither Git nor lazygit. If your system doesn’t have [Git](#git) yet, add `pkgs.git` to the same list as the package.
+The package brings the libraries that RepoConductor needs, but neither Git nor lazygit. If your system doesn’t have [Git](#git) yet, add `pkgs.git` to the same list as the package.
 
 With flakes enabled, add this input to your flake. The unpinned GitHub reference follows the default branch. Your lock file selects the revision you actually build.
 

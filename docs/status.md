@@ -184,7 +184,7 @@ After a failure the row keeps its last branch, numbers and operations and is mar
 
 A status also counts as failed when `git status` succeeds but writes something to stderr. It does that when it could not read a directory, and then changes can be missing from its answer. Because the wording depends on the language and the Git version, RepoConductor does not try to tell harmless warnings apart. A warning that your configuration causes everywhere therefore makes every row `stale` or `failed` until you fix its cause. This rule is only for `git status`. Other Git commands that RepoConductor runs for a row, such as the one that looks for a tag, are judged by exit status and output.
 
-If Git itself is missing or cannot start, the reason is the same for every row. The dashboard then gives it once, with `git --version` as the check, and Details adds whose Git RepoConductor uses. [Install Git](installation.md#git) or correct your `PATH`, then press `u` or start again.
+If Git itself is missing or cannot start, every status fails. The dashboard then shows the reason once and suggests `git --version` as a check. Details adds that RepoConductor uses the `git` on your `PATH`. [Install Git](installation.md#git) or correct your `PATH`, then press `u` or start again.
 
 ## What is looked at
 

@@ -38,7 +38,7 @@ Built-in Git jobs run without a terminal, even with one job. Set up a [credentia
 - **macOS** on Apple Silicon (ARM64)
 - **Linux** on x86-64 and ARM64
 
-The release archives need macOS 11 or glibc 2.34, or a later version.
+The release archives need at least macOS 11 or glibc 2.34.
 
 RepoConductor v2.0.0 discontinues support for Intel Macs.
 

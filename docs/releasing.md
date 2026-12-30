@@ -27,7 +27,7 @@ VERSION=2.0.0
 COMMIT=<full accepted commit>
 ```
 
-Check that GitHub knows this workflow. The answer has to be `.github/workflows/release.yml active`. The file on `master` alone is not enough, and an older release workflow in the list is another one. If the answer is `Not Found`, stop and find out why.
+Check that GitHub knows this workflow. The answer has to be `.github/workflows/release.yml active`. GitHub can have the file on `master` and still not know the workflow, and an older release workflow doesn't count. If the answer is `Not Found`, stop and find out why.
 
 ```bash
 gh api "repos/$REPOSITORY/actions/workflows/release.yml" --jq '.path + " " + .state'
@@ -41,7 +41,7 @@ gh workflow run release.yml --repo "$REPOSITORY" --ref master -f mode=candidate
 
 ### Find your run and wait for it
 
-gh prints the address of the new run. The number at its end is the run's ID. If you don't see an address, list the runs. Yours has the title `candidate` with the commit, was created after your command and is in no earlier list. If two runs fit, open both and don't guess.
+gh prints the address of the new run. The number at its end is the run's ID. If you don't see an address, list the runs. Look for the title `candidate` with your commit and a creation time after your command. If two runs fit, don't guess. Open both.
 
 ```bash
 gh run list --repo "$REPOSITORY" --workflow release.yml --json databaseId,displayTitle,attempt,createdAt,status,conclusion
@@ -69,7 +69,7 @@ shasum -a 256 candidate/release/SHA256SUMS
 
 ### Compare Ubuntu's revisions
 
-**The release waits for this step.** The C compiler puts a few files of glibc and GCC into the Linux programs. They come from the runner's Ubuntu packages. The check refuses a version other than glibc 2.39 and GCC 13.3.0, but it lets another Ubuntu revision of them pass. Ubuntu can patch these files in any revision, and the runners change without notice, sometimes between two jobs.
+**The release waits for this step.** The C compiler puts a few files of glibc and GCC into the Linux programs. They come from the runner's Ubuntu packages. The check refuses a version other than glibc 2.39 and GCC 13.3.0, but it lets another Ubuntu revision of them pass. Any revision can carry a patch to these files. The runners can get a new revision at any time, and two jobs of the same run can have different revisions.
 
 `linux-arm64/record/runtime.txt` and `linux-x64/record/runtime.txt` name the package and revision behind each file. The patches of these revisions have been compared and touch none of the files:
 
@@ -89,9 +89,9 @@ wc -l glibc-files
 grep -E 'csu/|/start\.S|/crt[in]\.S|/at(_quick_)?exit\.c|/stack_chk_fail_local\.c|/pthread_atfork\.c' glibc-files
 ```
 
-The last command has to find nothing, and the count before it must not be zero. For GCC, take `gcc-13` in the place of both `glibc` in the address, and look for `libgcc/(crtstuff\.c|libgcc2\.|config/aarch64/(lse|sync-cache))`. The entries `glibc` and `gcc` under `runtime` in `ci/release/components.json` name the files and the reasons.
+The last command has to find nothing, and the count before it must not be zero. For GCC, use `gcc-13` instead of `glibc` in the address and the file names, and look for `libgcc/(crtstuff\.c|libgcc2\.|config/aarch64/(lse|sync-cache))`. The entries `glibc` and `gcc` under `runtime` in `ci/release/components.json` name the files and the reasons.
 
-If a patch touches one of the files, stop. That is a new question about the licence and about what is in the program, and the person who authorizes the release has to decide it. Otherwise note the revision and the result with the records of this release.
+If a patch touches one of the files, stop. It raises a new question about the licence and the contents of the program, which the person who authorizes the release has to decide. Otherwise note the revision and the result with the records of this release.
 
 ### Approve the digest
 
@@ -168,7 +168,7 @@ curl --fail --silent --show-error "https://mise-versions.jdx.dev/data/github/$(p
   | python3 -m json.tool | grep -A 1 "\"tag\": \"v$VERSION\""
 ```
 
-Go on when the second one shows the version with the date from the first. Until then the check can fail although the release is right, so look again after an hour. If you deleted a release of this version and made it again, wait another hour after the date is right.
+Go on when the second one shows the version with the date from the first. Until then the check can fail even if the release is right. Look again after an hour. If you deleted a release of this version and made it again, wait another hour after the date is right.
 
 ### Start the check
 
@@ -198,7 +198,7 @@ It can be `pending until` a time in UTC, because mise hides releases that are le
 
 On Linux it also starts the program with glibc 2.34, the oldest version that the archives are for. That C library comes from an old Ubuntu package that serves only this test. The kernel and the rest of the system are those of Ubuntu 24.04, so this is no test of an older distribution.
 
-`ci/release/check_notices.py` works out from Cabal's plan and the linker's record which works are in the program. It takes their texts from the pinned sources and compares them with the archive. It also searches those sources for statements about other authors and origins. `ci/release/components.json` has the reviewed answers. The search reads line by line and knows only certain words. It cannot find code that was copied without a word about it, and it is not legal advice.
+`ci/release/check_notices.py` works out from Cabal's plan and the linker's record which works are in the program. It takes their texts from the pinned sources and compares them with the archive. It also searches those sources for statements about other authors and origins. `ci/release/components.json` has the reviewed answers. The search reads line by line and knows only certain words. It cannot find code that somebody copied without saying so, and it is not legal advice.
 
 ## Build an archive on your machine
 
