@@ -4,11 +4,12 @@ module SandboxTests (sandboxTests, commitHost, alterations, leftNamed, faultyGit
 
 import Control.Concurrent.Async (wait, withAsync)
 import Control.Concurrent.MVar (MVar, newEmptyMVar, putMVar, takeMVar)
-import Control.Exception (try)
+import Control.Exception (IOException, throwIO, try)
 import Control.Monad (forM, forM_, unless, void, when)
 import Data.ByteString (ByteString)
 import qualified Data.ByteString as B
 import qualified Data.ByteString.Char8 as C
+import Data.IORef (newIORef, readIORef, writeIORef)
 import Data.List (isInfixOf, isPrefixOf, sort)
 import qualified Data.Map.Strict as Map
 import qualified Data.Text as T
@@ -91,7 +92,17 @@ planOf other          = assertFailure ("expected a plan, got " ++ show other)
 
 harnessTests :: TestTree
 harnessTests = testGroup "harness"
-  [ testCase "stops at a path outside the sandbox, a link that leads out included" $ withSandbox $ \sandbox -> do
+  [ testCase "a sandbox goes with its case, unless somebody else owns the place" $
+      forM_ [(kept, fails) | kept <- [False, True], fails <- [False, True]] $ \(kept, fails) -> do
+        left <- newIORef ""
+        ended <- try $ sandboxed kept $ \sandbox -> do
+          writeIORef left (sandboxRoot sandbox)
+          when fails $ throwIO (userError "a case that fails")
+        either (const True) (const False) (ended :: Either IOException ()) @?= fails
+        root <- readIORef left
+        doesDirectoryExist (root </> "work") >>= (@?= kept)
+        when kept $ removePathForcibly root
+  , testCase "stops at a path outside the sandbox, a link that leads out included" $ withSandbox $ \sandbox -> do
       outside <- canonicalizePath "/usr"
       stopsAt (requireInside sandbox "a directory" outside)
       createSymbolicLink outside (scanRoot sandbox </> "way-out")

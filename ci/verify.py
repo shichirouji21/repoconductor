@@ -38,7 +38,7 @@ import check_version  # noqa: E402
 
 # The groups of the suite and the least number of cases in each. Raise a number when cases are added; lowering one
 # means that coverage was given up. Two cases are about a question that the program asks the terminal on Linux only.
-LEAST_CASES = {"unit": 127, "Git on PATH": 2, "dashboard decisions": 29, "status": 43, "sandbox": 233, "capture": 44,
+LEAST_CASES = {"unit": 127, "Git on PATH": 2, "dashboard decisions": 29, "status": 43, "sandbox": 234, "capture": 44,
                "terminal": 461 if sys.platform.startswith("linux") else 459}
 
 # Run timing-sensitive cases again, along with two cases that failed once
@@ -685,7 +685,8 @@ class Verification:
 
     def suite(self, title, log, suite, program, version, selection, expected, limit):
         """One run of the suite against the program, compared with the cases that were expected."""
-        environment = {**self.clean, "REPOCONDUCTOR_EXE": str(program)}
+        # The suite leaves its sandboxes and shared tools to this private directory; close() says when that goes.
+        environment = {**self.clean, "REPOCONDUCTOR_EXE": str(program), "REPOCONDUCTOR_SUITE_KEEP": "1"}
         status = self.step(title, [*BOUNDED, suite, "--num-threads", self.options.threads, "--timeout", "240s", *selection],
                            log, limit, messages=log + ".err", env=environment)
         output = self.read(log)

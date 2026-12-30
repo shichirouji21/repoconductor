@@ -7,7 +7,7 @@
 -- The product commits and pushes. So nothing here runs Git or the product before it has checked that every path
 -- involved lies inside the sandbox.
 module Sandbox
-  ( withSharedTools, Sandbox(..), withSandbox, OutsideSandbox(..), home, holds, scanRoot
+  ( withSharedTools, Sandbox(..), withSandbox, sandboxed, OutsideSandbox(..), home, holds, scanRoot
   , productEnvironment, fixtureEnvironment, requireInside, requireSafeRepositories
   , fixtureGit, fixtureGitFails, fixtureGitInput
   , Repo(..), newRepo, newClone, bareRemote, cloneOf, write, writeHook, commitAll, advanceRemote
@@ -26,6 +26,7 @@ import qualified Data.ByteString.Char8 as C
 import Data.List (isPrefixOf, sort)
 import qualified Data.Map.Strict as Map
 import Data.Map.Strict (Map)
+import Data.Maybe (isJust)
 import qualified GHC.Foreign as Foreign
 import GHC.IO.Encoding (getFileSystemEncoding)
 import System.Directory hiding (createFileLink, isSymbolicLink)
@@ -53,15 +54,25 @@ records sandbox   = sandboxRoot sandbox </> "calls"
 holds sandbox     = sandboxRoot sandbox </> "holds"
 scanRoot sandbox = sandboxRoot sandbox </> "work"
 
-withSandbox :: forall a. (Sandbox -> IO a) -> IO a
-withSandbox action = do
+withSandbox :: (Sandbox -> IO a) -> IO a
+withSandbox action = outerOwner >>= \kept -> sandboxed kept action
+
+-- | Whether somebody around this suite removes what it leaves, once nothing can use it any more. ci/verify.py says so.
+-- A program that a case started may outlive it, also a case that passed, and a look for processes does not show every
+-- one. So the suite then removes nothing by itself.
+outerOwner :: IO Bool
+outerOwner = isJust <$> lookupEnv "REPOCONDUCTOR_SUITE_KEEP"
+
+-- | A sandbox that stays afterwards or goes.
+sandboxed :: forall a. Bool -> (Sandbox -> IO a) -> IO a
+sandboxed kept action = do
   temporary <- canonicalizePath =<< getTemporaryDirectory
   -- A program that a failed case leaves at work can still write in here. That must not replace the reason of the
   -- failure, so an error of the removal counts only after a success.
   mask $ \restore -> do
     root <- mkdtemp (temporary </> "repoconductor-suite-")
     result <- try (restore (furnish root >>= action))
-    removed <- try (removePathForcibly root)
+    removed <- try (unless kept (removePathForcibly root))
     case result of
       Left problem -> throwIO (problem :: SomeException)
       Right value -> either (throwIO :: IOException -> IO a) (const (return value)) removed
@@ -89,7 +100,8 @@ furnish root = do
 withSharedTools :: IO a -> IO a
 withSharedTools action = do
   temporary <- canonicalizePath =<< getTemporaryDirectory
-  bracket (mkdtemp (temporary </> "repoconductor-tools-")) removePathForcibly $ \directory -> do
+  kept <- outerOwner
+  bracket (mkdtemp (temporary </> "repoconductor-tools-")) (unless kept . removePathForcibly) $ \directory -> do
     forM_ [("git", standIn), ("hook", hookRunner), ("hold-manual", manualHold)] $ \(name, script) ->
       writeProgram (directory </> name) script
     setEnv toolsVariable directory

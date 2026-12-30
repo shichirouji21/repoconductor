@@ -517,7 +517,8 @@ class Runs(unittest.TestCase):
             with verification("env > environment; cat report\n") as (subject, go, _said):
                 self.assertEqual(go(), (True, []))
                 seen = dict(line.split("=", 1) for line in (subject.place / "work/environment").read_text().splitlines())
-                self.assertEqual(set(seen) - set(subject.clean) - {"PWD", "SHLVL", "_", "OLDPWD", "__CF_USER_TEXT_ENCODING"}, {"REPOCONDUCTOR_EXE"})
+                self.assertEqual(set(seen) - set(subject.clean) - {"PWD", "SHLVL", "_", "OLDPWD", "__CF_USER_TEXT_ENCODING"},
+                                 {"REPOCONDUCTOR_EXE", "REPOCONDUCTOR_SUITE_KEEP"})
                 self.assertEqual(seen["REPOCONDUCTOR_EXE"], str(subject.place / "work/program"))
                 self.assertFalse({"TASTY_PATTERN", "GHCRTS", "SOME_TOKEN", "REPOCONDUCTOR_EXE"} & set(subject.building))
         finally:
@@ -936,9 +937,11 @@ PATH={os.environ['PATH']}; export PATH; exec {sys.executable} -B "$AT/inner.py" 
                 options, _ = json.JSONDecoder().raw_decode(said.split('"options": ', 1)[1])
                 self.assertEqual(options, [
                     "a" * 40, "b" * 40, "linux-x86_64", "9.10.3",
-                    ["--index-state=2026-12-20T00:00:00Z", "--constraint=async==2.2.6",
-                     "--constraint=optparse-applicative==0.18.1.0", "--constraint=toml-parser==2.0.2.0",
-                     "--constraint=tasty==1.5.3", "--constraint=tasty-hunit==0.10.2"]])
+                    ["--index-state=2026-12-20T00:00:00Z", *(f"--constraint=any.{pin}" for pin in (
+                        "ansi-terminal==1.1.5", "ansi-terminal-types==1.1.3", "async==2.2.6", "colour==2.3.6", "hashable==1.5.1.0",
+                        "optparse-applicative==0.18.1.0", "prettyprinter==1.7.1", "prettyprinter-ansi-terminal==1.1.3",
+                        "toml-parser==2.0.2.0", "transformers-compat==0.7.2", "unordered-containers==0.2.20.1", "alex==3.5.4.2",
+                        "happy==2.1.7", "happy-lib==2.1.7", "tasty==1.5.3", "tasty-hunit==0.10.2"))]])
                 kept, = (place / "tmp").iterdir()
                 self.assertIn(f"Kept: {kept}\n", said)
 
