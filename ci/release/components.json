@@ -1878,8 +1878,9 @@
  "runtime": {
   "libffi": {
    "objects": [
-    "libCffi_thr\\.a(\\((prep_cif|types|raw_api|java_raw_api|closures|tramp|ffi|sysv|ffi64|unix64|ffiw64|win64)\\.o\\))?"
-   ]
+    "libCffi\\.a(\\((prep_cif|types|raw_api|java_raw_api|closures|tramp|ffi|sysv|ffi64|unix64|ffiw64|win64)\\.o\\))?"
+   ],
+   "why": "GHC links this name; it adds _thr to its own runtime only. In both pinned compilers libCffi.a and libCffi_thr.a are equal: sha256 f017250d4d0913880dc45cac14bb294cbb7d2da9f29a926b5296eb9ae378d8a9 for ARM64 and 9fa3a4328615c0b12bb71b4e98a968d8badfa3e1c387b41d2979a726a6b8f350 for x64. Built from the libffi 3.4.6 in the source of GHC."
   },
   "glibc": {
    "name": "GNU C Library, start files",
@@ -1893,7 +1894,7 @@
     "libc_nonshared\\.a(\\((atexit|at_quick_exit|stack_chk_fail_local|pthread_atfork)\\.oS\\))?",
     "lib(pthread|dl|rt|util)\\.a"
    ],
-   "why": "start.S, crti.S, crtn.S, abi-note.c, atexit.c, at_quick_exit.c, stack_chk_fail_local.c and pthread_atfork.c allow linking without restriction; init.c and static-reloc.c do not say so. libpthread.a, libdl.a, librt.a and libutil.a are empty. Read in glibc-2.39.tar.xz, sha256 f77bd47cf8170c57365ae7bf86696c118adb3b120d3259c64c502d3dc1e2d926. The patches of Ubuntu 2.39-0ubuntu8.14 do not touch these files, compared by hand on 2026-12-30."
+   "why": "start.S, crti.S, crtn.S, abi-note.c, atexit.c, at_quick_exit.c, stack_chk_fail_local.c and pthread_atfork.c allow linking without restriction; init.c and static-reloc.c do not say so. libpthread.a, libdl.a, librt.a and libutil.a are empty. Read in glibc-2.39.tar.xz, sha256 f77bd47cf8170c57365ae7bf86696c118adb3b120d3259c64c502d3dc1e2d926. The patches of Ubuntu 2.39-0ubuntu8.12, 8.13 and 8.14 do not touch these files, compared by hand on 2026-12-30."
   },
   "gcc": {
    "name": "GCC, start files and support functions",
@@ -1906,7 +1907,7 @@
     "libgcc(_eh)?\\.a",
     "libgcc\\.a\\((lse-init|(cas|swp|ldadd|ldclr|ldeor|ldset)_\\d+_\\d|_clear_cache|sync-cache|_udivdi3|_umoddi3)\\.o\\)"
    ],
-   "why": "crtstuff.c, libgcc2.c, and for ARM64 lse.S, lse-init.c and sync-cache.c name the exception. Read in the source of GCC 13.3.0. The patches of Ubuntu 13.3.0-6ubuntu2~24.04.2 to such files are for Itanium only, compared by hand on 2026-12-30."
+   "why": "crtstuff.c, libgcc2.c, and for ARM64 lse.S, lse-init.c and sync-cache.c name the exception. Read in the source of GCC 13.3.0. The patches of Ubuntu 13.3.0-6ubuntu2~24.04.1 and 24.04.2 to such files are for Itanium only, compared by hand on 2026-12-30."
   }
  },
  "runtime note": "## What the C compiler adds\n\nOn Linux the C compiler puts small files of its own and of the GNU C Library into every program: the code that starts it, and a few functions for the processor. GCC's exception and that of the C library allow you to pass on the result under other terms. The GPL, to which GCC's exception belongs, is in `gmp-6.3.0/COPYINGv3`.\n\nTwo source files of the GNU C Library 2.39 that can be part of its start files state no such exception and are under the LGPL 2.1 or later: `csu/init.c`, which is one constant, and `csu/static-reloc.c`, which is one empty function. The source is at https://ftp.gnu.org/gnu/glibc/glibc-2.39.tar.xz."

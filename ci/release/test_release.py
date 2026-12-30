@@ -569,14 +569,14 @@ GCC, C = "/usr/lib/gcc/aarch64-linux-gnu/13", "/usr/lib/aarch64-linux-gnu"
 
 
 class Linux(unittest.TestCase):
-    """What the checks read on Linux, on any machine. RECORD and SAID are excerpts, with shorter paths, of what GNU ld,
-    readelf and nm 2.42 said about a program for ARM64 that they linked from the libraries of the pinned compiler, GMP,
-    app/digits.c and the files of Ubuntu 24.04. It is not RepoConductor. The answer of glibc's loader is written by hand."""
+    """What the checks read on Linux, on any machine. RECORD has lines of the linker's record of RepoConductor for ARM64,
+    hosted run 52828562442, with shorter paths and with our GMP. SAID is what readelf and nm 2.42 said about another program,
+    linked from the same libraries. The answer of glibc's loader is written by hand."""
     RECORD = f"""Archive member included to satisfy reference by file (symbol)
 
 /ghc/rts-1.0.2/libHSrts-1.0.2_thr.a(RtsMain.thr_o)
                               /b/repoconductor-tmp/Main.o (hs_main)
-/ghc/rts-1.0.2/libCffi_thr.a(ffi.o)
+/ghc/rts-1.0.2/libCffi.a(ffi.o)
                               /ghc/rts-1.0.2/libHSrts-1.0.2_thr.a(Interpreter.thr_o) (ffi_call)
 {GCC}/libgcc.a(cas_8_4.o)
                               /ghc/rts-1.0.2/libHSrts-1.0.2_thr.a(Capability.thr_o) (__aarch64_cas8_acq_rel)
@@ -587,7 +587,7 @@ LOAD {GCC}/crtbegin.o
 LOAD /b/repoconductor-tmp/app/digits.o
 START GROUP
 LOAD /ghc/rts-1.0.2/libHSrts-1.0.2_thr.a
-LOAD /ghc/rts-1.0.2/libCffi_thr.a
+LOAD /ghc/rts-1.0.2/libCffi.a
 END GROUP
 LOAD /b/linked/libgmp.so
 LOAD {C}/libm.so
