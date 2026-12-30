@@ -29,6 +29,7 @@ import System.Directory (doesFileExist, emptyPermissions, listDirectory, removeF
 import System.Environment (getExecutablePath)
 import System.Exit (ExitCode(..))
 import System.FilePath ((</>))
+import System.Info (os)
 import System.IO (hFlush, stdin, stderr, stdout)
 import System.Posix.IO (FdOption(CloseOnExec), OpenMode(ReadOnly, ReadWrite), closeFd, createPipe, defaultFileFlags, dupTo, openFd, queryFdOption, setFdOption, stdInput)
 import System.Posix.Resource
@@ -57,7 +58,10 @@ captureTests = testGroup "capture"
         -- A file of no known format, and a start that fails for a reason that says nothing about the program.
         writeFile file "\DEL\DEL no program"
         setPermissions file (setOwnerReadable True (setOwnerExecutable True emptyPermissions))
-        started file "" >>= (@?= NoProgram "not a program that this system can run")
+        unknown <- started file ""
+        case unknown of
+          Exited (ExitFailure _) _ | os == "linux" -> return ()  -- glibc's execvpe gives such a file to /bin/sh
+          _ -> unknown @?= NoProgram "not a program that this system can run"
         let small = (fixtureCommand sandbox "/bin/echo" []) { cwd = Just (sandboxRoot sandbox) }
         capture (Feed "") Diagnostics small { env = Just [("LARGE", replicate 5000000 'x')] }
           >>= (@?= NoProgram "the system reports: resource exhausted")

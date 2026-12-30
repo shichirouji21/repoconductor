@@ -431,6 +431,7 @@ class Wiring(unittest.TestCase):
         own = int(re.search(r"--total-limit=(\d+)", (common.HERE / "check.py").read_text())[1])
         self.assertLessEqual(own / 60 + 5, limits[-1])  # the look for processes and the report come after the limit
         self.assertGreaterEqual(limits[0], sum(limits[1:]))
+        self.assertTrue(all("sudo locale-gen en_US.UTF-8" in text for text in (self.workflow, self.verification)))  # the suite needs it
 
     def test_every_script_that_is_named_is_there(self):
         named = set()
