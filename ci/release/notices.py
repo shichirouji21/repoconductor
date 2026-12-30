@@ -69,7 +69,7 @@ def write(manifest, sources, target, place):
         if len(said) > 1:
             put(home + "CREDITS.txt", "".join(said).encode())
         rows.append((name, entry["version"], entry["licence"], home + entry["notice"].rpartition("/")[2],
-                     "wrote part of the TOML reader" if name in manifest["generators"] else "in the program"))
+                     "generated a part of the TOML reader" if name in manifest["generators"] else "a library of the program"))
     for name, entry in sorted(manifest["origins"].items()):
         text = members(sources, entry["source"], [entry["notice"]])[entry["notice"]] if "notice" in entry \
             else pinned(sources, entry["source"]).read_bytes()

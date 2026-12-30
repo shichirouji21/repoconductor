@@ -8,7 +8,7 @@ directory have to be gone. The order matters: no program of the archive runs, an
 members, the binaries and the notices are right. Then the terminal cases of the test suite drive the unpacked program,
 judged by ci/verify.py. Last come the counterexamples; each must be refused for its own reason.
 
-The terminal cases take about nine minutes. --part 1/5 to --part 5/5, started together, share them; the first part also
+The terminal cases take about six minutes. --part 1/5 to --part 5/5, started together, share them; the first part also
 has the counterexamples. The archive is checked when every part has succeeded.
 
 A run without a single problem removes its private directory. After any problem the directory stays and is named."""
@@ -314,8 +314,8 @@ class Check(verify.Verification):
             sizes, parts = collections.Counter(name.split(".")[2] for name in names), [[] for _ in range(self.part[1])]
             for group, _ in sorted(sizes.items(), key=lambda item: (-item[1], item[0])):
                 min(parts, key=lambda groups: sum(sizes[other] for other in groups)).append(group)
-            mine = parts[self.part[0] - 1]
-            selection[1] += " && (" + " || ".join(f'$3 == "{group}"' for group in mine) + ")"
+            mine = {*parts[self.part[0] - 1], "the executable under test"}  # every run says which program it drove
+            selection[1] += " && (" + " || ".join(f'$3 == "{group}"' for group in sorted(mine)) + ")"
             names = [name for name in names if name.split(".")[2] in mine]
             need(names and self.ask(*verify.BOUNDED, suite, "--list-tests", *selection).splitlines() == names, "the suite would run other cases than this part")
         self.suite("Driving the unpacked program", "terminal", suite, program, f"repoconductor {self.build['version']}", selection, names, 1500)
