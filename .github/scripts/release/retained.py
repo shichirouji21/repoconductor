@@ -25,6 +25,7 @@ import linux_loader
 import map_evidence
 import native_audit
 import provenance
+import relink as kit_relink
 import sources
 import targets
 
@@ -165,6 +166,8 @@ def _collect_maps(root,target,native):
 def _relink(root,target):
     folder = root / "verification/relink"
     meta,files = {},{}
+    meta["builds"] = document(folder.parent / "kit-verified.json")
+    kit_relink.check_pair(folder.parent, target, meta["builds"])
     for kind,filename in (("map","link.map"),("symbols","symbols")):
         record,raw = _mapping(evidence.read(folder / "program" / filename),kind,target,folder)
         meta[kind] = record
@@ -461,7 +464,9 @@ def verify(value,row,folder,archive,workspace,*,checked_tree=None,pristine=None)
             active=graph["objects"][linux_loader.APP]["bindings"]
         evidence.replacement_cases(replacement,row,active)
         relink=document(folder/"relink-links.json")
-        identity._fields(relink,("map","symbols","image"),"relink proof")
+        identity._fields(relink,("map","symbols","image","builds"),"relink proof")
+        kit_relink.validate(relink["builds"], row, replacement, relink)
+        evidence.guard(relink["builds"], target)
         for kind in ("map","symbols"):
             map_evidence.verify_projection(evidence.read(folder/("relink."+kind)),relink[kind],kind,target,
                                            evidence.root_path(target)/"verification/relink")

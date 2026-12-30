@@ -270,6 +270,8 @@ Match each selected `unix` and `process` object to its archive position, definin
 
 In `compiler.json`, compare each recorded argument list with the corresponding build log entry. Toybox prints arguments after the shell has processed them. Its object builds and final link must each pass the literal argument `-DTOYBOX_VERSION="0.8.15"`, including both quote characters. Parsing that display as a shell command would remove them. Check each definition against the package, source and output it belongs to. Match dependency records to full object paths and reconcile copied headers, generated inputs and static library members against the approved sources.
 
+Check `builds` in `relink-links.json` against the kit and the active substitution tests. The verifier builds marked GMP twice. After the first process finishes and its children are accounted for, it moves the entire first workspace aside, preserving its directory identity. The relink uses a fresh directory at the original path. This holds the build path constant while keeping the files separate. Require the complete provider bytes to match, including any UUID and signature. The relink uses the second library at link time. Both active fixtures use copies of the first library. Check the original and relinked executables separately.
+
 ## Create the tag and draft
 
 For production, first recheck the designated final rehearsal bundle using the preceding commands. Reconfirm integration, authorization and exclusive access. Prepare and approve each request only after verifying the preceding result.
@@ -343,6 +345,8 @@ owner_call followup.completed "$S/workflow.py" observe "$E/followup.json" "$FOLL
 Only selection and execution of the same approved version and bytes passes the original unpinned check. If a newer eligible public release supersedes it, record **superseded / not applicable** with the selection, UTC date and reason. Preserve the earlier manual and exact-version results. Verify the newer release separately.
 
 ## Recover without repeating a write
+
+An interrupted native job may leave a private directory on its disposable runner. Stop if a worker, wait, process group, session or ownership record is unresolved. Preserve the approved diagnostics and keep the workspace private. Do not copy raw output into a public report, restore over active files, launch another worker in that directory or treat runner disposal as proof of cleanup. Reconcile ownership and the outstanding work under separate authorization before removing anything.
 
 Stop on failed checks, missing evidence, drift, partial state or uncertainty. Preserve the approved inputs, original journal, responses, failure and remote observations. A timeout does not prove a write failed. Use only separately authorized readback. Never dispatch again to find a lost run, create a replacement journal, rerun a failed attempt to obtain a pass, force a tag, overwrite an asset or clean up a draft.
 

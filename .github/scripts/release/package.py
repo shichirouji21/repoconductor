@@ -34,6 +34,7 @@ import native
 import native_audit
 import provenance
 import rebuild
+import relink as kit_relink
 import replacement
 import runtime_probe
 import sources
@@ -65,14 +66,15 @@ def displace(path, work):
 
 
 @contextmanager
-def unavailable(root, retained):
+def unavailable(root, retained, owner):
     """Make build paths unavailable to the extracted kit and runtime.
 
-    No build process may be active. Preserve the owned parent and restore
-    each moved entry on exit, including partial setup and child failures.
+    Restore partial setup and settled fixtures. Leave the private tree
+    untouched if ownership or a child wait is unresolved.
     """
     need(retained.parent == root and retained.is_dir() and retained.resolve() == retained,
          "invalid retained test root")
+    owner.idle()
     hidden = retained / "unavailable"
     hidden.mkdir(mode=0o700)
     moved = []
@@ -81,13 +83,16 @@ def unavailable(root, retained):
             if folder == retained or folder.is_file():
                 continue
             need(folder.is_dir() and not folder.is_symlink(), "invalid build directory")
+            owner.check()
             folder.rename(hidden / folder.name)
             moved.append(folder)
         need({"source", "ghc", "dist", "cabal"} <= {p.name for p in moved}
              and all(not os.path.lexists(p) for p in moved), "build directories still available")
         yield
     finally:
+        owner.idle()
         for folder in reversed(moved):
+            owner.check()
             need(not os.path.lexists(folder), "unexpected recreation of a build directory")
             (hidden / folder.name).rename(folder)
         hidden.rmdir()
@@ -362,42 +367,50 @@ def inspect(root, tree, target, tag, epoch):
     return found["materials"]
 
 
-def _relink(tree, target, workspace, cache):
-    """Use only the verified recipient kit and the pinned external tools."""
-    script = tree / "licenses/source/scripts/rebuild.py"
-    executable = str(Path(sys.executable).resolve())
-    for name, action in (("substitute", "gmp"), ("relink", "relink")):
-        base = workspace / name
-        argv = [executable, "-IB", str(script), action, str(base)]
-        if action == "relink":
-            argv.append(cache)
-        argv.append("--test-marker")
-        _run(*argv, cwd=workspace, out=workspace / (name + ".log"),
-             env={"PATH":native.SYSTEM, "HOME":str(workspace), "TMPDIR":str(workspace)})
+def prepare_relink(tree, target, workspace, cache, owner):
+    owner.check()
+    pair = kit_relink.build_pair(tree, workspace, cache, target, owner)
     relink = workspace / "relink"
-    path = relink / "stage/bin/repoconductor"
-    library = workspace / "substitute/prefix/lib" / gmp.name(target)
-    second = relink / "prefix/lib" / gmp.name(target)
-    need(archives.digest(library) == archives.digest(second), "different test providers in relink and replacement")
     raw_binary = Path((relink / "program/binary").read_text().strip())
     need(raw_binary.is_relative_to(relink / "dist") and raw_binary.resolve() == raw_binary, "bad relink path")
     inspection = ["/usr/bin/nm", "-m"] if target == native.MAC else ["/usr/bin/readelf", "-W", "-S", "-s"]
     symbols = subprocess.check_output([*inspection, raw_binary], stdin=subprocess.DEVNULL, timeout=90)
-    (relink / "program/symbols").write_bytes(symbols)
+    with (relink / "program/symbols").open("xb") as file:
+        file.write(symbols)
     members = replacement.link_map((relink / "program/link.map").read_bytes(),
                                    relink / "prefix/lib" / ("libgmp.dylib" if target == native.MAC else "libgmp.so"))
     need(members and (relink / "program/plan.json").is_file(), "missing relink plan")
+    pair["consumer"] = kit_relink.consumer(relink, target, pair)
+    _save(workspace, "kit-built.json", pair)
+    return pair
+
+
+def prove_relink(tree, target, workspace, pair, owner):
+    owner.check()
+    relink = workspace / "relink"
+    path = relink / "stage/bin/repoconductor"
+    kit_relink.recheck(tree, workspace, target, pair)
+    # The kit links against the second build. The active loader fixtures
+    # independently copy the first build for both marked executions.
+    library, _ = kit_relink.provider(workspace / "substitute", target)
     evidence = workspace / "loader-evidence"
     evidence.mkdir()
     patch = None if target == native.MAC else relink / "patchelf/patchelf-0.19.3/src/patchelf"
     window=dict(scope=archives.digest(workspace / "scope.json"),begin=time.monotonic_ns())
     try:
-        return replacement.prove(target, tree, library, path, workspace, evidence=evidence, patchelf=patch)
+        owner.check()
+        result = replacement.prove(target, tree, library, path, workspace, evidence=evidence, patchelf=patch)
     finally:
         _save(evidence,"window.json",window | {"end":time.monotonic_ns()})
+    kit_relink.recheck(tree, workspace, target, pair)
+    need(result["replacement"] == pair["first"]["built"]["provider"]["sha256"]
+         and result["relinked"] == pair["consumer"]["installed"], "changed active proof identities")
+    _save(workspace, "kit-verified.json", pair | {"after": time.monotonic_ns()})
+    return result
 
 
-def exercise(root, tree, target, tag, expected):
+def exercise(root, tree, target, tag, expected, owner):
+    owner.check()
     work = root / "verification"
     cache = work / "tools"
     cache.mkdir()
@@ -411,6 +424,7 @@ def exercise(root, tree, target, tag, expected):
     with build_history.stage(history, "curl"):
         curl = work / "curl"
         curl.mkdir()
+        owner.check()
         _save(work, "curl.json", curl_probe.verify(root, tree, target, curl))
     with build_history.stage(history, "negative"):
         negative = corruption(tree, target, archive, work)
@@ -419,16 +433,19 @@ def exercise(root, tree, target, tag, expected):
         provenance.compare(tree / "licenses", expected)
         need(packed["files"] == archives.inventory(tree), "negative test changed the installation")
         _save(work, "negative.json", negative)
-    with unavailable(root, work):
+    with unavailable(root, work, owner):
         with build_history.stage(history, "relink"):
-            _save(work, "replacement.json", _relink(tree, target, work, cache))
+            pair = prepare_relink(tree, target, work, cache, owner)
+            _save(work, "replacement.json", prove_relink(tree, target, work, pair, owner))
         runtime, transport = work / "runtime", work / "transport"
         with runtime_probe.observe() as operations:
             try:
                 with build_history.stage(history, "runtime"):
+                    owner.check()
                     runtime.mkdir()
                     result = runtime_probe.exercise(tree, runtime, targets.version(tag))
                 with build_history.stage(history, "transport"):
+                    owner.check()
                     transport.mkdir()
                     result.update(transport_probe.exercise(tree, transport, target))
             finally:
@@ -437,6 +454,7 @@ def exercise(root, tree, target, tag, expected):
             with build_history.stage(history, "linux-loader"):
                 import linux_probe
                 linux = work / "loader"
+                owner.check()
                 linux.mkdir()
                 result["linux"] = linux_probe.verify(tree, target, linux)
                 _run(sys.executable, "-IB", Path(__file__).with_name("idn.py"), "probe", tree,

@@ -282,6 +282,7 @@ def replacement_cases(values, row, active=None):
 
 def replacement_observations(work, target, original_plan):
     import replacement
+    import relink
     result = json.loads((work / "replacement.json").read_bytes())
     proof = work / "loader-evidence"
     observations, messages, subjects = {}, {}, {}
@@ -325,7 +326,7 @@ def replacement_observations(work, target, original_plan):
                   relink_inputs=dict(recipe=archives.digest(Path(__file__).with_name("rebuild.py")),
                     plan=archives.digest(program / "plan.json"), original_plan=archives.digest(original_plan),
                     map=archives.digest(program / "link.map"), binary=archives.digest(Path((program / "binary").read_text().strip())),
-                    provider=archives.digest(work / "relink/prefix/lib" / gmp.name(target))))
+                    provider=relink.provider(work / "relink", target)[1]["sha256"]))
     return values
 
 

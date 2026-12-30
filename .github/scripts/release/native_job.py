@@ -20,6 +20,7 @@ import archives
 import build_history
 import identity
 import intent
+import job_owner
 import package
 import review
 import retained
@@ -97,6 +98,10 @@ def _paths(source, directory, system, cpu, tag, cli):
 
 def adapter(step, source, directory, system, cpu, tag, cli):
     root, target = _paths(source, directory, system, cpu, tag, cli)
+    argv = _invocation(step, root, target, tag, directory)
+    lease = job_owner.Lease(root, step, argv)
+    owner = job_owner.Owner(root, lease.claim["scope"], lease.deadline, lease)
+    owner.require(())
     origin = checked_json(root / "origin.json")
     need(origin["tag"] == tag and origin["target"] == target and source == root / "source",
          "mixed package inputs")
@@ -105,6 +110,7 @@ def adapter(step, source, directory, system, cpu, tag, cli):
         need(archives.digest(source / name) == digest, "source snapshot changed")
     if step == "package":
         need(directory == root / "stage" and not directory.exists(), "wrong package stage")
+        owner.check()
         package.construct(root, target, tag, epoch)
     else:
         need(step == "verify" and directory == root / "verification/user's 50% relocated tree",
@@ -115,7 +121,10 @@ def adapter(step, source, directory, system, cpu, tag, cli):
         history.mkdir(mode=0o700)
         with build_history.stage(history, "inspect"):
             expected = package.inspect(root, directory, target, tag, epoch)
-        package.exercise(root, directory, target, tag, expected)
+        owner.check()
+        package.exercise(root, directory, target, tag, expected, owner)
+    owner.require(("substitute", "relink") if step == "verify" else ())
+    lease.complete()
 
 
 def _version(source, tag):
@@ -125,15 +134,19 @@ def _version(source, tag):
          "unexpected version output")
 
 
-def private_run(step, root, target, tag, destination, logs):
+def _invocation(step, root, target, tag, destination):
     spec = targets.TARGETS[target]
     helper = HERE.parent / (step + "-release-asset.sh")
-    args = ["/bin/bash", helper, root / "source", destination, spec.system, spec.machine, tag, "repoconductor"]
+    return ["/bin/bash", helper, root / "source", destination, spec.system, spec.machine, tag, "repoconductor"]
+
+
+def private_run(step, root, target, tag, destination, logs, owner):
+    args = _invocation(step, root, target, tag, destination)
     env = dict(PATH="/usr/bin:/bin:/usr/sbin:/sbin", PYTHON=str(Path(sys.executable).resolve()),
                HOME=str(logs), TMPDIR=str(logs), GIT_CONFIG_GLOBAL="/dev/null", GIT_CONFIG_NOSYSTEM="1",
                GIT_ALLOW_PROTOCOL="file", GIT_TERMINAL_PROMPT="0", PYTHONDONTWRITEBYTECODE="1",
                LC_ALL="en_US.UTF-8" if target=="macos-arm64" else "C.UTF-8")
-    package._run(*args, cwd=root, env=env, out=logs / (step + ".log"))
+    owner.run(step, args, root, logs / (step + ".log"), env)
 
 
 def _category(exc):
@@ -216,30 +229,44 @@ def execute(value, number, target, job, source, output):
     root = build_root(target)
     need(not os.path.lexists(root) and output.is_dir() and not any(output.iterdir()), "build path occupied")
     root.mkdir(mode=0o700)
-    owner = root.stat()
+    directory = root.stat()
 
     def owned():
         now = root.lstat()
         need(root.resolve(strict=True) == root and stat.S_IMODE(now.st_mode) == 0o700
-             and owner.st_uid == os.getuid() == now.st_uid and
-             (now.st_dev, now.st_ino) == (owner.st_dev, owner.st_ino), "wrong build owner")
+             and directory.st_uid == os.getuid() == now.st_uid and
+             (now.st_dev, now.st_ino) == (directory.st_dev, directory.st_ino), "wrong build owner")
 
     phase = "acquire"
+    owners = {}
+    deadline = time.monotonic() + job_owner.LIMIT
+
+    def settled():
+        owned()
+        for action, owner in owners.items():
+            owner.require((action,))
+
+    def invoke(destination):
+        settled()
+        need(phase not in owners, "repeated native action")
+        owner = job_owner.Owner(root, intent.digest(dict(run=run,job=job,target=target,phase=phase)), deadline)
+        owners[phase] = owner
+        private_run(phase, root, target, run["tag"], destination, logs, owner)
+        settled()
+
     try:
         owned()
         package.prepare(source, root, snap, target, run["tag"])
         logs = root / "logs"
         logs.mkdir(mode=0o700)
         phase = "package"
-        private_run(phase, root, target, run["tag"], root / "stage", logs)
-        owned()
+        invoke(root / "stage")
         phase = "extract"
         tree = package.unpack(root, target, run["tag"])
         package._save(root / "verification","scope.json",dict(run=run,job=job,target=target,
                       asset=archives.digest(root / "verification" / targets.asset(run["tag"],target))))
         phase = "verify"
-        private_run(phase, root, target, run["tag"], tree, logs)
-        owned()
+        invoke(tree)
         phase = "seal"
         need(review.checkout(source, run["source"], tree=run["tree"]) == snap, "source checkout changed")
         packed = checked_json(root / "packed.json")
@@ -253,6 +280,9 @@ def execute(value, number, target, job, source, output):
                         checked_tree=tree, pristine=root / "pristine")
         report_only = value["mode"] == "report"
         summary = _safe_summary(root, run, job, row)
+        settled()
+        need(owners.keys() == {"package", "verify"}, "missing adapter completion")
+        owners["verify"].idle()
         if not report_only:
             path = output / transfers.name(run, target)
             review.export(value, target, row["checks"],
@@ -260,16 +290,22 @@ def execute(value, number, target, job, source, output):
             summary["transfer"] = {"size":archives.size(path), "sha256":archives.digest(path)}
         else:
             need(not any(output.iterdir()), "forbidden report transfer")
-        return summary
     except BaseException as error:
-        # Keep detailed diagnostics private. This fixed vocabulary is the
-        # only failure report emitted by the job.
-        print("native-failure",identity.encode(diagnostics(root,target,phase,error)).decode().strip(),flush=True)
+        # A failed private job is never a license to delete a potentially
+        # active tree. Even the diagnostic reader needs a settled owner.
+        try:
+            settled()
+            report_failure = diagnostics(root,target,phase,error)
+        except BaseException:
+            report_failure = dict(target=target,phase=phase,failure=_category(type(error).__name__),
+                                  incomplete=True, reconciliation_required=True)
+        print("native-failure",identity.encode(report_failure).decode().strip(),flush=True)
         raise
-    finally:
-        owned()
-        shutil.rmtree(root)
-        need(not os.path.lexists(root), "private build not removed")
+    settled()
+    owners["verify"].idle()
+    shutil.rmtree(root)
+    need(not os.path.lexists(root), "private build not removed")
+    return summary
 
 
 def main():
