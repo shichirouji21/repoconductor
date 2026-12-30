@@ -34,7 +34,8 @@ def blocks(text, start):
 
 
 def identity(api, given):
-    """Refuses unless GitHub shows exactly the published objects. Returns the time of the publication."""
+    """Refuses unless GitHub shows exactly the published objects. Returns the time of the publication and the version of
+    the latest release, which is this one or a newer one."""
     tag, base = f"v{given.version}", f"repos/{given.repository}"
     ref = api(f"{base}/git/ref/tags/{tag}")["object"]
     need((ref["type"], ref["sha"]) == ("tag", given.tag_object), f"the tag is {ref} and not the published object")
@@ -43,9 +44,12 @@ def identity(api, given):
     release = api(f"{base}/releases/{given.release}")
     need((release["id"], release["draft"], release["prerelease"], release["tag_name"]) == (given.release, False, False, tag), "this is not the public release")
     need(sorted(item["name"] for item in release["assets"]) == publish.FILES, f"the release has the files {[item['name'] for item in release['assets']]}")
-    need(api(f"{base}/releases/latest")["id"] == given.release, "another release is the latest one")
+    latest = api(f"{base}/releases/latest")
+    numbers = [re.fullmatch(r"v(\d+)\.(\d+)\.(\d+)", name) for name in (latest["tag_name"], tag)]
+    need(latest["id"] == given.release or numbers[0] and [*map(int, numbers[0].groups())] > [*map(int, numbers[1].groups())],
+         f"the latest release is {latest['tag_name']}")
     need(api(f"{base}/releases/tags/{tag}")["id"] == given.release, "the tag leads to another release")
-    return datetime.datetime.strptime(release["published_at"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=datetime.timezone.utc)
+    return datetime.datetime.strptime(release["published_at"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=datetime.timezone.utc), latest["tag_name"][1:]
 
 
 def without_version(status, installed, version, said, tool, published, now):
@@ -112,7 +116,7 @@ class Public(verify.Verification):
         need(status == 0, f"the documented installation by hand ended with status {status}: {self.read('manual')[-800:]}")
         self.installed("by hand", self.place / f"home/.local/opt/repoconductor-{self.given.version}")
 
-    def mise(self, published):
+    def mise(self, published, latest):
         pin, client = components()["mise"], self.place / "bin/mise"
         self.fetch(f"https://github.com/jdx/mise/releases/download/v{pin['version']}/mise-v{pin['version']}-{self.target}", client)
         need(sha256(client) == pin["sha256"][self.target], "mise is not the pinned file")
@@ -131,6 +135,9 @@ class Public(verify.Verification):
         need(status == 0, f"the documented command with a version ended with status {status}: {self.read('mise-exact')[-800:]}")
         program = pathlib.Path(self.ask("mise", "which", "repoconductor", env=env, cwd=place)).resolve()
         self.installed("mise", program.parent.parent)
+        if latest != self.given.version:  # the command is about that one now, and nothing here can judge it
+            self.record["mise without a version"] = f"superseded by {latest}"
+            return
         place, env = home("mise-latest")
         status = self.shell(self.documented(f"mise use -g github:{DOCUMENTED}\n"), place, "mise-latest", env)
         said, listing = self.read("mise-latest"), json.loads(self.ask("mise", "ls", "--json", env=env, cwd=place))
@@ -145,10 +152,10 @@ class Public(verify.Verification):
         head = run("git", "rev-parse", "HEAD", cwd=ROOT).strip()
         need(head == self.given.check_commit == os.environ.get("GITHUB_SHA", head), f"this check is from {head} and not from the reviewed {self.given.check_commit}")
         self.record["identities"] = {name: str(value) for name, value in vars(self.given).items() if name != "evidence"}
-        published = identity(self.api, self.given)
+        known = identity(self.api, self.given)
         self.manual()
-        self.mise(published)
-        need(identity(self.api, self.given) == published, "the release changed during the check")
+        self.mise(*known)
+        need(identity(self.api, self.given) == known, "the release changed during the check")
 
     def close(self):
         checked = super().close()

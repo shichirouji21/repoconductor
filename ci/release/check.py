@@ -34,8 +34,12 @@ import session  # noqa: E402
 import verify  # noqa: E402
 
 PROGRAM = "bin/repoconductor"
-# What the loader may take from the system. These are part of every macOS since 11.
-SYSTEM = {"macos-arm64": {"/usr/lib/libSystem.B.dylib", "/usr/lib/libiconv.2.dylib", "/usr/lib/libcharset.1.dylib", "/usr/lib/libffi.dylib"}}
+# What the loader may take from the system. The first are part of every macOS since 11, the others are glibc itself.
+SYSTEM = {"macos-arm64": {"/usr/lib/libSystem.B.dylib", "/usr/lib/libiconv.2.dylib", "/usr/lib/libcharset.1.dylib", "/usr/lib/libffi.dylib"},
+          "linux-arm64": {"libc.so.6", "libm.so.6", "ld-linux-aarch64.so.1"}, "linux-x64": {"libc.so.6", "libm.so.6", "ld-linux-x86-64.so.2"}}
+LOADER = {"linux-arm64": "/lib/ld-linux-aarch64.so.1", "linux-x64": "/lib64/ld-linux-x86-64.so.2"}
+# No file may demand a later glibc. This is the one of the system that builds and tests the archives.
+GLIBC = "2.39"
 CPU = {"macos-arm64": "darwin-aarch64", "linux-arm64": "linux-aarch64", "linux-x64": "linux-x86_64"}
 # Where build machines keep their files. /usr/local/share is a default of the directory library and no such place.
 FOREIGN = re.compile(rb"/(?:(?:Users|home|root|private|nix/store|opt|var/folders|tmp|Volumes|Applications|Library/Developer|builds|__w|github)/"
@@ -105,7 +109,7 @@ class Check(verify.Verification):
     def __init__(self, given):
         given.evidence.mkdir()
         self.build = dict(line.split(" ", 1) for line in (given.out / "record/build.txt").read_text().splitlines()[:7])
-        super().__init__(verify.arguments(["--total-limit=3000", *(["--keep"] if given.keep else [])]))
+        super().__init__(verify.arguments(["--total-limit=2100", *(["--keep"] if given.keep else [])]))
         self.archive, self.out, self.sources, self.evidence = given.archive, given.out, given.sources, given.evidence
         self.target, self.read_sources, self.part = native(), {}, given.part
 
@@ -127,14 +131,13 @@ class Check(verify.Verification):
     def binaries(self, tree):
         """What the two files are, what they ask the loader for, and where GMP's functions are."""
         program, library = tree / PROGRAM, tree / "lib" / LIBRARY[self.target]
-        said = []
         for path in (program, library):
             data = path.read_bytes()
             need(verify.binary_target(data[:20]) == CPU[self.target], f"{path.name} is for {verify.binary_target(data[:20])} and not {CPU[self.target]}")
             foreign = {place.decode() for place in re.findall(re.escape(self.build["private"]).encode() + rb"[\x21-\x7e]*", data)} | \
                 {match[0].decode() for match in FOREIGN.finditer(data)}
             need(not foreign, f"{path.name} contains paths of another machine: {sorted(foreign)[:5]}")
-        return "\n".join(said + self.macho(program, library))
+        return "\n".join(self.macho(program, library) if self.target == "macos-arm64" else self.elf(program, library))
 
     def macho(self, program, library):
         name, said = f"@loader_path/../lib/{library.name}", []
@@ -165,14 +168,47 @@ class Check(verify.Verification):
         return said + [f"{len(imported)} functions from {library.name}: {' '.join(sorted(imported))}", "undefined:"] + \
             [line.strip() for line in symbols if "(undefined)" in line]
 
+    def elf(self, program, library):
+        """The same for Linux, from readelf and nm."""
+        symbols, said = self.tool("nm", program).splitlines(), []
+        need(any(line.endswith(" T hs_main") for line in symbols), "the program has no symbols that could show an embedded library")
+        own = [line for line in symbols if re.search(r" [^Uw] __gmp\w*$", line)]
+        need(not own, f"the program contains GMP itself: {len(own)} symbols, such as {own[:1]}")
+        need(re.findall(r"program interpreter: (.*)\]", self.tool("readelf", "-lW", program)) == [LOADER[self.target]], "the program asks for another loader")
+
+        def undefined(path):
+            """What a file takes from others. Everything of glibc has a version, so what has none is GMP's or is missing."""
+            names = [line.split()[-1] for line in self.tool("nm", "-D", path).splitlines() if re.match(r" +U ", line)]
+            return names, {name for name in names if "@" not in name}
+        for path in (program, library):
+            entries = re.findall(r"^ *0x[0-9a-f]+ \((\w+)\) +.*\[(.*)\]$", self.tool("readelf", "-dW", path), re.M)
+            asked, wanted = [name for kind, name in entries if kind == "NEEDED"], [library.name] if path == program else []
+            other = [name for name in asked if name not in SYSTEM[self.target] and name not in wanted]
+            need(not other, f"{path.name} asks the loader for {other}")
+            need(set(wanted) <= set(asked), f"{path.name} does not ask for the library in the archive")
+            # RPATH and not RUNPATH: only that comes before LD_LIBRARY_PATH.
+            rest = [entry for entry in entries if entry[0] != "NEEDED"]
+            need(rest == ([("RPATH", "$ORIGIN/../lib")] if path == program else [("SONAME", library.name)]), f"{path.name} tells the loader {rest}")
+            demanded = set(re.findall(r" Name: (\S+) ", self.tool("readelf", "-VW", path).partition("Version needs section")[2]))
+            strange = sorted(name for name in demanded if not re.fullmatch(r"GLIBC_\d+(\.\d+)+", name))
+            need(demanded and not strange, f"{path.name} demands {strange or 'no version of glibc'}")
+            highest = max(([*map(int, name[6:].split("."))], name) for name in demanded)
+            need(highest[0] <= [*map(int, GLIBC.split("."))], f"{path.name} demands {highest[1]} and not at most {GLIBC}")
+            said.append(f"{path.name}: {highest[1]}, loads {asked}, demands {sorted(demanded)}")
+        exported = {line.split()[-1] for line in self.tool("nm", "-D", "--defined-only", library).splitlines() if line}
+        (names, imported), missing = undefined(program), undefined(library)[1]
+        need(imported and imported <= exported, f"GMP functions that the library lacks: {sorted(imported - exported) or 'none is imported'}")
+        need(not missing, f"{library.name} lacks {sorted(missing)[:5]}")
+        return said + [f"{len(imported)} functions from {library.name}: {' '.join(sorted(imported))}", "undefined:", *names]
+
     def notices(self, tree, reviewed=None):
         return check_notices.check(tree, self.sources, self.out / "record", self.target, reviewed, self.read_sources)
 
     def loaded(self, program, expected=None):
         """The program's answer to --version, and the GMP library that the loader reports."""
-        status, out, err = self.answer(program, "--version", env={**self.clean, "DYLD_PRINT_LIBRARIES": "1"})
+        status, out, err = self.answer(program, "--version", env={**self.clean, "DYLD_PRINT_LIBRARIES": "1", "LD_DEBUG": "libs"})
         need((status, out) == (0, f"repoconductor {expected or self.build['version']}\n"), f"--version: status {status}, {out!r}, {err[-500:]!r}")
-        return re.findall(r"^dyld\[\d+\]: <\S+> (/.*libgmp.*)$", err, re.M), err
+        return re.findall(r"^(?:dyld\[\d+\]: <\S+>| +\d+:\tcalling init:) (/.*libgmp.*)$", err, re.M), err
 
     def replacement(self, tree):
         """Follows the shell commands in the archive's own README, with a change to GMP that can be seen."""
@@ -314,6 +350,14 @@ class Check(verify.Verification):
                     file.seek(at)
                     file.write(data)
             return change
+
+        def swapped(old, new):
+            """Another name of the same length in the place of one, so that nothing else in the file moves."""
+            def change(program):
+                data = program.read_bytes()
+                need(len(old) == len(new) and data.count(b"\0" + old + b"\0") == 1, f"{old} is not there once")
+                program.write_bytes(data.replace(b"\0" + old + b"\0", b"\0" + new + b"\0"))
+            return change
         changed(lambda program: None)
         for name_, reason, change in (
                 ("loader path beside the library", r"asks the loader for \['@loader_path/../lib64/", renamed(name.replace("/lib/", "/lib64/"))),
@@ -322,7 +366,11 @@ class Check(verify.Verification):
                 ("another processor", "is for darwin-x86_64 and not", patched(4, bytes([7, 0, 0, 1]))),
                 ("GMP inside the program", "the program contains GMP itself: ", lambda program: shutil.copyfile(self.out / "embedded-gmp", program)),
                 ("GMP inside the program without its symbols", "has no symbols that could show", stripped),
-                ("broken signature", "codesign ended with status", patched(4 << 20, b"changed"))):
+                ("broken signature", "codesign ended with status", patched(4 << 20, b"changed"))) if self.target == "macos-arm64" else (
+                ("loader path beside the library", r"tells the loader \[\('RPATH', '\$ORIGIN/../lab'\)\]", swapped(b"$ORIGIN/../lib", b"$ORIGIN/../lab")),
+                ("absolute library path", r"asks the loader for \['/usr/lib/gmp'\]", swapped(b"libgmp.so.10", b"/usr/lib/gmp")),
+                ("another processor", r"is for linux-\w+ and not", patched(18, bytes([62 if self.target == "linux-arm64" else 183]))),
+                ("a program without symbols", "has no symbols that could show", lambda program: self.tool("strip", program))):
             self.refused(name_, reason, changed, change)
         self.refused("another version", "--version: status 0", self.loaded, tree / PROGRAM, "9.9.9")
 
@@ -381,6 +429,10 @@ class Check(verify.Verification):
                 ("a credit missing from list and archive", r"ghc-internal: the archive lacks the credit of \S*OldList.hs", rewritten, without_credit),
                 ("the generator's library missing from list and archive", "missing: licenses/packages/happy-lib-2.1.7/LICENSE", rewritten,
                  lambda reviewed: reviewed["generators"].pop("happy-lib")),
+                *(() if self.target == "macos-arm64" else (
+                    ("a start file that nobody reviewed", "nobody reviewed crtbegin", rewritten, lambda reviewed: reviewed["runtime"]["gcc"]["objects"].pop(0)),
+                    ("another C library than the reviewed one", "the review is about glibc 2.38", rewritten, lambda reviewed: reviewed["runtime"]["glibc"].update(version="2.38")),
+                    ("libffi missing from list and archive", "missing: licenses/packages/libffi-3.4.6/LICENSE", rewritten, lambda reviewed: reviewed["packages"].pop("libffi")))),
                 ("a changed source pin", "ghc-9.10.3-src.tar.xz is missing or not the reviewed file", changed, None)):
             if change is None:
                 reviewed = components()

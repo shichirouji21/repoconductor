@@ -13,6 +13,7 @@ needs no text, which text answers a named origin, and the name of that text's li
 still has to be in the archive."""
 
 import collections
+import io
 import json
 import posixpath
 import re
@@ -123,7 +124,7 @@ def statements(text):
 def files_of(archive):
     """The files of a source archive by name; a link counts as the file it names. Of GHC only what can reach a program."""
     files, links = {}, []
-    with tarfile.open(archive) as tar:
+    with tarfile.open(fileobj=io.BytesIO(archive)) if isinstance(archive, bytes) else tarfile.open(archive) as tar:
         for member in tar:
             if not member.name.startswith(GHC) or re.match(rf"{GHC}/(LICENSE$|rts/|libraries/|libffi-tarballs/)", member.name):
                 if member.isfile():
@@ -166,8 +167,32 @@ def linked(record, target):
     return [re.fullmatch(r"(?:(.*\.a)(?:\[\d+\])?\((.*)\)|(.*))", name).groups(default="") for name in names]
 
 
+def owners(units, inputs, packages, reviewed):
+    """Everything that the linker took into the program has an owner: this build, a unit of Cabal's plan, or a reviewed
+    work that Cabal does not see. Returns the names of the last, with what was found and what is wrong."""
+    known = {f"libHS{name}{'_thr' if name.startswith('rts-') else ''}.a" for name in units}
+    used, said, problems = set(), [], []
+    for item, path in sorted({(f"{(library or alone).rpartition('/')[2]}{f'({member})' if member else ''}", library or alone) for library, member, alone in inputs}):
+        name = path.rpartition("/")[2]
+        if name in known:
+            said += [f"static library {name}"] if item == name or f"static library {name}" not in said else []
+        # The program's own objects, and shared libraries, which the check of the binaries lists.
+        elif not re.search(r"/repoconductor-tmp/.+\.o$|/ghc\d+_\d+/ghc_\d+\.o$|\.(so(\.[\d.]+)?|tbd|dylib)$|^linker (synthesized|stubs)$", path):
+            who = next((who for who, entry in reviewed.items() if any(re.fullmatch(rule, item) for rule in entry["objects"])), None)
+            package, version = packages.get(path, ("", ""))
+            said.append(f"{who}: {item} {package} {version}".rstrip())
+            if not who:
+                problems.append(f"nobody reviewed {item}, which the linker read")
+                continue
+            used.add(who)
+            wanted = reviewed[who].get("version")
+            if wanted and version.rpartition(":")[2].partition("-")[0] != wanted:
+                problems.append(f"{item} is from {package or 'an unknown package'} {version} and the review is about {who} {wanted}")
+    return used, said, problems
+
+
 class Notices:
-    def __init__(self, tree, sources, plan, record, target, reviewed=None, read=None):
+    def __init__(self, tree, sources, plan, record, target, reviewed=None, read=None, packages=None):
         self.place, self.sources, self.target = tree / "licenses", sources, target
         self.reviewed = reviewed or components()
         self.problems, self.expected, self.rows, self.said = [], {}, {}, []
@@ -176,14 +201,17 @@ class Notices:
         libraries, tools = closure(plan)
         inputs = linked(record, target)
         self.objects = [" ".join(parts) for parts in inputs]
-        self.libraries(libraries, inputs)
+        self.beside, said, problems = owners(libraries, inputs, packages or {}, self.reviewed["runtime"])
+        self.said += said
+        self.problems += problems
         self.used = collections.defaultdict(set)  # the terms of an origin, and the packages that need them
         found = {unit["pkg-name"]: self.package(unit, "a library of the program") for unit in libraries.values()}
         found.update({name: self.package(unit, "generated a part of the TOML reader") for name, unit in tools.items()})
+        found.update({name: self.nested(name) for name in self.beside if "file" not in self.reviewed["runtime"][name]})
         self.search(found)
         self.others()
         self.compare()
-        self.said.insert(0, f"{len(found) - len(tools)} libraries, {len(tools)} packages of generators, {len(inputs)} linker inputs, {len(self.actual)} files")
+        self.said.insert(0, f"{len(libraries)} libraries, {len(tools)} packages of generators, {len(inputs)} linker inputs, {len(self.actual)} files")
 
     def source(self, name):
         path = pinned(self.sources, name, self.reviewed)
@@ -191,15 +219,17 @@ class Notices:
             self.read[name] = files_of(path)
         return self.read[name]
 
-    def libraries(self, units, inputs):
-        """Every static library that the linker read belongs to a unit of the plan or is a reviewed one."""
-        known = {f"libHS{name}{'_thr' if name.startswith('rts-') else ''}.a" for name in units}
-        reviewed = self.reviewed["static libraries"].get(self.target, {})
-        for name in sorted({path.rpartition("/")[2] for path, _, _ in inputs if path} |
-                           {path.rpartition("/")[2] for _, _, path in inputs if path.endswith(".a")}):
-            self.said.append(f"static library {name}")
-            if name not in known and name not in reviewed:
-                self.problems.append(f"static library without an owner: {name}")
+    def nested(self, name):
+        """A library whose source archive lies inside GHC's. It has no description for Cabal; the file's name has the version."""
+        ghc = self.source(GHC + "-src.tar.xz")
+        (path, version), = [(path, match[1]) for path in ghc for match in [re.fullmatch(rf"{GHC}/{name}-tarballs/{name}-([\d.]+)\.tar\.gz", path)] if match]
+        if path not in self.read:
+            self.read[path] = files_of(ghc[path])
+        root, home = f"{name}-{version}/", f"packages/{name}-{version}/"
+        text = self.expected[home + "LICENSE"] = self.read[path][root + "LICENSE"]
+        licence = "MIT" if "permission is hereby granted free of charge" in words(text.decode()) else "unknown"
+        self.rows[name] = (name, version, licence, home + "LICENSE", "a library of the program")
+        return home, words(text.decode()), {item[len(root):]: data for item, data in self.read[path].items() if item.startswith(root) and item != root + "LICENSE"}
 
     def package(self, unit, role):
         """A package's files, and what its own description says about its version and its licence file."""
@@ -234,8 +264,10 @@ class Notices:
     def search(self, packages):
         """Compares every statement in the packages' sources with the archive and the reviewed list, and back."""
         accounted = self.reviewed["accounted"]
-        unused = {rule[0] for rule in accounted["passed over"]}
-        unused |= {(name, text) for part in ("prose", "origins") for name, texts in accounted[part].items() for text in texts}
+        # Of the works that only another platform's program contains, nothing can be found here.
+        elsewhere = {name for name, entry in self.reviewed["packages"].items() if self.target not in entry.get("targets", [self.target])}
+        unused = {rule[0] for rule in accounted["passed over"] if not any(rule[0].startswith(f"^{name}/") for name in elsewhere)}
+        unused |= {(name, text) for part in ("prose", "origins") for name, texts in accounted[part].items() if name not in elsewhere for text in texts}
         counts = collections.Counter()
         for entry in accounted["found by reading"]:
             name, path, at = entry["package"], entry["path"], entry["line"]
@@ -322,11 +354,17 @@ class Notices:
         self.expected["gmp-6.3.0/gmp-6.3.0.tar.xz"] = pinned(self.sources, "gmp-6.3.0.tar.xz", self.reviewed).read_bytes()
         self.expected["gmp-6.3.0/build-gmp.sh"] = (HERE / "build-gmp.sh").read_bytes()
         rows.append(("GMP", "6.3.0", "LGPL-3.0-or-later", "gmp-6.3.0/COPYING.LESSERv3", f"lib/{LIBRARY[self.target]}"))
+        note = ""
+        for name, entry in sorted((name, self.reviewed["runtime"][name]) for name in self.beside if "file" in self.reviewed["runtime"][name]):
+            path = f"runtime/{name}-{entry['version']}/{entry['file']}"
+            self.expected[path] = pinned(self.sources, entry["source"], self.reviewed).read_bytes()
+            rows.append((entry["name"], entry["version"], entry["licence"], path, "added by the C compiler"))
+            note = self.reviewed["runtime note"] + "\n\n"
         unsettled = [f"- {name}: {said}\n" for name, texts in sorted(self.reviewed["accounted"]["origins"].items())
                      for said, entry in texts.items() if entry.get("open")]
         table = ["| " + " | ".join(row) + " |\n" for row in rows]
         self.expected["README.md"] = (HERE / "NOTICE.md").read_text().replace("LIBRARY", LIBRARY[self.target]) \
-            .replace("OPEN\n", "".join(unsettled)).replace("TABLE\n", "".join(table)).encode()
+            .replace("RUNTIME\n", note).replace("OPEN\n", "".join(unsettled)).replace("TABLE\n", "".join(table)).encode()
 
     def compare(self):
         for name in sorted(self.expected.keys() | self.actual.keys()):
@@ -343,6 +381,7 @@ class Notices:
 def check(tree, sources, record, target, reviewed=None, read=None):
     """The observations, one line each. Refuses with every problem that was found."""
     plan = json.loads((record / "plan.json").read_text())
-    found = Notices(tree, sources, plan, (record / "link.map").read_text(errors="replace"), target, reviewed, read)
+    packages = {path: (package, version) for path, package, version in map(str.split, (record / "runtime.txt").read_text().splitlines())}
+    found = Notices(tree, sources, plan, (record / "link.map").read_text(errors="replace"), target, reviewed, read, packages)
     need(not found.problems, "notices:\n  " + "\n  ".join(found.problems))
     return found.said

@@ -62,6 +62,10 @@
    "url": "https://hackage-content.haskell.org/package/filepath-1.4.2.2/src/LICENSE",
    "sha256": "ab5d673bec862e824a264b00113a4ba4fe3edfd303fa7175da85d4e1c7e595cd"
   },
+  "gcc-13.3.0-COPYING.RUNTIME": {
+   "url": "https://raw.githubusercontent.com/gcc-mirror/gcc/b71f1de6e9cf7181a288c0f39f9b1ef6580cf5c8/COPYING.RUNTIME",
+   "sha256": "9d6b43ce4d8de0c878bf16b54d8e7a10d9bd42b75178153e3af6a815bdc90f74"
+  },
   "ghc-9.10.3-aarch64-apple-darwin.tar.xz": {
    "url": "https://downloads.haskell.org/ghc/9.10.3/ghc-9.10.3-aarch64-apple-darwin.tar.xz",
    "sha256": "9f50ddd87be5cb994c719402778d6c7fdd341934fd4fbc0fcc3ecb40d49f860c",
@@ -83,6 +87,10 @@
    "sha256": "b6200c32a56f26f5d2ff77c92481a47a53bb3d43cbc82b59a997aed2ad5fd937",
    "target": "linux-x64",
    "tool": true
+  },
+  "glibc-2.39-COPYING.LIB": {
+   "url": "https://raw.githubusercontent.com/bminor/glibc/ef321e23c20eebc6d6fb4044425c00e6df27b05f/COPYING.LIB",
+   "sha256": "dc626520dcd53a22f727af3ee42c770e56c97a64fe3adb063799d8ab032fe551"
   },
   "gmp-6.3.0.tar.xz": {
    "url": "https://mirrors.dotsrc.org/gnu/gmp/gmp-6.3.0.tar.xz",
@@ -558,6 +566,127 @@
      [
       1,
       34
+     ]
+    ]
+   }
+  },
+  "libffi": {
+   "version": "3.4.6",
+   "licence": "MIT",
+   "source": "ghc-9.10.3-src.tar.xz",
+   "nested": "ghc-9.10.3/libffi-tarballs/libffi-3.4.6.tar.gz",
+   "notice": "libffi-3.4.6/LICENSE",
+   "targets": [
+    "linux-arm64",
+    "linux-x64"
+   ],
+   "credits": [
+    "This is a version (aka dlmalloc) of malloc/free/realloc written by Doug Lea and released to the public domain, as explained at http://creativecommons.org/licenses/publicdomain. Send questions,",
+    "Doug Lea and released to the public domain, as explained at http://creativecommons.org/licenses/publicdomain. Send questions, comments, complaints, performance data, etc to dl@cs.oswego.edu",
+    "Add linux mremap support code from HJ Liu",
+    "courtesy of Wolfram Gloger (Gloger@lrz.uni-muenchen.de)."
+   ],
+   "passages": {
+    "include/ffi.h.in": [
+     [
+      1,
+      26
+     ]
+    ],
+    "include/ffi_cfi.h": [
+     [
+      1,
+      26
+     ]
+    ],
+    "include/ffi_common.h": [
+     [
+      1,
+      29
+     ]
+    ],
+    "include/tramp.h": [
+     [
+      1,
+      26
+     ]
+    ],
+    "src/aarch64/ffi.c": [
+     [
+      1,
+      20
+     ]
+    ],
+    "src/aarch64/ffitarget.h": [
+     [
+      1,
+      20
+     ]
+    ],
+    "src/aarch64/sysv.S": [
+     [
+      1,
+      20
+     ]
+    ],
+    "src/closures.c": [
+     [
+      1,
+      28
+     ]
+    ],
+    "src/java_raw_api.c": [
+     [
+      1,
+      30
+     ]
+    ],
+    "src/prep_cif.c": [
+     [
+      1,
+      25
+     ]
+    ],
+    "src/raw_api.c": [
+     [
+      1,
+      25
+     ]
+    ],
+    "src/tramp.c": [
+     [
+      1,
+      27
+     ]
+    ],
+    "src/types.c": [
+     [
+      1,
+      25
+     ]
+    ],
+    "src/x86/ffi64.c": [
+     [
+      1,
+      28
+     ]
+    ],
+    "src/x86/ffitarget.h": [
+     [
+      1,
+      28
+     ]
+    ],
+    "src/x86/ffiw64.c": [
+     [
+      1,
+      26
+     ]
+    ],
+    "src/x86/unix64.S": [
+     [
+      1,
+      27
      ]
     ]
    }
@@ -1108,6 +1237,18 @@
     "the generator itself; only its template enters the program"
    ],
    [
+    "^libffi/src/(?!aarch64/|x86/)[^/]+/",
+    "for other processors"
+   ],
+   [
+    "^libffi/src/(aarch64/win64_armasm\\.S|x86/(ffi\\.c|sysv(_intel)?\\.S|win64_intel\\.S)|debug\\.c)$",
+    "for other systems, or only in a build for debugging"
+   ],
+   [
+    "^libffi/(m4|msvc_build)/|^libffi/(acinclude\\.m4|compile|configure\\.host|depcomp|ltmain\\.sh|make_sunver\\.pl|mdate-sh|missing|msvcc\\.sh|texinfo\\.tex|libtool-version|libtool-ldflags|fficonfig\\.h\\.in|generate-darwin-source-and-headers\\.py|LICENSE-BUILDTOOLS|.*Makefile\\.(am|in)|.*\\.(pc|map)\\.in)$",
+    "configures or builds the library and leaves nothing in it"
+   ],
+   [
     "^text/simdutf/",
     "GHC builds its text library without this code",
     "simdutf"
@@ -1191,6 +1332,11 @@
     "Classic 64-bit adaptation of XXH32. Just as simple, and runs well on most 64-bit systems (but _not_ 32-bit systems).",
     "It will generate a proper high entropy secret derived from the blob of bytes.",
     "Credit to RedSpah for noticing this bug."
+   ],
+   "libffi": [
+    "library containing a malloc that is based on some version of this malloc (for example in linux). You might still want to use the one in this file to customize settings or to avoid overheads associated",
+    "program, consider instead using ptmalloc, which is derived from a version of this malloc. (See http://www.malloc.de).",
+    "Given a pointer to a chunk (which can be derived trivially from the payload pointer) we can, in O(1) time, find out whether the adjacent chunks are free, and if so, unlink them from the lists that they"
    ],
    "mtl": [
     "[Useful for:] Monads can be derived from monad transformers applied to the 'Identity' monad."
@@ -1510,6 +1656,17 @@
      "why": "a mixing step named after its author"
     }
    },
+   "libffi": {
+    "This is a version (aka dlmalloc) of malloc/free/realloc written by Doug Lea and released to the public domain, as explained at http://creativecommons.org/licenses/publicdomain. Send questions,": {
+     "why": "in the public domain, as the passage says"
+    },
+    "Add linux mremap support code from HJ Liu": {
+     "why": "contributed to the file itself"
+    },
+    "courtesy of Wolfram Gloger (Gloger@lrz.uni-muenchen.de).": {
+     "why": "contributed to the file itself"
+    }
+   },
    "mtl": {
     "inspired by the Haskell Monad Template Library from Andy Gill (<http://web.cecs.pdx.edu/~andy/>)": {
      "why": "the package’s own history"
@@ -1710,7 +1867,6 @@
    }
   }
  },
- "static libraries": {},
  "mise": {
   "version": "2026.12.16",
   "sha256": {
@@ -1718,5 +1874,40 @@
    "linux-x64": "18b1203efc742337a38bac69d0ad0e083ac1209c1f0f5ba63d69cce79d5cc3c5",
    "macos-arm64": "a1dfc4c8035be4b7d49f7c059cc5a665c218076b190fd05bec1965667d598eea"
   }
- }
+ },
+ "runtime": {
+  "libffi": {
+   "objects": [
+    "libCffi_thr\\.a(\\((prep_cif|types|raw_api|java_raw_api|closures|tramp|ffi|sysv|ffi64|unix64|ffiw64|win64)\\.o\\))?"
+   ]
+  },
+  "glibc": {
+   "name": "GNU C Library, start files",
+   "version": "2.39",
+   "licence": "LGPL-2.1-or-later, most files with an exception for linking",
+   "source": "glibc-2.39-COPYING.LIB",
+   "file": "COPYING.LIB",
+   "objects": [
+    "S?crt1\\.o",
+    "crt[in]\\.o",
+    "libc_nonshared\\.a(\\((atexit|at_quick_exit|stack_chk_fail_local|pthread_atfork)\\.oS\\))?",
+    "lib(pthread|dl|rt|util)\\.a"
+   ],
+   "why": "start.S, crti.S, crtn.S, abi-note.c, atexit.c, at_quick_exit.c, stack_chk_fail_local.c and pthread_atfork.c allow linking without restriction; init.c and static-reloc.c do not say so. libpthread.a, libdl.a, librt.a and libutil.a are empty. Read in glibc-2.39.tar.xz, sha256 f77bd47cf8170c57365ae7bf86696c118adb3b120d3259c64c502d3dc1e2d926. The patches of Ubuntu 2.39-0ubuntu8.14 do not touch these files, compared by hand on 2026-12-30."
+  },
+  "gcc": {
+   "name": "GCC, start files and support functions",
+   "version": "13.3.0",
+   "licence": "GPL-3.0-or-later WITH GCC-exception-3.1",
+   "source": "gcc-13.3.0-COPYING.RUNTIME",
+   "file": "COPYING.RUNTIME",
+   "objects": [
+    "crt(begin|end)S?\\.o",
+    "libgcc(_eh)?\\.a",
+    "libgcc\\.a\\((lse-init|(cas|swp|ldadd|ldclr|ldeor|ldset)_\\d+_\\d|_clear_cache|sync-cache|_udivdi3|_umoddi3)\\.o\\)"
+   ],
+   "why": "crtstuff.c, libgcc2.c, and for ARM64 lse.S, lse-init.c and sync-cache.c name the exception. Read in the source of GCC 13.3.0. The patches of Ubuntu 13.3.0-6ubuntu2~24.04.2 to such files are for Itanium only, compared by hand on 2026-12-30."
+  }
+ },
+ "runtime note": "## What the C compiler adds\n\nOn Linux the C compiler puts small files of its own and of the GNU C Library into every program: the code that starts it, and a few functions for the processor. GCC's exception and that of the C library allow you to pass on the result under other terms. The GPL, to which GCC's exception belongs, is in `gmp-6.3.0/COPYINGv3`.\n\nTwo source files of the GNU C Library 2.39 that can be part of its start files state no such exception and are under the LGPL 2.1 or later: `csu/init.c`, which is one constant, and `csu/static-reloc.c`, which is one empty function. The source is at https://ftp.gnu.org/gnu/glibc/glibc-2.39.tar.xz."
 }

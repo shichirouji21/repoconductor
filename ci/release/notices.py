@@ -4,10 +4,12 @@ licenses/README.md             what the archive contains, under which terms, and
 licenses/repoconductor/        this project's licence
 licenses/packages/NAME-VERSION/  a library's own licence file, and CREDITS.txt with the other statements in its sources
 licenses/origins/NAME-VERSION/ the terms of a project that some of those statements name
+licenses/runtime/              the terms of what the C compiler adds to every program on Linux
 licenses/gmp-6.3.0/            GMP's licences, complete source, and how to build and replace it
 
 check_notices.py verifies the result. It shares no code with this file and reads the statements from the sources."""
 
+import io
 import shutil
 import tarfile
 
@@ -16,10 +18,11 @@ from common import CREDITS, HERE, LIBRARY, ROOT, need, pinned
 GMP = "gmp-6.3.0"
 
 
-def members(sources, archive, names):
-    """The bytes of some files of a pinned source, read in one pass; a link leads to the file it names."""
+def members(sources, archive, names, nested=None):
+    """The bytes of some files of a pinned source, or of an archive inside it; a link leads to the file it names."""
     found, links = {}, {}
-    with tarfile.open(pinned(sources, archive)) as tar:
+    data = members(sources, archive, [nested])[nested] if nested else pinned(sources, archive).read_bytes()
+    with tarfile.open(fileobj=io.BytesIO(data)) as tar:
         for member in tar:
             if member.name in names and member.isfile():
                 found[member.name] = tar.extractfile(member).read()
@@ -43,18 +46,19 @@ def write(manifest, sources, target, place):
         with open(path, "xb") as out:
             out.write(data)
 
-    libraries = {**manifest["packages"], **manifest["generators"]}
+    libraries = {name: entry for name, entry in {**manifest["packages"], **manifest["generators"]}.items() if target in entry.get("targets", [target])}
     wanted = {}
     for name, entry in libraries.items():
-        root = package_root(name, entry["notice"])
-        wanted.setdefault(entry.get("notice in", entry["source"]), set()).add(entry["notice"])
-        wanted.setdefault(entry["source"], set()).update(root + path for path in (*entry.get("files", ()), *entry.get("passages", ())))
-    read = {archive: members(sources, archive, names) for archive, names in wanted.items() if names}
+        root, nested = package_root(name, entry["notice"]), entry.get("nested")
+        wanted.setdefault((entry.get("notice in", entry["source"]), nested), set()).add(entry["notice"])
+        wanted.setdefault((entry["source"], nested), set()).update(root + path for path in (*entry.get("files", ()), *entry.get("passages", ())))
+    read = {(archive, nested): members(sources, archive, names, nested) for (archive, nested), names in wanted.items() if names}
     rows = [("RepoConductor", "", "BSD-2-Clause", "repoconductor/LICENSE", "the program")]
     put("repoconductor/LICENSE", (ROOT / "LICENSE").read_bytes())
     for name, entry in sorted(libraries.items()):
-        root, texts, home = package_root(name, entry["notice"]), read.get(entry["source"], {}), f"packages/{name}-{entry['version']}/"
-        put(home + entry["notice"].rpartition("/")[2], read[entry.get("notice in", entry["source"])][entry["notice"]])
+        root, home, nested = package_root(name, entry["notice"]), f"packages/{name}-{entry['version']}/", entry.get("nested")
+        texts = read.get((entry["source"], nested), {})
+        put(home + entry["notice"].rpartition("/")[2], read[entry.get("notice in", entry["source"]), nested][entry["notice"]])
         for path in entry.get("files", ()):
             put(home + path, texts[root + path])
         said = [CREDITS.format(name=name, version=entry["version"]), *(line + "\n" for line in entry.get("credits", ()))]
@@ -78,9 +82,15 @@ def write(manifest, sources, target, place):
     shutil.copyfile(pinned(sources, archive), place / GMP / archive)
     put(f"{GMP}/build-gmp.sh", (HERE / "build-gmp.sh").read_bytes())
     rows.append(("GMP", "6.3.0", "LGPL-3.0-or-later", f"{GMP}/COPYING.LESSERv3", f"lib/{LIBRARY[target]}"))
+    runtime = {} if target.startswith("macos") else {name: entry for name, entry in sorted(manifest["runtime"].items()) if "file" in entry}
+    for name, entry in runtime.items():
+        path = f"runtime/{name}-{entry['version']}/{entry['file']}"
+        put(path, pinned(sources, entry["source"]).read_bytes())
+        rows.append((entry["name"], entry["version"], entry["licence"], path, "added by the C compiler"))
     table = "".join(f"| {' | '.join(row)} |\n" for row in rows)
     # The credits for which the review found no terms besides the library's own.
     unsettled = "".join(f"- {name}: {said}\n" for name, texts in sorted(manifest["accounted"]["origins"].items())
                         for said, entry in texts.items() if entry.get("open"))
     put("README.md", (HERE / "NOTICE.md").read_text().replace("LIBRARY", LIBRARY[target]).replace("OPEN\n", unsettled)
+        .replace("RUNTIME\n", manifest["runtime note"] + "\n\n" if runtime else "")
         .replace("TABLE\n", table).encode())

@@ -24,6 +24,7 @@ mv "$tree/lib/LIBRARY.new" "$tree/lib/LIBRARY"
 
 The replacement must keep GMP's interface. The program itself does not change. The directory in `$work` can go afterwards.
 
+RUNTIME
 ## Credits without terms of their own
 
 The sources credit the passages below to other projects, authors or pages. They state no terms for them besides the library's own licence, and we found none that settle the matter. The credits are repeated here so that you can judge for yourself.

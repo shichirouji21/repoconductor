@@ -144,7 +144,14 @@ class Build:
                 linked = sha256(found[name])
         need(sha256(found["repoconductor"]) == linked, "the application was linked twice")
         shutil.copyfile(self.private / "build/cache/plan.json", self.out / "record/plan.json")
+        (self.out / "record/runtime.txt").write_text("".join(self.from_system()))
         return found["repoconductor"], found["suite"]
+
+    def from_system(self):
+        """On Linux the C compiler adds files of the system to the program: each with its package and version."""
+        for path in sorted(set(re.findall(r"^LOAD (/(?:usr/)?lib\S*/\S+\.[oa])$", (self.out / "record/link.map").read_text(), re.M))):
+            package = self.run("dpkg-query", "-S", os.path.realpath(path)).split(": ")[0]
+            yield f"{path} {package} {self.run('dpkg-query', '--show', '--showformat=${Version}', package)}\n"
 
     def tree(self, program, name, place):
         """A program with its library beside it. It finds the library relative to itself."""

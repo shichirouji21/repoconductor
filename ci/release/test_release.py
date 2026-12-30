@@ -322,7 +322,15 @@ class PublicCheck(unittest.TestCase):
         return lambda path: base[path.replace("repos/someone/scratch/", "", 1)]
 
     def test_the_published_objects_are_recognized(self):
-        self.assertEqual(public.identity(self.answers(), self.given), self.published)
+        self.assertEqual(public.identity(self.answers(), self.given), (self.published, VERSION))
+
+    def test_only_a_newer_release_supersedes_this_one(self):
+        def latest(tag):
+            return public.identity(self.answers(**{"releases/latest": {"id": 8, "tag_name": tag}}), self.given)
+        self.assertEqual(latest("v2.0.10"), (self.published, "2.0.10"))
+        for tag in ("v1.4.0", TAG, "nightly", "v3"):
+            with self.subTest(tag), self.assertRaisesRegex(common.Refused, "the latest release is"):
+                latest(tag)
 
     def test_every_substitution_is_refused_whatever_the_files_are(self):
         other = {"id": 8, "draft": False, "prerelease": False, "tag_name": TAG, "published_at": "2026-12-30T17:00:00Z", "assets": [{"name": name} for name in publish.FILES]}
@@ -333,7 +341,7 @@ class PublicCheck(unittest.TestCase):
                 ("names another commit", {"git/tags/" + "a" * 40: {"tag": TAG, "object": {"type": "commit", "sha": OTHER}}}),
                 ("not the public release", {"releases/7": {**same, "draft": True}}), ("not the public release", {"releases/7": other}),
                 ("has the files", {"releases/7": {**same, "assets": same["assets"][1:]}}),
-                ("the latest one", {"releases/latest": other}), ("another release", {f"releases/tags/{TAG}": other})):
+                ("the latest release is", {"releases/latest": other}), ("another release", {f"releases/tags/{TAG}": other})):
             with self.subTest(changes), self.assertRaisesRegex(common.Refused, reason):
                 public.identity(self.answers(**changes), self.given)
 
@@ -418,6 +426,12 @@ class Wiring(unittest.TestCase):
         runners = dict(re.findall(r"- platform: (\S+)\n +runner: (\S+)", self.workflow))
         self.assertEqual(sorted(runners.values()), sorted(dict(re.findall(r"- platform: (\S+)\n +runner: (\S+)", self.verification)).values()))
 
+    def test_every_check_ends_and_reports_before_its_step_is_stopped(self):
+        limits = [int(number) for number in re.findall(r"timeout-minutes: (\d+)", self.workflow.split("\n  collect:")[0])]
+        own = int(re.search(r"--total-limit=(\d+)", (common.HERE / "check.py").read_text())[1])
+        self.assertLessEqual(own / 60 + 5, limits[-1])  # the look for processes and the report come after the limit
+        self.assertGreaterEqual(limits[0], sum(limits[1:]))
+
     def test_every_script_that_is_named_is_there(self):
         named = set()
         for path in subprocess.run(["git", "ls-files", ".github", "ci", "docs", "README.md"], cwd=common.ROOT, capture_output=True, text=True, check=True).stdout.splitlines():
@@ -446,6 +460,113 @@ class Wiring(unittest.TestCase):
         for part in ("packages", "generators", "origins"):
             for name, entry in reviewed[part].items():
                 self.assertIn(entry["source"], reviewed["sources"], name)
+
+
+GCC, C = "/usr/lib/gcc/aarch64-linux-gnu/13", "/usr/lib/aarch64-linux-gnu"
+
+
+class Linux(unittest.TestCase):
+    """What the checks read on Linux, on any machine. RECORD and SAID are excerpts, with shorter paths, of what GNU ld,
+    readelf and nm 2.42 said about a program for ARM64 that they linked from the libraries of the pinned compiler, GMP,
+    app/digits.c and the files of Ubuntu 24.04. It is not RepoConductor. The answer of glibc's loader is written by hand."""
+    RECORD = f"""Archive member included to satisfy reference by file (symbol)
+
+/ghc/rts-1.0.2/libHSrts-1.0.2_thr.a(RtsMain.thr_o)
+                              /b/repoconductor-tmp/Main.o (hs_main)
+/ghc/rts-1.0.2/libCffi_thr.a(ffi.o)
+                              /ghc/rts-1.0.2/libHSrts-1.0.2_thr.a(Interpreter.thr_o) (ffi_call)
+{GCC}/libgcc.a(cas_8_4.o)
+                              /ghc/rts-1.0.2/libHSrts-1.0.2_thr.a(Capability.thr_o) (__aarch64_cas8_acq_rel)
+{C}/libc_nonshared.a(atexit.oS)
+                              /ghc/libHSghc-internal-9.1003.0-1.a(consUtils.o) (atexit)
+LOAD {C}/crt1.o
+LOAD {GCC}/crtbegin.o
+LOAD /b/repoconductor-tmp/app/digits.o
+START GROUP
+LOAD /ghc/rts-1.0.2/libHSrts-1.0.2_thr.a
+LOAD /ghc/rts-1.0.2/libCffi_thr.a
+END GROUP
+LOAD /b/linked/libgmp.so
+LOAD {C}/libm.so
+LOAD {C}/librt.a
+LOAD {GCC}/libgcc.a
+LOAD /lib/aarch64-linux-gnu/libc.so.6
+LOAD {C}/libc_nonshared.a
+LOAD {GCC}/crtend.o
+LOAD linker stubs
+"""
+    PACKAGES = {f"{C}/{name}": ("libc6-dev", "2.39-0ubuntu8.14") for name in ("crt1.o", "librt.a", "libc_nonshared.a")} | \
+        {f"{GCC}/{name}": ("libgcc-13-dev", "13.3.0-6ubuntu2~24.04.2") for name in ("crtbegin.o", "crtend.o", "libgcc.a")}
+    SAID = {
+        "nm repoconductor": "                 U __gmpn_add\n000000000041b86c T _hs_bytestring_int_dec\n000000000041bf30 T hs_main\n",
+        "readelf -lW repoconductor": "      [Requesting program interpreter: /lib/ld-linux-aarch64.so.1]\n",
+        "readelf -dW repoconductor": """ 0x0000000000000001 (NEEDED)             Shared library: [libgmp.so.10]
+ 0x0000000000000001 (NEEDED)             Shared library: [libm.so.6]
+ 0x0000000000000001 (NEEDED)             Shared library: [libc.so.6]
+ 0x000000000000000f (RPATH)              Library rpath: [$ORIGIN/../lib]
+ 0x000000000000000c (INIT)               0x410000
+ 0x000000000000001b (INIT_ARRAYSZ)       16 (bytes)
+""",
+        "readelf -VW repoconductor": """Version needs section '.gnu.version_r' contains 2 entries:
+ Addr: 0x0000000000402df8  Offset: 0x00002df8  Link: 6 (.dynstr)
+  000000: Version: 1  File: libm.so.6  Cnt: 3
+  0x0010:   Name: GLIBC_2.27  Flags: none  Version: 9
+  0x0070:   Name: GLIBC_2.34  Flags: none  Version: 5
+""",
+        "nm -D repoconductor": "                 w __gmon_start__\n                 U __gmpn_add\n                 U __assert_fail@GLIBC_2.17\n",
+        "readelf -dW libgmp.so.10": """ 0x0000000000000001 (NEEDED)             Shared library: [libc.so.6]
+ 0x000000000000000e (SONAME)             Library soname: [libgmp.so.10]
+""",
+        "readelf -VW libgmp.so.10": "Version needs section '.gnu.version_r' contains 1 entry:\n  0x0010:   Name: GLIBC_2.17  Flags: none  Version: 2\n",
+        "nm -D libgmp.so.10": "                 U abort@GLIBC_2.17\n0000000000045094 T __gmpn_add\n",
+        "nm -D --defined-only libgmp.so.10": "0000000000045094 T __gmpn_add\n"}
+
+    def elf(self, said):
+        subject = mock.Mock(target="linux-arm64", tool=lambda *command: said[" ".join(getattr(word, "name", word) for word in command)])
+        return check.Check.elf(subject, pathlib.Path("bin/repoconductor"), pathlib.Path("lib/libgmp.so.10"))
+
+    def test_the_two_files_as_they_should_be(self):
+        self.assertIn("1 functions from libgmp.so.10: __gmpn_add", self.elf(self.SAID))
+
+    def test_every_other_answer_of_the_tools_is_refused(self):
+        program = "readelf -dW repoconductor"
+        for reason, where, old, new in (
+                ("tells the loader .*RUNPATH", program, "(RPATH)  ", "(RUNPATH)"), ("tells the loader .*'/usr/lib'", program, "$ORIGIN/../lib", "/usr/lib"),
+                ("tells the loader .*AUDIT", program, "(RPATH)              Library rpath", "(AUDIT)              Audit library"),
+                ("asks the loader for .*libgcc_s", program, "libm.so.6", "libgcc_s.so.1"), ("does not ask for the library", program, "libgmp.so.10", "libc.so.6"),
+                ("tells the loader .*other", "readelf -dW libgmp.so.10", "[libgmp.so.10]", "[other]"),
+                ("another loader", "readelf -lW repoconductor", "/lib/ld-linux-aarch64.so.1", "/nix/store/x/ld-linux-aarch64.so.1"),
+                ("demands GLIBC_2.40 and not", "readelf -VW repoconductor", "GLIBC_2.34", "GLIBC_2.40"),
+                ("demands .*GLIBC_ABI_DT_RELR", "readelf -VW repoconductor", "GLIBC_2.34", "GLIBC_ABI_DT_RELR"), ("no version of glibc", "readelf -VW libgmp.so.10", "needs", "x"),
+                ("contains GMP itself", "nm repoconductor", " U __gmpn_add", "41b86c T __gmpn_add"), ("has no symbols", "nm repoconductor", "hs_main", "main"),
+                ("lacks: .*gmpn_sub", "nm -D repoconductor", "U __gmpn_add", "U __gmpn_sub"), ("libgmp.so.10 lacks .*missing", "nm -D libgmp.so.10", "abort@GLIBC_2.17", "missing")):
+            with self.subTest(reason), self.assertRaisesRegex(common.Refused, reason):
+                self.assertIn(old, self.SAID[where])
+                self.elf({**self.SAID, where: self.SAID[where].replace(old, new)})
+
+    def owners(self, record, packages=None):
+        return check_notices.owners({"rts-1.0.2"}, check_notices.linked(record + "LOAD /b/repoconductor-tmp/M.o\n" * 30, "linux-arm64"),
+                                    self.PACKAGES if packages is None else packages, common.components()["runtime"])
+
+    def test_everything_in_the_linkers_record_has_an_owner(self):
+        used, said, problems = self.owners(self.RECORD)
+        self.assertEqual((used, problems), ({"gcc", "glibc", "libffi"}, []))
+        self.assertIn("gcc: libgcc.a(cas_8_4.o) libgcc-13-dev 13.3.0-6ubuntu2~24.04.2", said)
+
+    def test_what_nobody_reviewed_is_a_problem(self):
+        for old, new, problem in (("cas_8_4.o", "_divtc3.o", r"nobody reviewed libgcc.a\(_divtc3.o\)"), ("crtend.o", "crtfastmath.o", "nobody reviewed crtfastmath.o"),
+                                  ("librt.a", "librt.a(timer.o)", r"nobody reviewed librt.a\(timer.o\)"), ("libHSrts-1.0.2_thr.a", "libHSother-1.a", "nobody reviewed libHSother-1.a")):
+            with self.subTest(new):
+                self.assertRegex("\n".join(self.owners(self.RECORD.replace(old, new))[2]), problem)
+        for packages in ({}, {path: (name, version.replace("2.39", "2.41").replace("13.3", "14.2")) for path, (name, version) in self.PACKAGES.items()}):
+            problems = self.owners(self.RECORD, packages)[2]
+            self.assertEqual({problem.split("the review is about ")[1] for problem in problems}, {"glibc 2.39", "gcc 13.3.0"})
+            self.assertEqual(len(problems), 8)  # each file and each member
+
+    def test_the_loaders_own_report_names_the_library(self):
+        said = "    1234:\tfind library=libgmp.so.10 [0]; searching\n    1234:\t  trying file=/t/bin/../lib/libgmp.so.10\n    1234:\tcalling init: /t/bin/../lib/libgmp.so.10\n"
+        subject = mock.Mock(clean={}, build={"version": VERSION}, answer=lambda *_, **__: (0, f"repoconductor {VERSION}\n", said))
+        self.assertEqual(check.Check.loaded(subject, "program")[0], ["/t/bin/../lib/libgmp.so.10"])
 
 
 class Statements(unittest.TestCase):

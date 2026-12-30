@@ -104,7 +104,7 @@ gh workflow run release.yml --repo "$REPOSITORY" --ref "v$VERSION" -f mode=publi
 
 It refuses if the tag, the release or the check is not the one you named, even if the files are the same. On each platform it downloads the files without a login, runs the commands of the [installation guide](installation.md) as they are written, compares the installed files with the approved ones and opens the dashboard on a disposable repository.
 
-The mise command without a version can be `pending`. mise hides releases that are less than 24 hours old. The record then has the time from which the command can work. Start the check again after that time. Only then has the command as written been tested.
+The mise command without a version can be `pending`. mise hides releases that are less than 24 hours old. The record then has the time from which the command can work. Start the check again after that time. Only then has the command as written been tested. Once a newer version is out, this one result is `superseded`. The others still count.
 
 ## What the archive check shows
 
