@@ -120,6 +120,18 @@
    "url": "https://hackage-content.haskell.org/package/lens-5.0.1/src/LICENSE",
    "sha256": "c40d7afbc07af51f50301617e1f9dd122a3517caab8564ad3baa4d2c85491796"
   },
+  "libc6_2.34-0ubuntu3.2_amd64.deb": {
+   "url": "https://launchpad.net/ubuntu/+archive/primary/+files/libc6_2.34-0ubuntu3.2_amd64.deb",
+   "sha256": "2d0509f10c42ad55da3e4ec721288ca6afa7e2db13eaf7a4b7f819e4d4ef3e47",
+   "target": "linux-x64",
+   "use": "for a start of the program in the check only, never in an archive"
+  },
+  "libc6_2.34-0ubuntu3.2_arm64.deb": {
+   "url": "https://launchpad.net/ubuntu/+archive/primary/+files/libc6_2.34-0ubuntu3.2_arm64.deb",
+   "sha256": "0cdbd7b5d06f0b1e9358ba946db2ee512e9f94d5fd6a9b0ad05ee3d6d196cee4",
+   "target": "linux-arm64",
+   "use": "for a start of the program in the check only, never in an archive"
+  },
   "musl-1.2.6.tar.gz": {
    "url": "https://musl.libc.org/releases/musl-1.2.6.tar.gz",
    "sha256": "d585fd3b613c66151fc3249e8ed44f77020cb5e6c1e635a616d3f9f82460512a"
@@ -1910,5 +1922,10 @@
    "why": "crtstuff.c, libgcc2.c, and for ARM64 lse.S, lse-init.c and sync-cache.c name the exception. Read in the source of GCC 13.3.0. The patches of Ubuntu 13.3.0-6ubuntu2~24.04.1 and 24.04.2 to such files are for Itanium only, compared by hand on 2026-12-30."
   }
  },
- "runtime note": "## What the C compiler adds\n\nOn Linux the C compiler puts small files of its own and of the GNU C Library into every program: the code that starts it, and a few functions for the processor. GCC's exception and that of the C library allow you to pass on the result under other terms. The GPL, to which GCC's exception belongs, is in `gmp-6.3.0/COPYINGv3`.\n\nTwo source files of the GNU C Library 2.39 that can be part of its start files state no such exception and are under the LGPL 2.1 or later: `csu/init.c`, which is one constant, and `csu/static-reloc.c`, which is one empty function. The source is at https://ftp.gnu.org/gnu/glibc/glibc-2.39.tar.xz."
+ "runtime note": "## What the C compiler adds\n\nOn Linux the C compiler puts small files of its own and of the GNU C Library into every program: the code that starts it, and a few functions for the processor. GCC's exception and that of the C library allow you to pass on the result under other terms. The GPL, to which GCC's exception belongs, is in `gmp-6.3.0/COPYINGv3`.\n\nTwo source files of the GNU C Library 2.39 that can be part of its start files state no such exception and are under the LGPL 2.1 or later: `csu/init.c`, which is one constant, and `csu/static-reloc.c`, which is one empty function. The source is at https://ftp.gnu.org/gnu/glibc/glibc-2.39.tar.xz.",
+ "lowest glibc": {
+  "version": "2.34",
+  "linux-arm64": "libc6_2.34-0ubuntu3.2_arm64.deb",
+  "linux-x64": "libc6_2.34-0ubuntu3.2_amd64.deb"
+ }
 }

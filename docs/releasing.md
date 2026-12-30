@@ -168,6 +168,8 @@ It can be `pending until` a time in UTC, because mise hides releases that are le
 
 `ci/release/check.py` starts from the packed file on the platform it is for. It checks the members, the two binaries and the notices before anything from the archive runs. Then it drives the unpacked program through the terminal tests of the suite, replaces GMP by following the archive's own instructions, and shows that wrong archives are refused.
 
+On Linux it also starts the program with glibc 2.34, the oldest version that the archives are for. That C library comes from an old Ubuntu package that serves only this test. The kernel and the rest of the system are those of Ubuntu 24.04, so this is no test of an older distribution.
+
 `ci/release/check_notices.py` works out from Cabal's plan and the linker's record which works are in the program. It takes their texts from the pinned sources and compares them with the archive. It also searches those sources for statements about other authors and origins. `ci/release/components.json` has the reviewed answers. The search reads line by line and knows only certain words. It cannot find code that was copied without a word about it, and it is not legal advice.
 
 ## Build an archive on your machine

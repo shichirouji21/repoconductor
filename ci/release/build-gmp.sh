@@ -14,7 +14,15 @@ case "$(uname -s)-$(uname -m)" in
 esac
 # Nothing is installed under the prefix. It is the same everywhere because its length moves the code in the library.
 ./configure --build="$machine" --prefix=/repoconductor --enable-shared --disable-static CC="cc -std=gnu17"
-make -j4
+if [ $library = libgmp.so.10 ]; then
+  # Since version 2.38 glibc's headers give strtol another name in one of GMP's files, and the library would not load
+  # with an older glibc. This header takes that back. GMP's own files stay as they are.
+  printf '%s\n' '#define _GNU_SOURCE' '#include <features.h>' '#undef __GLIBC_USE_C2X_STRTOL' '#define __GLIBC_USE_C2X_STRTOL 0' \
+    '#undef __GLIBC_USE_C23_STRTOL' '#define __GLIBC_USE_C23_STRTOL 0' > old-strtol.h
+  make -j4 CC="cc -std=gnu17 -include old-strtol.h"
+else
+  make -j4
+fi
 cp .libs/$library "$result/$library"
 if [ $library = libgmp.10.dylib ]; then
   # The program asks for its library by this name, relative to itself. The change needs a new local signature.

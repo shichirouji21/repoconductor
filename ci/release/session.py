@@ -75,7 +75,7 @@ def repositories(place, git, env):
 
 
 def dashboard(program, place, git, env):
-    """Status and one local Fetch in a disposable repository. Returns what the screens showed."""
+    """Status and one local Fetch in a disposable repository. Returns what the screens showed. The program can be a command."""
     place = pathlib.Path(place)
     place.mkdir()
     env = {**env, "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1", "GIT_ALLOW_PROTOCOL": "file", "TERM": "xterm",
@@ -85,7 +85,7 @@ def dashboard(program, place, git, env):
     def known():
         return run(git, "-C", root / "example", "rev-parse", "refs/remotes/origin/main", cwd=place, env=env)
     before = known()
-    screens = drive([program, "--path", root], place, env, [(QUIT, "a"), ("(F)etch", "f"), (QUIT, "q")])
+    screens = drive([*(program if isinstance(program, list) else [program]), "--path", root], place, env, [(QUIT, "a"), ("(F)etch", "f"), (QUIT, "q")])
     row = [re.search(r"^1 +example +main +(\S+)", screen, re.M) for screen in (screens[0], screens[-1])]
     need(all(row) and [match[1] for match in row] == ["ok", "behind"], f"unexpected status before and after the Fetch:\n{screens[0]}\n{screens[-1]}")
     need(known() != before, "the Fetch did not move the remote's branch")

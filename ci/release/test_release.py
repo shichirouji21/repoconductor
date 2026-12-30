@@ -571,7 +571,7 @@ GCC, C = "/usr/lib/gcc/aarch64-linux-gnu/13", "/usr/lib/aarch64-linux-gnu"
 class Linux(unittest.TestCase):
     """What the checks read on Linux, on any machine. RECORD has lines of the linker's record of RepoConductor for ARM64,
     hosted run 52828562442, with shorter paths and with our GMP. SAID is what readelf and nm 2.42 said about another program,
-    linked from the same libraries. The answer of glibc's loader is written by hand."""
+    linked from the same libraries. The loader's lines have the form of the hosted run 52838464084."""
     RECORD = f"""Archive member included to satisfy reference by file (symbol)
 
 /ghc/rts-1.0.2/libHSrts-1.0.2_thr.a(RtsMain.thr_o)
@@ -639,7 +639,8 @@ LOAD linker stubs
                 ("asks the loader for .*libgcc_s", program, "libm.so.6", "libgcc_s.so.1"), ("does not ask for the library", program, "libgmp.so.10", "libc.so.6"),
                 ("tells the loader .*other", "readelf -dW libgmp.so.10", "[libgmp.so.10]", "[other]"),
                 ("another loader", "readelf -lW repoconductor", "/lib/ld-linux-aarch64.so.1", "/nix/store/x/ld-linux-aarch64.so.1"),
-                ("demands GLIBC_2.40 and not", "readelf -VW repoconductor", "GLIBC_2.34", "GLIBC_2.40"),
+                ("demands GLIBC_2.35 and not", "readelf -VW repoconductor", "GLIBC_2.34", "GLIBC_2.35"),
+                ("libgmp.so.10 demands GLIBC_2.38 and not", "readelf -VW libgmp.so.10", "GLIBC_2.17", "GLIBC_2.38"),
                 ("demands .*GLIBC_ABI_DT_RELR", "readelf -VW repoconductor", "GLIBC_2.34", "GLIBC_ABI_DT_RELR"), ("no version of glibc", "readelf -VW libgmp.so.10", "needs", "x"),
                 ("contains GMP itself", "nm repoconductor", " U __gmpn_add", "41b86c T __gmpn_add"), ("has no symbols", "nm repoconductor", "hs_main", "main"),
                 ("lacks: .*gmpn_sub", "nm -D repoconductor", "U __gmpn_add", "U __gmpn_sub"), ("libgmp.so.10 lacks .*missing", "nm -D libgmp.so.10", "abort@GLIBC_2.17", "missing")):
@@ -667,6 +668,29 @@ LOAD linker stubs
             self.assertEqual({problem.split("the review is about ")[1] for problem in problems}, {"glibc 2.39", "gcc 13.3.0"})
             self.assertEqual(len(problems), 8)  # each file and each member
 
+    def test_a_start_with_the_lowest_glibc_has_to_be_one(self):
+        lowest = common.components()["lowest glibc"]
+        self.assertEqual(lowest["version"], check.GLIBC)
+        with tempfile.TemporaryDirectory() as directory:
+            place = pathlib.Path(directory).resolve()
+            old, own = place / "work/oldest/lib/aarch64-linux-gnu", place / "tree/lib/libgmp.so.10"
+            old.mkdir(parents=True)
+            (old / "ld-linux-aarch64.so.1").touch()
+
+            def started(banner=f"GNU C Library (Ubuntu GLIBC) stable release version {check.GLIBC}.\n", libraries=(own, old / "libc.so.6", old / "libm.so.6", "/lib/ld-linux-aarch64.so.1")):
+                said = "".join(f"      1234:\tcalling init: {library}\n" for library in libraries)
+                subject = mock.Mock(target="linux-arm64", clean={}, place=place, tree=place / "tree", sources=place, tool=lambda *command: banner, ask=lambda *_, **__: "help",
+                                    loaded=lambda *_: ([], said))
+                with mock.patch.object(check, "pinned", lambda _, name: place / name), mock.patch.object(check.session, "dashboard", lambda *_: "screens"):
+                    check.Check.oldest(subject, place / "tree/bin/repoconductor")
+                return subject.keep.call_args[0]
+            self.assertIn("calling init: " + str(own), started()[1])
+            for reason, change in (("is not glibc", {"banner": "GNU C Library stable release version 2.39.\n"}),
+                                   ("took .*'/lib/aarch64-linux-gnu/libc.so.6'", {"libraries": (own, "/lib/aarch64-linux-gnu/libc.so.6", old / "libm.so.6")}),
+                                   ("took .*'/usr/lib/libgmp.so.10'", {"libraries": ("/usr/lib/libgmp.so.10", old / "libc.so.6", old / "libm.so.6")}), ("took", {"libraries": ()})):
+                with self.subTest(reason), self.assertRaisesRegex(common.Refused, reason):
+                    started(**change)
+
     def test_the_loaders_own_report_names_the_library(self):
         said = "    1234:\tfind library=libgmp.so.10 [0]; searching\n    1234:\t  trying file=/t/bin/../lib/libgmp.so.10\n    1234:\tcalling init: /t/bin/../lib/libgmp.so.10\n"
         subject = mock.Mock(clean={}, build={"version": VERSION}, answer=lambda *_, **__: (0, f"repoconductor {VERSION}\n", said))
@@ -676,7 +700,7 @@ LOAD linker stubs
 class OneRun(unittest.TestCase):
     """How the archive check goes through its steps, which are stand-ins here."""
     FIRST = ["layout", "files", "loads", "notices"]
-    THEN = ["program_itself", "loader", "replacement", "rebuilt", "short", "archives", "programs", "texts", "terminal"]
+    THEN = ["program_itself", "loader", "replacement", "rebuilt", "short", "archives", "programs", "texts", "terminal"]  # and without or oldest
 
     def run_with(self, *broken):
         """What ran, the exit status, the record, and whether the private directory was kept."""
@@ -694,7 +718,7 @@ class OneRun(unittest.TestCase):
             (place / "record").mkdir()
             (place / archive).touch()
             (place / "record/build.txt").write_text(f"commit x\nclean True\nversion {VERSION}\ntarget {common.native()}\nrun 7/1\nprivate /none\nsystem x\nindex x\n")
-            with mock.patch.multiple(check.Check, without=lambda *_: None, **{name: step(name) for name in self.FIRST[1:] + self.THEN}), \
+            with mock.patch.multiple(check.Check, without=lambda *_: None, oldest=lambda *_: None, **{name: step(name) for name in self.FIRST[1:] + self.THEN}), \
                     mock.patch.multiple(check, members=lambda _: {}, layout=step("layout"), unpack=lambda *_: None, inventory=lambda _: {}), \
                     mock.patch.object(sys, "argv", ["check.py", str(place / archive), "--out", directory, "--sources", directory, "--evidence", str(place / "evidence")]), \
                     contextlib.redirect_stdout(said), self.assertRaises(SystemExit) as end:

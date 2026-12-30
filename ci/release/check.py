@@ -27,7 +27,7 @@ import tarfile
 import zlib
 
 sys.dont_write_bytecode = True
-from common import LIBRARY, MACOS, Refused, asset, components, native, need, sha256, version  # noqa: E402
+from common import LIBRARY, MACOS, Refused, asset, components, native, need, pinned, sha256, version  # noqa: E402
 import check_notices  # noqa: E402
 import notices  # noqa: E402
 import session  # noqa: E402
@@ -38,8 +38,8 @@ PROGRAM = "bin/repoconductor"
 SYSTEM = {"macos-arm64": {"/usr/lib/libSystem.B.dylib", "/usr/lib/libiconv.2.dylib", "/usr/lib/libcharset.1.dylib", "/usr/lib/libffi.dylib"},
           "linux-arm64": {"libc.so.6", "libm.so.6", "ld-linux-aarch64.so.1"}, "linux-x64": {"libc.so.6", "libm.so.6", "ld-linux-x86-64.so.2"}}
 LOADER = {"linux-arm64": "/lib/ld-linux-aarch64.so.1", "linux-x64": "/lib64/ld-linux-x86-64.so.2"}
-# No file may demand a later glibc. This is the one of the system that builds and tests the archives.
-GLIBC = "2.39"
+# No file may demand a later glibc. The archive's program is started with this version, too.
+GLIBC = "2.34"
 CPU = {"macos-arm64": "darwin-aarch64", "linux-arm64": "linux-aarch64", "linux-x64": "linux-x86_64"}
 # Where build machines keep their files. /usr/local/share is a default of the directory library and no such place.
 FOREIGN = re.compile(rb"/(?:(?:Users|home|root|private|nix/store|opt|var/folders|tmp|Volumes|Applications|Library/Developer|builds|__w|github)/"
@@ -221,8 +221,8 @@ class Check(verify.Verification):
         return check_notices.check(tree, self.sources, self.out / "record", self.target, reviewed, self.read_sources)
 
     def loaded(self, program, expected=None):
-        """The program's answer to --version, and the GMP library that the loader reports."""
-        status, out, err = self.answer(program, "--version", env={**self.clean, "DYLD_PRINT_LIBRARIES": "1", "LD_DEBUG": "libs"})
+        """The program's answer to --version, and the GMP library that the loader reports. The program can be a command."""
+        status, out, err = self.answer(*(program if isinstance(program, list) else [program]), "--version", env={**self.clean, "DYLD_PRINT_LIBRARIES": "1", "LD_DEBUG": "libs"})
         need((status, out) == (0, f"repoconductor {expected or self.build['version']}\n"), f"--version: status {status}, {out!r}, {err[-500:]!r}")
         return re.findall(r"^(?:dyld\[\d+\]: <\S+>| +\d+:\tcalling init:) (/.*libgmp.*)$", err, re.M), err
 
@@ -278,6 +278,23 @@ class Check(verify.Verification):
         said = self.tool("/usr/bin/git", "--version")
         self.keep("session.txt", said + session.dashboard(program, self.place / "work/session", "/usr/bin/git", env))
 
+    def oldest(self, program):
+        """On Linux: the same with the lowest glibc that we claim. Its loader and libraries come from a package that is for
+        this only. The report has to show that they ran, because the system's own would start the program as well."""
+        lowest, place = components()["lowest glibc"], self.place / "work/oldest"
+        self.tool("dpkg-deb", "--extract", pinned(self.sources, lowest[self.target]), place)
+        loader, = place.glob("lib/*/ld-linux-*")
+        start = [loader, "--library-path", loader.parent]
+        banner = self.tool(*start, loader.parent / "libc.so.6").splitlines()[0]
+        need(f" release version {lowest['version']}." in banner, f"this is not glibc {lowest['version']}: {banner}")
+        said = self.loaded([*start, program])[1]
+        taken = {str(pathlib.Path(path).resolve()) for path in re.findall(r"calling init: (/.*)$", said, re.M) if "/ld-linux-" not in path}
+        wanted = {str(path.resolve()) for path in (self.tree / "lib" / LIBRARY[self.target], loader.parent / "libc.so.6", loader.parent / "libm.so.6")}
+        need(taken == wanted, f"with glibc {lowest['version']} the program took {sorted(taken)}")
+        env = {**self.clean, "PATH": "/usr/bin:/bin"}
+        self.keep("oldest.txt", "\n".join((banner, said, self.ask(*start, program, "--help"),
+                                           session.dashboard([*start, program], self.place / "work/oldest-session", "/usr/bin/git", env))))
+
     def sums(self, archive, listed):
         """What a user's own tool says about a file and the SHA256SUMS beside it."""
         place = self.place / "work/sums"
@@ -322,6 +339,7 @@ class Check(verify.Verification):
                 ("duplicate member", f"duplicate member {PROGRAM}", lambda entries: entries.append(one(entries, PROGRAM))),
                 ("link", "licenses/link is neither", lambda entries: entries.append(["licenses/link", tarfile.SYMTYPE, 0o755, b""])),
                 ("extra file", r"do not belong here: \['bin/git'\]", lambda entries: entries.append(["bin/git", tarfile.REGTYPE, 0o755, b"x"])),
+                ("a file of the C library", r"do not belong here: \['lib/libc.so.6'\]", lambda entries: entries.append(["lib/libc.so.6", tarfile.REGTYPE, 0o755, b"x"])),
                 ("misplaced library", rf"missing: \['{library}'\]", lambda entries: one(entries, library).__setitem__(0, f"bin/{LIBRARY[self.target]}")),
                 ("wrong mode", f"{PROGRAM} has mode 644 and not 755", lambda entries: one(entries, PROGRAM).__setitem__(2, 0o644))):
             self.refused(name, reason, inspected, change)
@@ -394,6 +412,7 @@ class Check(verify.Verification):
                 ("broken signature", "codesign ended with status", patched(4 << 20, b"changed"))) if self.target == "macos-arm64" else (
                 ("loader path beside the library", r"tells the loader \[\('RPATH', '\$ORIGIN/../lab'\)\]", swapped(b"$ORIGIN/../lib", b"$ORIGIN/../lab")),
                 ("absolute library path", r"asks the loader for \['/usr/lib/gmp'\]", swapped(b"libgmp.so.10", b"/usr/lib/gmp")),
+                ("a later C library", "repoconductor demands GLIBC_2.35 and not at most 2.34", swapped(b"GLIBC_2.34", b"GLIBC_2.35")),
                 ("another processor", r"is for linux-\w+ and not", patched(18, bytes([62 if self.target == "linux-arm64" else 183]))),
                 ("a program without symbols", "has no symbols that could show", lambda program: self.tool("strip", program))):
             self.refused(name_, reason, changed, change)
@@ -506,7 +525,7 @@ class Check(verify.Verification):
         if self.part[0] == 1:
             steps += [lambda: self.replacement(self.tree), lambda: self.rebuilt(self.tree)]
         if self.part[0] == self.part[1]:
-            steps += [lambda: self.without(self.tree)] if self.target == "macos-arm64" else []
+            steps += [lambda: self.without(self.tree) if self.target == "macos-arm64" else self.oldest(program)]
             steps += [lambda: self.short(program), lambda: self.archives(found), lambda: self.programs(self.tree), lambda: self.texts(self.tree)]
         self.each(*steps)
         if "counterexamples" in self.record:
