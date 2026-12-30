@@ -1,7 +1,7 @@
 """One short session of an installed program on a terminal of its own: wait for a text, press a key, and see it end.
 
 The test suite has the real terminal driver. This is for the checks that have no suite beside them: the public
-installation, and Apple's Git on macOS."""
+installation, and the system's own Git."""
 
 import fcntl
 import os
@@ -39,8 +39,8 @@ def drive(command, cwd, env, steps, limit=60):
             last = re.split(rb"\x1b\[2J", seen)[-1].decode(errors="replace")
             return re.sub(r"\x1b\[[0-9;?]*[A-Za-z]|\r", "", last)
 
-        def waits():  # for a single key, with everything written before it read
-            return not termios.tcgetattr(slave)[3] & termios.ICANON and not read()
+        def waits():  # for a single key, with everything written before it read. Echo goes off last, see app/OS.hs.
+            return not termios.tcgetattr(slave)[3] & (termios.ICANON | termios.ECHO) and not read()
         try:
             for text, keys in steps:
                 while text not in shown() or not waits():

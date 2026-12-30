@@ -1,6 +1,7 @@
 # Builds and checks the release archives, or checks a published release. It writes nothing to the repository: the tag, the
 # draft, the files and the publication are steps of a person. docs/releasing.md has the procedure.
 name: Release
+run-name: ${{ inputs.mode }} ${{ github.sha }}
 
 on:
   workflow_dispatch:
@@ -48,7 +49,7 @@ jobs:
           - platform: linux-x64
             runner: ubuntu-24.04
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 90
+    timeout-minutes: 95
     steps:
       - &checkout
         name: Check out the commit
@@ -62,6 +63,10 @@ jobs:
         run: |  # a locale for some terminal cases, and m4 for GMP
           LC_ALL=en_US.UTF-8 locale charmap 2> /dev/null | grep -qx UTF-8 || sudo locale-gen en_US.UTF-8
           command -v m4 || { sudo apt-get update && sudo apt-get install --yes --no-install-recommends m4; }
+
+      - name: Test the release steps
+        timeout-minutes: 2
+        run: python3 -B ci/release/test_release.py
 
       - name: Fetch the pinned inputs
         timeout-minutes: 15
@@ -112,7 +117,7 @@ jobs:
         with:
           path: ${{ runner.temp }}/checked
       - name: Put the three archives together
-        run: python3 -B ci/release/collect.py "$RUNNER_TEMP/checked" "$RUNNER_TEMP/collected" --commit "$GITHUB_SHA"
+        run: python3 -B ci/release/collect.py "$RUNNER_TEMP/checked" "$RUNNER_TEMP/collected" --commit "$GITHUB_SHA" --run "$GITHUB_RUN_ID/$GITHUB_RUN_ATTEMPT"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: release

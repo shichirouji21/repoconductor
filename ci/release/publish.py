@@ -8,8 +8,8 @@
 
 DIGEST is the approved SHA-256 of SHA256SUMS. A step checks everything it depends on, makes its one change, reads it back
 and prints the identity that the next step needs. It never builds, runs, overwrites, deletes or repeats anything. What
-it cannot see clearly it refuses. After an answer that did not come it says what GitHub shows and leaves the rest to a
-person. GitHub has no lock for this: keep every other writer out until the last step is done."""
+it cannot see clearly it refuses. Only what its own change made may appear a moment late: it looks for that again for
+about a minute. After an answer that did not come it says what GitHub shows and leaves the rest to a person. GitHub has no lock for this: keep every other writer out until the last step is done."""
 
 import argparse
 import hashlib
@@ -18,16 +18,22 @@ import pathlib
 import re
 import subprocess
 import sys
+import time
 
 sys.dont_write_bytecode = True
-from common import ROOT, Refused, TARGETS, asset, need, run, version  # noqa: E402
+from common import ROOT, Passing, Refused, TARGETS, asset, need, patient, run, version  # noqa: E402
 
 FILES = sorted([*(asset(target) for target in TARGETS.values()), "SHA256SUMS"])
 WRITES = {"tag": "creation of the tag", "draft": "creation of the draft", "attach": "upload", "publish": "publication"}
 
 
+class Missing(Refused):
+    """GitHub says that there is no such thing."""
+
+
 class GitHub:
-    """The one way to GitHub, through gh. A test puts a stand-in in the place of call."""
+    """The one way to GitHub, through gh. A test puts a stand-in in the place of call and pause."""
+    pause = staticmethod(time.sleep)
 
     def __init__(self, repository):
         need(re.fullmatch(r"[\w.-]+/[\w.-]+", repository), f"no repository name: {repository!r}")
@@ -39,7 +45,9 @@ class GitHub:
         if body is not None or file:
             command += ["--input", str(file) if file else "-"]
         done = subprocess.run(command, input=data, stdin=None if data else subprocess.DEVNULL, capture_output=True, timeout=900)
-        need(done.returncode == 0, f"{method} {path.split('?')[0]}: gh ended with status {done.returncode}: {done.stderr.decode(errors='replace')[-600:]}")
+        if done.returncode:
+            said = done.stderr.decode(errors="replace")[-600:]
+            raise (Missing if "(HTTP 404)" in said else Refused)(f"{method} {path.split('?')[0]}: gh ended with status {done.returncode}: {said}")
         return done.stdout
 
     def json(self, method, path, body=None):
@@ -67,6 +75,7 @@ class Step:
     def __init__(self, github, given):
         self.github, self.commit, self.digest = github, given.commit, given.digest
         self.object, self.release = getattr(given, "tag_object", None), getattr(given, "release", None)
+        self.wrote = None  # the step whose change was made
         for name, value, length in (("commit", self.commit, 40), ("digest", self.digest, 64), ("tag object", self.object, 40)):
             need(value is None or re.fullmatch(f"[0-9a-f]{{{length}}}", value), f"the {name} is not {length} hexadecimal digits")
         need(given.version == version(), f"this checkout is version {version()} and not {given.version}")
@@ -91,24 +100,37 @@ class Step:
         except (Refused, KeyError, TypeError) as problem:
             return f"nothing certain ({problem})"
 
+    def read(self, path, new):
+        """What a step made may be missing for a moment after it. Everything else that is missing is a contradiction."""
+        try:
+            return self.github.json("GET", path)
+        except Missing as problem:
+            raise (Passing if self.wrote == new else Refused)(str(problem)) from problem
+
+    def shows(self, look):
+        """Looks for our own change, for about a minute. Nothing is written again."""
+        patient(look, [5] * 12, self.github.pause)
+
     def tagged(self):
-        ref = self.github.json("GET", f"git/ref/tags/{self.tag}")
+        ref = self.read(f"git/ref/tags/{self.tag}", "tag")
         need(ref["ref"] == f"refs/tags/{self.tag}" and (ref["object"]["type"], ref["object"]["sha"]) == ("tag", self.object),
              f"the tag {self.tag} is {ref['object']} and not the given object")
-        found = self.github.json("GET", f"git/tags/{self.object}")
+        found = self.read(f"git/tags/{self.object}", "tag")
         need((found["tag"], found["object"]["type"], found["object"]["sha"], found["message"].strip()) ==
              (self.tag, "commit", self.commit, self.message.strip()), "the tag object has another commit or message")
 
     def expect(self, draft, files):
         """The given release, as this version's only one, with these files."""
-        others = [row["id"] for row in self.mine()]
-        need(others == [self.release], f"this version has the releases {others} and not only {self.release}")
-        row = self.github.json("GET", f"releases/{self.release}")
-        need((row["id"], row["draft"], row["prerelease"], row["tag_name"], row["name"], row["body"].replace("\r\n", "\n").strip()) ==
-             (self.release, draft, False, self.tag, self.title, self.notes), "the release was changed")
+        row = self.read(f"releases/{self.release}", "draft")
+        need((row["id"], row["prerelease"], row["tag_name"], row["name"], row["body"].replace("\r\n", "\n").strip()) ==
+             (self.release, False, self.tag, self.title, self.notes) and (row["draft"] or not draft), "the release was changed")
+        need(row["draft"] == draft, "the release is not public", passing=self.wrote == "publish")
         names = sorted(item["name"] for item in row["assets"])
-        need(names == files, f"the release has the files {names} and not {files}")
-        need(all(item["state"] == "uploaded" for item in row["assets"]), "a file is not completely uploaded")
+        need(names == files, f"the release has the files {names} and not {files}", passing=self.wrote == "attach" and set(names) < set(files))
+        need(all(item["state"] == "uploaded" for item in row["assets"]), "a file is not completely uploaded", passing=self.wrote == "attach")
+        others = {row["id"] for row in self.mine()}
+        need(others <= {self.release}, f"this version has the releases {sorted(others)} and not only {self.release}")
+        need(others, f"the list of releases lacks {self.release}", passing=bool(self.wrote))  # which exists, as seen above
         if files:
             self.sums({item["name"]: self.github.download(item) for item in row["assets"]})
 
@@ -133,7 +155,7 @@ class Step:
         yield
         self.object = self.github.json("POST", "git/tags", {"tag": self.tag, "message": self.message, "object": self.commit, "type": "commit"})["sha"]
         self.github.json("POST", "git/refs", {"ref": f"refs/tags/{self.tag}", "sha": self.object})
-        self.tagged()
+        self.shows(self.tagged)
         yield {"tag object": self.object}
 
     def do_draft(self, _files):
@@ -143,7 +165,7 @@ class Step:
         self.release = self.github.json("POST", "releases", {"tag_name": self.tag, "target_commitish": self.commit, "name": self.title,
                                                               "body": self.notes, "draft": True, "prerelease": False})["id"]
         self.tagged()
-        self.expect(True, [])
+        self.shows(lambda: self.expect(True, []))
         yield {"release": self.release}
 
     def do_attach(self, files):
@@ -157,7 +179,7 @@ class Step:
             self.github.call("POST", f"https://uploads.github.com/{self.github.base}/releases/{self.release}/assets?name={name}",
                              headers=[f"Content-Type: {kind}"], file=files / name)
         self.tagged()
-        self.expect(True, FILES)
+        self.shows(lambda: self.expect(True, FILES))
         yield {"release": self.release, "files": FILES}
 
     def do_publish(self, _files):
@@ -166,7 +188,7 @@ class Step:
         yield
         self.github.json("PATCH", f"releases/{self.release}", {"draft": False, "make_latest": "true"})
         self.tagged()
-        self.expect(False, FILES)
+        self.shows(lambda: self.expect(False, FILES))
         yield {"release": self.release, "public": f"https://github.com/{self.github.repository}/releases/tag/{self.tag}"}
 
 
@@ -175,6 +197,7 @@ def perform(name, github, given):
     step = Step(github, given)
     work = getattr(step, f"do_{name}")(getattr(given, "files", None))
     next(work)
+    step.wrote = name
     try:
         return {"version": given.version, "commit": step.commit, "SHA256SUMS": step.digest, **next(work)}
     except (Refused, OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as problem:

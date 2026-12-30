@@ -14,16 +14,19 @@ import os
 import pathlib
 import re
 import sys
+import time
 import urllib.request
 
 sys.dont_write_bytecode = True
-from common import ROOT, Refused, asset, components, native, need, run, sha256  # noqa: E402
+from common import ROOT, Passing, Refused, asset, components, download, native, need, patient, run, sha256  # noqa: E402
 import check  # noqa: E402
 import publish  # noqa: E402
 import session  # noqa: E402
 import verify  # noqa: E402
 
 DOCUMENTED = "shichirouji21/RepoConductor"
+# Seconds for everything. The job of the workflow has five minutes more.
+LIMIT = 2400
 
 
 def blocks(text, start):
@@ -68,7 +71,7 @@ def without_version(status, installed, version, said, tool, published, now):
 class Public(verify.Verification):
     def __init__(self, given):
         given.evidence.mkdir()
-        super().__init__(verify.arguments(["--total-limit=2400"]))
+        super().__init__(verify.arguments([f"--total-limit={LIMIT}"]))
         self.given, self.target = given, native()
 
     def api(self, path):
@@ -76,18 +79,21 @@ class Public(verify.Verification):
         token = os.environ.get("GH_TOKEN")
         request = urllib.request.Request(f"https://api.github.com/{path}", headers={"Accept": "application/vnd.github+json", "User-Agent": "release-check",
                                                                                      **({"Authorization": f"Bearer {token}"} if token else {})})
-        with urllib.request.urlopen(request, timeout=60) as answer:
-            return json.loads(answer.read())
+
+        def attempt():
+            need(time.monotonic() < self.ending, f"no time left for {path}")
+            try:
+                with urllib.request.urlopen(request, timeout=60) as answer:
+                    return json.loads(answer.read())
+            except OSError as problem:  # an answer with an error status is one, too
+                status = getattr(problem, "code", 500)
+                raise (Passing if status in (408, 429) or status >= 500 else Refused)(f"{path}: {problem}") from problem
+        return patient(attempt, (5, 20, 60))
 
     def shell(self, script, place, name, env=None):
         status = self.run(["/bin/bash", "-c", script], name, 900, cwd=place, env=env or self.clean)
         (self.given.evidence / f"{name}.txt").write_text(f"{script}\n--- status {status}\n{self.read(name)}")
         return status
-
-    def fetch(self, url, path):
-        status, _, err = self.answer("/usr/bin/curl", "-q", "--fail", "--silent", "--show-error", "--location", "--proto", "=https",
-                                     "--proto-redir", "=https", "--max-time", 600, "--output", path, url)
-        need(status == 0, f"cannot download {url}: {err[-500:]}")
 
     def documented(self, start):
         text = blocks((ROOT / "docs/installation.md").read_text(), start)
@@ -107,7 +113,7 @@ class Public(verify.Verification):
         place = self.place / "work/manual"
         place.mkdir()
         for name in ("SHA256SUMS", asset(self.target)):
-            self.fetch(f"https://github.com/{self.given.repository}/releases/download/v{self.given.version}/{name}", place / name)
+            download(f"https://github.com/{self.given.repository}/releases/download/v{self.given.version}/{name}", place / name, self.ending)
         need(sha256(place / "SHA256SUMS") == self.given.digest, "SHA256SUMS is not the approved file")
         need(f"{sha256(place / asset(self.target))}  {asset(self.target)}\n" in (place / "SHA256SUMS").read_text(), "the archive is not that of SHA256SUMS")
         self.files = check.members(place / asset(self.target))
@@ -118,7 +124,7 @@ class Public(verify.Verification):
 
     def mise(self, published, latest):
         pin, client = components()["mise"], self.place / "bin/mise"
-        self.fetch(f"https://github.com/jdx/mise/releases/download/v{pin['version']}/mise-v{pin['version']}-{self.target}", client)
+        download(f"https://github.com/jdx/mise/releases/download/v{pin['version']}/mise-v{pin['version']}-{self.target}", client, self.ending)
         need(sha256(client) == pin["sha256"][self.target], "mise is not the pinned file")
         client.chmod(0o755)
         tool = f"github:{self.given.repository}"

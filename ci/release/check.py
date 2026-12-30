@@ -108,7 +108,7 @@ class Check(verify.Verification):
 
     def __init__(self, given):
         given.evidence.mkdir()
-        self.build = dict(line.split(" ", 1) for line in (given.out / "record/build.txt").read_text().splitlines()[:7])
+        self.build = dict(line.split(" ", 1) for line in (given.out / "record/build.txt").read_text().splitlines()[:8])
         super().__init__(verify.arguments(["--total-limit=2100", *(["--keep"] if given.keep else [])]))
         self.archive, self.out, self.sources, self.evidence = given.archive, given.out, given.sources, given.evidence
         self.target, self.read_sources, self.part = native(), {}, given.part
@@ -247,11 +247,11 @@ class Check(verify.Verification):
         self.keep("without.txt", f"status {status}\n{out}{err}")
         need(status != 0 and not out and "libgmp" in err, f"the program starts without its library: status {status}, {out!r}")
 
-    def apple(self, program):
-        """Status and one local Fetch with the Git that comes with macOS and nothing else on PATH."""
+    def short(self, program):
+        """Status and one local Fetch, driven as in the public check, with the system's own Git and nothing else on PATH."""
         env = {**self.clean, "PATH": "/usr/bin:/bin"}
         said = self.tool("/usr/bin/git", "--version")
-        self.keep("apple-git.txt", said + session.dashboard(program, self.place / "work/apple", "/usr/bin/git", env))
+        self.keep("session.txt", said + session.dashboard(program, self.place / "work/session", "/usr/bin/git", env))
 
     def sums(self, archive, listed):
         """What a user's own tool says about a file and the SHA256SUMS beside it."""
@@ -488,7 +488,7 @@ class Check(verify.Verification):
         if self.part[0] == self.part[1]:
             if self.target == "macos-arm64":
                 self.without(self.tree)
-                self.apple(program)
+            self.short(program)
             self.archives(found)
             self.programs(self.tree)
             self.texts(self.tree)

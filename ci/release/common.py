@@ -4,8 +4,10 @@ import hashlib
 import json
 import pathlib
 import platform
+import re
 import subprocess
 import sys
+import time
 
 sys.dont_write_bytecode = True
 HERE = pathlib.Path(__file__).resolve().parent
@@ -28,9 +30,24 @@ class Refused(Exception):
     """A release step found something other than what it requires."""
 
 
-def need(condition, problem):
+class Passing(Refused):
+    """A problem that can pass by itself: a busy server, a broken connection, or GitHub showing a change a moment late."""
+
+
+def need(condition, problem, passing=False):
     if not condition:
-        raise Refused(problem)
+        raise (Passing if passing else Refused)(problem)
+
+
+def patient(attempt, pauses, sleep=time.sleep):
+    """Tries again after each pause as long as the problem can pass, and shows every repeat. The last try decides."""
+    for pause in pauses:
+        try:
+            return attempt()
+        except Passing as problem:
+            print(f"{problem}\nAgain in {pause} s.", file=sys.stderr, flush=True)
+            sleep(pause)
+    return attempt()
 
 
 def native():
@@ -69,6 +86,20 @@ def run(*command, cwd, env=None, log=None, limit=3600):
         said = pathlib.Path(log).read_bytes() if log else done.stdout + done.stderr
         raise Refused(f"{' '.join(words)[:300]} ended with status {done.returncode}: {said.decode(errors='replace')[-3000:]}")
     return None if log else done.stdout.decode()
+
+
+def download(url, path, until, protocol="=https", sleep=time.sleep):
+    """Fetches a file, with all its repeats before the moment until, which may be that of many files together. The caller
+    checks the digest; a file with a wrong one is never fetched again."""
+    def attempt():
+        left = int(until - time.monotonic() + 0.99)
+        need(left > 0, f"no time left for {url}")
+        done = subprocess.run(["curl", "-q", "--fail", "--silent", "--show-error", "--location", "--proto", protocol, "--proto-redir", protocol,
+                               "--connect-timeout", "30", "--speed-limit", "1000", "--speed-time", "60", "--max-time", str(left), "--output", str(path), url],
+                              stdin=subprocess.DEVNULL, capture_output=True, text=True, errors="replace", timeout=left + 30)
+        lasting = done.returncode == 22 and not re.search(r"error: (408|429|5\d\d)\b", done.stderr)
+        need(done.returncode == 0, f"cannot download {url}: status {done.returncode}, {done.stderr[-500:].strip()}", passing=not lasting)
+    patient(attempt, (5, 20, 60), sleep)
 
 
 def pinned(sources, name, reviewed=None):

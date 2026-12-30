@@ -4,6 +4,7 @@
 import argparse
 import contextlib
 import datetime
+import http.server
 import io
 import json
 import os
@@ -12,6 +13,8 @@ import re
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 import unittest
 from unittest import mock
 
@@ -32,12 +35,20 @@ TAG = f"v{VERSION}"
 
 
 class StandIn(publish.GitHub):
-    """GitHub as far as the publisher uses it. It counts what is written and can lose an answer after a write."""
+    """GitHub as far as the publisher uses it. It counts what is written, can lose an answer after a write, and can show
+    what was written only after some pauses: late is (what, how many)."""
 
     def __init__(self):
         super().__init__("someone/scratch")
         self.head, self.push, self.refs, self.objects, self.rows, self.data = COMMIT, True, {}, {}, [], {}
         self.writes, self.lose, self.numbers = [], None, iter(range(100, 1000))
+        self.late, self.pauses, self.then = (None, 0), 0, {}
+
+    def pause(self, _seconds):
+        self.pauses += 1
+
+    def lags(self, what):
+        return bool(self.writes) and self.late[0] == what and self.pauses < self.late[1]
 
     def tag(self, commit=COMMIT, message=None):
         number = f"{next(self.numbers):040x}"
@@ -49,6 +60,7 @@ class StandIn(publish.GitHub):
         answer = self.answer(method, path.replace(self.base, "", 1).lstrip("/"), body, file)
         if method != "GET":
             self.writes.append((method, path))
+            self.then.get(len(self.writes), lambda row: None)(self.rows and self.rows[0])
             if self.lose == len(self.writes):
                 raise common.Refused("the answer was lost")
         return answer if isinstance(answer, bytes) else json.dumps(answer).encode()
@@ -56,8 +68,10 @@ class StandIn(publish.GitHub):
     def answer(self, method, path, body, file):
         def row(number):
             found = [row for row in self.rows if row["id"] == int(number)]
-            common.need(found, "404")
-            return found[0]
+            if not found or self.lags("release"):
+                raise publish.Missing("404")
+            hidden = {"assets": found[0]["assets"][:2]} if self.lags("files") else {"draft": True} if self.lags("publication") else {}
+            return {**found[0], **hidden} if method == "GET" else found[0]
         if method == "GET" and path == "":
             return {"full_name": self.repository, "default_branch": "master", "permissions": {"push": self.push}}
         if path == "git/ref/heads/master":
@@ -65,13 +79,14 @@ class StandIn(publish.GitHub):
         if path.startswith("git/matching-refs/"):
             return [{"ref": name, "object": value} for name, value in self.refs.items()]
         if path.startswith("git/ref/tags/"):
-            common.need(f"refs/{path[8:]}" in self.refs, "404")
+            if f"refs/{path[8:]}" not in self.refs or self.lags("tag"):
+                raise publish.Missing("404")
             return {"ref": f"refs/{path[8:]}", "object": self.refs[f"refs/{path[8:]}"]}
         if method == "GET" and path.startswith("git/tags/"):
             return self.objects[path[9:]]
         if path.startswith("releases?"):  # the newest rows on the last page
             page, size = int(path.split("page=")[-1]), 2
-            return self.rows[(page - 1) * size:page * size]
+            return [] if self.lags("list") else self.rows[(page - 1) * size:page * size]
         if method == "GET" and path.startswith("releases/assets/"):
             return self.data[int(path.split("/")[-1])]
         if method == "GET" and path.startswith("releases/"):
@@ -89,7 +104,7 @@ class StandIn(publish.GitHub):
             return self.rows[-1]
         if method == "POST" and "uploads.github.com" in path:
             number, name = next(self.numbers), path.split("name=")[1]
-            release = row(re.search(r"releases/(\d+)/assets", path)[1])
+            release, = [row for row in self.rows if row["id"] == int(re.search(r"releases/(\d+)/assets", path)[1])]
             common.need(name not in [item["name"] for item in release["assets"]], "422 exists")
             self.data[number] = pathlib.Path(file).read_bytes()
             release["assets"].append({"id": number, "name": name, "state": "uploaded"})
@@ -112,8 +127,22 @@ class Publisher(unittest.TestCase):
         self.digest = common.sha256(self.files / "SHA256SUMS")
         self.checkout = {"rev-parse": COMMIT + "\n", "status": "", "show": "# Changelog\r\n\r\n## Unreleased\r\n\r\n## %s\r\n\r\n- New.\r\n\r\n## 1.4.0\r\n\r\n- Old.\r\n" % VERSION}
         patch = mock.patch.object(publish, "run", lambda *command, cwd: self.checkout[command[1]])
-        patch.start()
-        self.addCleanup(patch.stop)
+        guard = mock.patch.object(publish, "patient", self.only_reads)
+        for one in (patch, guard):
+            one.start()
+            self.addCleanup(one.stop)
+
+    def only_reads(self, attempt, pauses, sleep):
+        """What the publisher may repeat, in every test here: reads, and only after its own write."""
+        self.assertTrue(self.github.writes, "a repeat before the write")
+
+        def reading():
+            before = len(self.github.writes)
+            try:
+                return attempt()
+            finally:
+                self.assertEqual(len(self.github.writes), before, "a write that could be repeated")
+        return common.patient(reading, pauses, sleep)
 
     def step(self, name, **changes):
         given = argparse.Namespace(version=VERSION, commit=COMMIT, digest=self.digest, tag_object=getattr(self, "tag", None),
@@ -133,6 +162,7 @@ class Publisher(unittest.TestCase):
         with self.assertRaisesRegex(common.Refused, reason) as caught:
             self.step(name, **changes)
         self.assertEqual(len(self.github.writes), writes)
+        self.assertTrue(writes or not self.github.pauses)  # nothing is waited for before a write
         return str(caught.exception)
 
     def test_the_whole_sequence_and_what_each_step_writes(self):
@@ -178,6 +208,8 @@ class Publisher(unittest.TestCase):
         self.github.objects[original]["object"]["sha"] = COMMIT
         self.github.refs[f"refs/tags/{TAG}"] = {"type": "commit", "sha": COMMIT}  # a light tag
         self.refuses("draft", "not the given object")
+        self.github.refs.clear()
+        self.refuses("draft", "404")
 
     def test_files_go_only_to_the_given_untouched_draft(self):
         self.until("attach")
@@ -237,6 +269,32 @@ class Publisher(unittest.TestCase):
             self.refuses("publish", "not those of SHA256SUMS")
         self.refuses("publish", "another commit or message", digest="0" * 64)
 
+    def test_what_github_shows_late_is_waited_for_about_a_minute_and_never_written_twice(self):
+        for name, what, writes in (("tag", "tag", 2), ("draft", "list", 1), ("draft", "release", 1), ("attach", "files", 4), ("publish", "publication", 1), ("publish", "list", 1)):
+            for pauses in (3, 1000):
+                with self.subTest(name=name, what=what, pauses=pauses):
+                    self.setUp()
+                    self.until(name)
+                    self.github.late = (what, pauses)
+                    if pauses == 3:
+                        self.step(name)
+                    else:
+                        self.assertIn("may have happened", self.refuses(name, ".", writes=writes))
+                    self.assertEqual((self.github.pauses, len(self.github.writes)), (min(pauses, 12), writes))
+
+    def test_a_contradiction_after_a_write_is_refused_at_once(self):
+        for name, writes, reason, change in (
+                ("draft", 1, "not only", lambda row: self.github.rows.append({**row, "id": 1})), ("draft", 1, "was changed", lambda row: row.update(body="other")),
+                ("draft", 1, "not the given object", lambda _: self.github.tag()), ("attach", 4, "was changed", lambda row: row.update(draft=False)),
+                ("attach", 4, "has the files", lambda row: row["assets"].append({"id": 5, "name": "extra", "state": "uploaded"})),
+                ("publish", 1, "has the files", lambda row: row["assets"].pop()), ("publish", 1, "404", lambda _: self.github.rows.clear())):
+            with self.subTest(name=name, reason=reason):
+                self.setUp()
+                self.until(name)
+                self.github.then = {writes: change}
+                self.refuses(name, reason, writes=writes)
+                self.assertEqual(self.github.pauses, 0)
+
     def test_an_unclear_answer_is_a_refusal(self):
         for wrong in (b"", b"{}", b"not json"):
             with self.subTest(wrong), mock.patch.object(self.github, "call", lambda *_, **__: wrong), self.assertRaises((common.Refused, KeyError)):
@@ -257,7 +315,7 @@ class Collected(unittest.TestCase):
                 self.part(target, number)
 
     def built(self, platform, **changes):
-        values = {"commit": COMMIT, "clean": "True", "version": VERSION, "target": platform, **changes}
+        values = {"commit": COMMIT, "clean": "True", "version": VERSION, "target": platform, "run": "7/1", **changes}
         (self.place / "in" / platform / "record/build.txt").write_text("".join(f"{key} {value}\n" for key, value in values.items()))
 
     def part(self, target, number, **changes):
@@ -272,7 +330,7 @@ class Collected(unittest.TestCase):
 
     def collect(self):
         with contextlib.redirect_stdout(io.StringIO()):
-            collect.collect(self.place / "in", self.place / f"out-{len(list(self.place.iterdir()))}", COMMIT)
+            collect.collect(self.place / "in", self.place / f"out-{len(list(self.place.iterdir()))}", COMMIT, "7/1")
 
     def test_three_complete_checks_give_the_four_files(self):
         self.collect()
@@ -297,7 +355,8 @@ class Collected(unittest.TestCase):
             ("terminal cases are missing", lambda: self.part(target, 2, terminal={"passed": 4, "expected": 5})),
             ("terminal cases are missing", lambda: self.part(target, 2, terminal={"passed": 0, "expected": 0})),
             ("built from", lambda: self.built(target, commit=OTHER)), ("built from", lambda: self.built(target, clean="False")),
-            ("built from", lambda: self.built(target, target="linux-arm64")),
+            ("built from", lambda: self.built(target, target="linux-arm64")), ("built from", lambda: self.built(target, run="6/1")),
+            ("built from", lambda: self.built(target, run="7/2")), ("built from", lambda: self.built(target, run="none")),
             ("archives", lambda: archive().rename(archive().with_name("other.tar.gz"))),
             ("other platforms", lambda: (self.place / "in/macos-x64").mkdir()),
             ("other platforms", lambda: (self.place / "in" / target).rename(self.place / "elsewhere")))
@@ -389,6 +448,10 @@ class Sessions(unittest.TestCase):
         script = "stty -icanon -echo; printf 'ready>'; key=$(dd bs=1 count=1 2>/dev/null); printf '\\033[2J\\033[Hgot %s, more>' \"$key\"; dd bs=1 count=1 2>/dev/null; exit 0"
         self.assertEqual(self.drive(script, [("ready>", "a"), ("more>", "b")]), ["ready>", "got a, more>"])
 
+    def test_a_key_waits_until_echo_is_off_too(self):
+        script = "stty -icanon echo; printf 'ready>'; sleep 1; stty -echo; dd bs=1 count=1 2>/dev/null >&2; printf 'more>'; dd bs=1 count=1 2>/dev/null >&2"
+        self.assertEqual(self.drive(script, [("ready>", "a"), ("more>", "b")])[1], "more>")  # and no "a" before it
+
     def test_every_other_end_is_a_refusal_and_leaves_no_process(self):
         for script, steps, limit, reason in (("echo early; exit 3", [("never", "q")], 20, "ended early with status 3"), ("exec sleep 60", [("never", "q")], 1, "no 'never' on the screen"),
                                              ("exit 4", [], 20, "ended with status 4"), ("exec sleep 60", [], 1, "did not end")):
@@ -400,6 +463,42 @@ class Sessions(unittest.TestCase):
             with self.subTest(reason), mock.patch.object(verify, "start", noted):
                 self.assertRaisesRegex(common.Refused, reason, self.drive, script, steps, limit)
                 self.assertIsNotNone(children[0].returncode)  # waited for
+
+
+class Transfers(unittest.TestCase):
+    def test_what_may_pass_is_tried_again_a_few_times_and_shown(self):
+        for answers, asked in (((), 1), ((429, 503), 3), ((404,), 1), ((403,), 1), ((500,) * 9, 4)):
+            waiting, pauses, log = [*answers, 200], [], io.StringIO()
+
+            class Server(http.server.BaseHTTPRequestHandler):
+                def do_GET(self):
+                    self.send_response(waiting.pop(0))
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+
+                def log_message(self, *_):
+                    pass
+            with self.subTest(answers), http.server.HTTPServer(("127.0.0.1", 0), Server) as server, contextlib.redirect_stderr(log):
+                threading.Thread(target=server.serve_forever, daemon=True).start()
+                try:
+                    common.download(f"http://127.0.0.1:{server.server_port}/file", "/dev/null", time.monotonic() + 20, "=http", pauses.append)
+                    self.assertEqual(waiting, [])
+                except common.Refused as problem:
+                    self.assertIn(f"error: {answers[0]}", str(problem))
+                finally:
+                    server.shutdown()
+                self.assertEqual((len(answers) + 1 - len(waiting), pauses), (asked, [5, 20, 60][:asked - 1]))
+                self.assertEqual(re.findall(r"error: (\d+)", log.getvalue()), [str(answer) for answer in answers[:asked - 1]])
+
+
+    def test_all_downloads_together_have_one_time_limit(self):
+        def busy(*_, **__):
+            return subprocess.CompletedProcess([], 22, "", "error: 503")
+        with mock.patch.object(common.subprocess, "run", side_effect=busy) as tried, contextlib.redirect_stderr(io.StringIO()):
+            until = time.monotonic() + 0.3
+            for number in range(3):
+                self.assertRaisesRegex(common.Refused, "no time left", common.download, f"https://x.invalid/{number}", "/dev/null", until, sleep=lambda _: time.sleep(0.4))
+        self.assertEqual(tried.call_count, 1)  # neither a repeat nor another file after it
 
 
 class Wiring(unittest.TestCase):
@@ -430,6 +529,9 @@ class Wiring(unittest.TestCase):
         own = int(re.search(r"--total-limit=(\d+)", (common.HERE / "check.py").read_text())[1])
         self.assertLessEqual(own / 60 + 5, limits[-1])  # the look for processes and the report come after the limit
         self.assertGreaterEqual(limits[0], sum(limits[1:]))
+        fetching, = re.findall(r"timeout-minutes: (\d+)\n +run: python3 -B ci/release/build.py fetch", self.workflow)
+        self.assertLess(build.FETCH + 60, int(fetching) * 60)  # the last pause can begin just before the limit
+        self.assertLess(public.LIMIT + 120, int(re.findall(r"timeout-minutes: (\d+)", self.workflow)[-1]) * 60)
         self.assertTrue(all("sudo locale-gen en_US.UTF-8" in text for text in (self.workflow, self.verification)))  # the suite needs it
 
     def test_every_script_that_is_named_is_there(self):

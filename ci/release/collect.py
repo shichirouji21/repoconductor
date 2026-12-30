@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """Puts the three checked archives together with their SHA256SUMS.
 
-    collect.py INPUT OUT --commit SHA
+    collect.py INPUT OUT --commit SHA --run ID/ATTEMPT
 
 INPUT has one directory for each platform, named like it, with the archive, the directory record that build.py wrote and
-the directory evidence with the record.json of each part of check.py. The platforms, the parts, the commit and every
-digest have to fit together. OUT gets the four files for the release, and beside them the record of where they are from."""
+the directory evidence with the record.json of each part of check.py. The platforms, the parts, the commit, the
+workflow run with its attempt, and every digest have to fit together. OUT gets the four files for the release, and beside them the record of where they are from."""
 
 import argparse
 import json
@@ -36,20 +36,20 @@ def parts(place, archive):
     return found
 
 
-def collect(given, out, commit):
+def collect(given, out, commit, run):
     need(re.fullmatch("[0-9a-f]{40}", commit), "a full commit is needed")
     targets = sorted(TARGETS.values())
     need(sorted(path.name for path in given.iterdir()) == targets, f"other platforms than {targets}")
     out.mkdir()
     (out / "release").mkdir()
-    summary, sums = {"commit": commit, "version": version(), "platforms": {}}, []
+    summary, sums = {"commit": commit, "version": version(), "run": run, "platforms": {}}, []
     for target in targets:
         place = given / target
         archives = sorted(path.name for path in place.glob("*.tar.gz"))
         need(archives == [asset(target)], f"{target}: archives {archives}")
         archive = place / asset(target)
-        built = dict(line.split(" ", 1) for line in (place / "record/build.txt").read_text().splitlines()[:4])
-        need(built == {"commit": commit, "clean": "True", "version": version(), "target": target}, f"{target}: built from {built}")
+        built = dict(line.split(" ", 1) for line in (place / "record/build.txt").read_text().splitlines()[:5])
+        need(built == {"commit": commit, "clean": "True", "version": version(), "target": target, "run": run}, f"{target}: built from {built}")
         records = parts(place / "evidence", archive)
         program = next(iter(records.values()))["program"]
         summary["platforms"][target] = {"archive": sha256(archive), "program": program["sha256"], "parts": sorted(records),
@@ -68,9 +68,10 @@ def main():
     parser.add_argument("input", type=pathlib.Path)
     parser.add_argument("out", type=pathlib.Path)
     parser.add_argument("--commit", required=True)
+    parser.add_argument("--run", required=True)
     given = parser.parse_args()
     try:
-        collect(given.input, given.out, given.commit)
+        collect(given.input, given.out, given.commit, given.run)
     except (Refused, OSError, ValueError, KeyError) as problem:
         sys.exit(f"collect: {type(problem).__name__}: {problem}")
 

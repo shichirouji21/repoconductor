@@ -16,9 +16,10 @@ import re
 import shutil
 import sys
 import tarfile
+import time
 
 sys.dont_write_bytecode = True
-from common import HERE, LIBRARY, MACOS, ROOT, Refused, asset, components, native, need, pinned, run, sha256, version  # noqa: E402
+from common import HERE, LIBRARY, MACOS, ROOT, Refused, asset, components, download, native, need, pinned, run, sha256, version  # noqa: E402
 import notices  # noqa: E402
 
 INDEX_STATE = "2026-12-20T00:00:00Z"
@@ -26,6 +27,8 @@ INDEX_STATE = "2026-12-20T00:00:00Z"
 BIGNUM = {name + ".o" for name in ("Backend", "BigNat", "GMP", "Integer", "Native", "Natural", "Primitives", "Selected",
                                    "WordArray", "gmp_wrappers")}
 EMBEDDED = 525
+# Seconds for all downloads and their repeats together. The step of the workflow has two minutes more.
+FETCH = 780
 
 
 def pins():
@@ -37,12 +40,11 @@ def pins():
 
 def fetch(sources):
     sources.mkdir(exist_ok=True)
-    target = native()
+    target, until = native(), time.monotonic() + FETCH
     for name, entry in components()["sources"].items():
         if entry.get("target", target) == target and not (sources / name).exists():
             part = sources / (name + ".part")
-            run("curl", "-q", "--fail", "--silent", "--show-error", "--location", "--proto", "=https", "--proto-redir",
-                "=https", "--connect-timeout", 30, "--max-time", 900, "--output", part, entry["url"], cwd=sources)
+            download(entry["url"], part, until)
             part.rename(sources / name)
             pinned(sources, name)
 
@@ -183,7 +185,8 @@ class Build:
         notices.write(components(), self.sources, self.target, stage / "licenses")
         pack(stage, archive, int(run("git", "show", "-s", "--format=%ct", commit, cwd=ROOT)))
         (self.out / "record/build.txt").write_text(
-            f"commit {commit}\nclean {clean}\nversion {version()}\ntarget {self.target}\nprivate {self.private}\n"
+            f"commit {commit}\nclean {clean}\nversion {version()}\ntarget {self.target}\n"
+            f"run {os.environ.get('GITHUB_RUN_ID', 'none')}/{os.environ.get('GITHUB_RUN_ATTEMPT', '0')}\nprivate {self.private}\n"
             f"system {platform.platform()}\nindex {INDEX_STATE}\ncabal {self.run('cabal', '--numeric-version')}{self.run('ghc', '--info')}\n")
         print(archive, sha256(archive), flush=True)
 
