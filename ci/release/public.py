@@ -127,7 +127,7 @@ class Public(verify.Verification):
             """A home of its own for each command, without tokens and with mise's rules as they are."""
             place = self.place / "work" / name
             place.mkdir()
-            return place, {**self.clean, "HOME": str(place), "PATH": f"{place}/.local/share/mise/shims:{self.clean['PATH']}",
+            return place, {**self.clean, "HOME": str(place), "TZ": "UTC", "PATH": f"{place}/.local/share/mise/shims:{self.clean['PATH']}",
                            "MISE_GITHUB_GH_CLI_TOKENS": "0", "MISE_GITHUB_USE_GIT_CREDENTIALS": "0", "MISE_YES": "1",
                            **{f"XDG_{kind}_HOME": f"{place}/{path}" for kind, path in (("CONFIG", ".config"), ("DATA", ".local/share"), ("CACHE", ".cache"), ("STATE", ".local/state"))}}
         place, env = home("mise-exact")
