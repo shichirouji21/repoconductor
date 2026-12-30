@@ -686,8 +686,8 @@ LOAD linker stubs
                 return subject.keep.call_args[0]
             self.assertIn("calling init: " + str(own), started()[1])
             for reason, change in (("is not glibc", {"banner": "GNU C Library stable release version 2.39.\n"}),
-                                   ("took .*'/lib/aarch64-linux-gnu/libc.so.6'", {"libraries": (own, "/lib/aarch64-linux-gnu/libc.so.6", old / "libm.so.6")}),
-                                   ("took .*'/usr/lib/libgmp.so.10'", {"libraries": ("/usr/lib/libgmp.so.10", old / "libc.so.6", old / "libm.so.6")}), ("took", {"libraries": ()})):
+                                   ("took .*'/runner/libc.so.6'", {"libraries": (own, "/runner/libc.so.6", old / "libm.so.6")}),
+                                   ("took .*'/runner/libgmp.so.10'", {"libraries": ("/runner/libgmp.so.10", old / "libc.so.6", old / "libm.so.6")}), ("took", {"libraries": ()})):
                 with self.subTest(reason), self.assertRaisesRegex(common.Refused, reason):
                     started(**change)
 
