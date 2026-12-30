@@ -27,23 +27,39 @@ VERSION=2.0.0
 COMMIT=<full accepted commit>
 ```
 
-Start the workflow once and find its run.
+Start the workflow once.
 
 ```bash
 gh workflow run release.yml --repo "$REPOSITORY" --ref master -f mode=candidate
-gh run list --repo "$REPOSITORY" --workflow release.yml --commit "$COMMIT"
 ```
 
-All three platforms and the job `collect` have to succeed in the first attempt. The collecting job refuses a second one, because it could mix two builds. After a failure, find the cause and start a new run.
+### Find your run and wait for it
+
+gh prints the address of the new run. The number at its end is the run's ID. If you don't see an address, list the runs. Yours has the title `candidate` with the commit, was created after your command and is in no earlier list. If two runs fit, open both and don't guess.
+
+```bash
+gh run list --repo "$REPOSITORY" --workflow release.yml --json databaseId,displayTitle,attempt,createdAt,status,conclusion
+```
+
+Use the ID from here on. The second command waits and fails if the run fails. You can start it again at any time, because it only looks.
+
+```bash
+RUN=<run ID>
+gh run watch "$RUN" --repo "$REPOSITORY" --compact --interval 60 --exit-status
+```
+
+All three platforms and the job `collect` have to succeed in the first attempt. The collecting job accepts archives from its own run and attempt only. After a failure, find the cause and start a new run. Don't use GitHub's button to run failed jobs again.
+
+### Take the files
 
 Download the result and note the digest of `SHA256SUMS`.
 
 ```bash
-gh run download <run ID> --repo "$REPOSITORY" --name release --dir candidate
+gh run download "$RUN" --repo "$REPOSITORY" --name release --dir candidate
 shasum -a 256 candidate/release/SHA256SUMS
 ```
 
-`candidate/release` has the four files. `candidate/record.json` names the commit, the digests and the checks behind each archive. The digest has to be the one in this record. The artifacts `macos-arm64`, `linux-arm64` and `linux-x64` of the same run have the raw observations. Download them as well and keep everything outside GitHub, because artifacts expire.
+`candidate/release` has the four files. `candidate/record.json` names the commit, the run, the digests and the checks behind each archive. The digest has to be the one in this record. The artifacts `macos-arm64`, `linux-arm64` and `linux-x64` of the same run have the raw observations. Download them as well and keep everything outside GitHub, because artifacts expire.
 
 A person who did not build the candidate reviews these files and approves the digest. From here on it stands for the release.
 
@@ -61,7 +77,7 @@ cd release-clone
 git checkout --detach "$COMMIT"
 ```
 
-Each command checks what it depends on, makes its one change, reads it back and prints an ID that the next one needs. Compare each output with the record before you go on.
+Each command checks what it depends on, makes its one change, reads it back and prints an ID that the next one needs. GitHub can show a change a moment late. The command then looks again for about a minute and says so. It never makes the change twice. Compare each output with the record before you go on.
 
 ```bash
 python3 -B ci/release/publish.py tag "$REPOSITORY" "$VERSION" "$COMMIT" "$DIGEST"
@@ -89,22 +105,58 @@ python3 -B ci/release/publish.py publish "$REPOSITORY" "$VERSION" "$COMMIT" "$DI
 
 ### When a command stops
 
-A refusal before the change says so and has changed nothing. If the message says that a change *may have happened*, the answer from GitHub was lost or was not the expected one. The command then shows what is there. It never repeats, overwrites or deletes anything, and a second start refuses what the first one left.
+If the message doesn't say that a change *may have happened*, nothing was changed. Correct the cause and start the command again.
 
-What to do next is a decision for the person who authorized the release. An unpublished draft with some of the files can be deleted by hand. Then go on with `draft`. Do not move or replace a tag, and do not change a public release. A defect in a public release needs a new version.
+If it does say so, the answer from GitHub was lost or was not the expected one. The last line shows what GitHub has now. Look at the release page as well, wait five minutes and look again. Then compare.
+
+| Command | The change was made if GitHub shows | Then |
+| --- | --- | --- |
+| `tag` | one tag of the type `tag`, and no release | go on with `draft` and the `sha` shown as `TAG_OBJECT` |
+| `draft` | one draft for this tag, without files | go on with `attach` and the `id` shown as `RELEASE` |
+| `attach` | the same draft with all four files | go on with `publish` |
+| `publish` | the same `id`, no longer a draft, with all four files | go on with the public check |
+
+This is safe because the next command checks the tag, the draft and every byte of the files again before it does anything. If GitHub shows nothing of the change after five minutes, start the same command again.
+
+Everything else is a decision for the person who authorized the release: two releases, another ID, or only some of the files. An unpublished draft can be deleted by hand. Then go on with `draft`. Do not move or replace a tag, and do not change a public release. A defect in a public release needs a new version.
 
 ## 3. Check the public release
 
-Run the check on the tag. `check_commit` is the reviewed commit of the check itself, here the released one.
+### Wait for mise
+
+For the list of releases, mise asks the public server `mise-versions.jdx.dev` before GitHub. That server can be some hours behind, and it remembers for up to a day that it did not find a repository. So **don't ask mise or this server about a new repository before its release is public**.
+
+After `publish`, compare the two answers.
+
+```bash
+gh api "repos/$REPOSITORY/releases/$RELEASE" --jq .published_at
+curl --fail --silent --show-error "https://mise-versions.jdx.dev/data/github/$(printf %s "$REPOSITORY" | tr '[:upper:]' '[:lower:]')/releases.json" \
+  | python3 -m json.tool | grep -A 1 "\"tag\": \"v$VERSION\""
+```
+
+Go on when the second one shows the version with the date from the first. Until then the check can fail although the release is right, so look again after an hour. If you deleted a release of this version and made it again, wait another hour after the date is right.
+
+### Start the check
+
+Run it on the tag. `check_commit` is the reviewed commit of the check itself, here the released one.
 
 ```bash
 gh workflow run release.yml --repo "$REPOSITORY" --ref "v$VERSION" -f mode=public -f version="$VERSION" -f commit="$COMMIT" \
   -f digest="$DIGEST" -f tag_object="$TAG_OBJECT" -f release="$RELEASE" -f check_commit="$COMMIT"
 ```
 
-It refuses if the tag, the release or the check is not the one you named, even if the files are the same. On each platform it downloads the files without a login, runs the commands of the [installation guide](installation.md) as they are written, compares the installed files with the approved ones and opens the dashboard on a disposable repository.
+[Find the run and wait for it](#find-your-run-and-wait-for-it) as before. Its title begins with `public`.
 
-The mise command without a version can be `pending`. mise hides releases that are less than 24 hours old. The record then has the time from which the command can work. Start the check again after that time. Only then has the command as written been tested. Once a newer version is out, this one result is `superseded`. The others still count.
+The check refuses if the tag, the release or the check is not the one you named, even if the files are the same. On each platform it downloads the files without a login, runs the commands of the [installation guide](installation.md) as they are written, compares the installed files with the approved ones and opens the dashboard on a disposable repository.
+
+Then read the result of the mise command without a version. It is in the entry `mise without a version` of each platform's record.
+
+```bash
+gh run download "$RUN" --repo "$REPOSITORY" --pattern 'public-*' --dir public
+grep -H "mise without a version" public/*/record.json
+```
+
+It can be `pending until` a time in UTC, because mise hides releases that are less than 24 hours old. Start the check again after that time. Only then has the command as written been tested. Once a newer version is out, this one result is `superseded`. The others still count.
 
 ## What the archive check shows
 

@@ -18,7 +18,7 @@ Choose a [trusted working directory](status.md#choosing-a-root). Without a path 
 
 ## Git
 
-**Install Git yourself, also if you install RepoConductor with mise or from an archive.** No installation method except Nix brings it along, and the archives do not contain it. RepoConductor runs the `git` that it finds on your `PATH`, with your configuration, credential helpers and SSH. It does not look anywhere else.
+**Install Git yourself, whichever way you install RepoConductor.** The archives, the mise installation and the Nix package do not bring it along. RepoConductor runs the `git` that it finds on your `PATH`, with your configuration, credential helpers and SSH. It does not look anywhere else.
 
 Check that your shell finds a working Git.
 
@@ -27,7 +27,7 @@ command -v git
 git --version
 ```
 
-If Git is missing or cannot start, the dashboard says so and names this check. Install Git with your system's package manager. On macOS, `xcode-select --install` gives you Apple's Git. Then start RepoConductor from a shell that finds it.
+If Git is missing or cannot start, the dashboard says so and names this check. Install Git with your system's package manager, with Nix as `pkgs.git`. On macOS, `xcode-select --install` gives you Apple's Git. Then start RepoConductor from a shell that finds it.
 
 The whole test suite ran with Git 2.56.1. Status and Fetch were also tried with Apple's Git 2.50.1. Older versions have not been tested, and we don't know the oldest one that works.
 
@@ -49,7 +49,7 @@ For the latest release eligible under your mise settings, use this command inste
 mise use -g github:shichirouji21/RepoConductor
 ```
 
-The client used for release checks normally waits until a release is more than 24 hours old. During that interval the unpinned command may select an older version or report no match. Check the selected version before opening a repository. If you need 2.0.0 immediately, use the exact command above.
+The client used for release checks normally waits until a release is more than 24 hours old. During that interval the unpinned command may select an older version or report no match. Check the selected version before opening a repository. If you need 2.0.0 immediately, use the exact command above. A new release can take some hours to appear in mise. The [manual installation](#manual-installation) does not depend on that.
 
 ## Manual installation
 
