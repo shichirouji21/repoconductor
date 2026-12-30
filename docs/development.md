@@ -115,7 +115,7 @@ The [Verify workflow](../.github/workflows/verify.yml) runs when a branch is pus
 | `linux-x86_64` | `ubuntu-24.04` |
 | `linux-aarch64` | `ubuntu-24.04-arm` |
 
-A job first runs the script's own tests. Then it installs GHC, Cabal and, on Linux, a library or locale that the machine lacks, and runs the complete check. It fails if its machine, compiler or program is for another platform. Its GitHub token can only read the repository's contents. The jobs download the compiler, Cabal and packages, use no secrets, keep no cache and upload nothing.
+A job first runs the script's own tests and those of the [release steps](releasing.md). Then it installs GHC, Cabal and, on Linux, a library or locale that the machine lacks, and runs the complete check. It fails if its machine, compiler or program is for another platform. Its GitHub token can only read the repository's contents. The jobs download the compiler, Cabal and packages, use no secrets, keep no cache and upload nothing.
 
 The versions of GHC, Cabal, the package index and every package outside GHC are set in the workflow file. The release archives use the same ones, and a test compares the two lists.
 

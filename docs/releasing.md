@@ -67,6 +67,34 @@ shasum -a 256 candidate/release/SHA256SUMS
 
 `candidate/release` has the four files. `candidate/record.json` names the commit, the run, the digests and the checks behind each archive. The digest has to be the one in this record. The artifacts `macos-arm64`, `linux-arm64` and `linux-x64` of the same run have the raw observations. Download them as well and keep everything outside GitHub, because artifacts expire.
 
+### Compare Ubuntu's revisions
+
+**The release waits for this step.** The C compiler puts a few files of glibc and GCC into the Linux programs. They come from the runner's Ubuntu packages. The check refuses a version other than glibc 2.39 and GCC 13.3.0, but it lets another Ubuntu revision of them pass. Ubuntu can patch these files in any revision, and the runners change without notice, sometimes between two jobs.
+
+`linux-arm64/record/runtime.txt` and `linux-x64/record/runtime.txt` name the package and revision behind each file. The patches of these revisions have been compared and touch none of the files:
+
+- glibc `2.39-0ubuntu8.12`, `2.39-0ubuntu8.13` and `2.39-0ubuntu8.14`
+- GCC `13.3.0-6ubuntu2~24.04.1` and `13.3.0-6ubuntu2~24.04.2`
+
+For any other revision, get the patches of its source package from Launchpad's archive and look for the files. This is the comparison for glibc.
+
+```bash
+REVISION=2.39-0ubuntu8.14
+curl --fail --silent --show-error --location --remote-name \
+  "https://launchpad.net/ubuntu/+archive/primary/+sourcefiles/glibc/$REVISION/glibc_$REVISION.debian.tar.xz"
+mkdir glibc-patches
+tar -xf "glibc_$REVISION.debian.tar.xz" -C glibc-patches
+grep -rhE '^(\+\+\+|---) ' glibc-patches/debian/patches | sort -u > glibc-files
+wc -l glibc-files
+grep -E 'csu/|/start\.S|/crt[in]\.S|/at(_quick_)?exit\.c|/stack_chk_fail_local\.c|/pthread_atfork\.c' glibc-files
+```
+
+The last command has to find nothing, and the count before it must not be zero. For GCC, take `gcc-13` in the place of both `glibc` in the address, and look for `libgcc/(crtstuff\.c|libgcc2\.|config/aarch64/(lse|sync-cache))`. The entries `glibc` and `gcc` under `runtime` in `ci/release/components.json` name the files and the reasons.
+
+If a patch touches one of the files, stop. That is a new question about the licence and about what is in the program, and the person who authorizes the release has to decide it. Otherwise note the revision and the result with the records of this release.
+
+### Approve the digest
+
 A person who did not build the candidate reviews these files and approves the digest. From here on it stands for the release.
 
 ```bash
@@ -174,7 +202,7 @@ On Linux it also starts the program with glibc 2.34, the oldest version that the
 
 ## Build an archive on your machine
 
-This takes about five minutes and needs a C compiler, `make`, `m4`, `curl`, Python and a clean checkout. The pinned compiler stays in the new directory.
+The build takes about five minutes and the check about ten. You need a C compiler, `make`, `m4`, `curl`, Python and a clean checkout. The pinned compiler stays in the new directory. On Linux use Ubuntu 24.04, because the check accepts only the glibc and GCC versions of that system.
 
 ```bash
 python3 -B ci/release/build.py fetch ../sources

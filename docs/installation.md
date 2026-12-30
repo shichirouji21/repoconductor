@@ -27,11 +27,22 @@ command -v git
 git --version
 ```
 
-If Git is missing or cannot start, the dashboard says so and names this check. Install Git with your system's package manager, with Nix as `pkgs.git`. On macOS, `xcode-select --install` gives you Apple's Git. Then start RepoConductor from a shell that finds it.
+If Git is missing or cannot start, the dashboard says so and names this check. Install Git with your system’s package manager. With Nix it is `pkgs.git`. On macOS, `xcode-select --install` gives you Apple’s Git. Then start RepoConductor from a shell that finds it.
 
-The whole test suite ran with Git 2.56.1. Status and Fetch were also tried with Apple's Git 2.50.1. Older versions have not been tested, and we don't know the oldest one that works.
+The whole test suite ran with Git 2.56.1 on macOS and Linux. Status and Fetch were also tried with Apple’s Git 2.50.1 and 2.39.5. Other versions have not been tested, and we don’t know the oldest one that works.
+
+## Lowest system versions
+
+| | Needs | Tested on |
+| --- | --- | --- |
+| macOS archive | macOS 11 or later | macOS 15.8.3 and 26.5.1 |
+| Linux archives | glibc 2.34 or later | Ubuntu 24.04, and a start with glibc 2.34 |
+
+On Linux, `ldd --version` shows your glibc. Nothing older or other than the systems in the last column has been tried. The Nix package and your own builds use the libraries of the system or package set that builds them.
 
 ## Imperative (mise)
+
+[Git](#git) has to be there already. mise installs only RepoConductor, from the same archives as below.
 
 Archive installation depends on publication of the [v2.0.0 release](https://github.com/shichirouji21/RepoConductor/releases). If you don’t see an archive for your platform, use a checkout or select a Nix input that includes the changes.
 
@@ -53,7 +64,9 @@ The client used for release checks normally waits until a release is more than 2
 
 ## Manual installation
 
-Download `SHA256SUMS` and the matching file from the same trusted v2.0.0 release into a new directory. Use a native shell on Apple Silicon. The macOS archive is built for macOS 11 or later and tested on macOS 15. The Linux archives need glibc and are tested on Ubuntu 24.04.
+[Git](#git) has to be there already. The archives do not contain it. Check the [lowest system version](#lowest-system-versions).
+
+When v2.0.0 is released, download `SHA256SUMS` and the matching file from the same trusted release into a new directory. Use a native shell on Apple Silicon.
 
 | System | Archive |
 | --- | --- |
@@ -90,6 +103,8 @@ mkdir -m 700 "$dest"
 If a destination already exists, stop and choose a new directory. Keep `bin`, `lib` and `licenses` together. The program finds its library relative to itself. A symbolic link to `bin/repoconductor` works too. Add the directory to the current shell’s search path with `export PATH="$dest/bin:$PATH"`. Check `command -v repoconductor` before using it. See `licenses/README.md` inside the installation for the licences and for replacing the GMP library.
 
 ## Declarative (Nix)
+
+The package contains RepoConductor and refers to the libraries it needs. It contains neither Git nor lazygit. If your system doesn’t have [Git](#git) yet, add `pkgs.git` to the same list as the package.
 
 With flakes enabled, add this input to your flake. The unpinned GitHub reference follows the default branch. Your lock file selects the revision you actually build.
 

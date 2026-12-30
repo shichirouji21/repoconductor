@@ -184,6 +184,8 @@ After a failure the row keeps its last branch, numbers and operations and is mar
 
 A status also counts as failed when `git status` succeeds but writes something to stderr. It does that when it could not read a directory, and then changes can be missing from its answer. Because the wording depends on the language and the Git version, RepoConductor does not try to tell harmless warnings apart. A warning that your configuration causes everywhere therefore makes every row `stale` or `failed` until you fix its cause. This rule is only for `git status`. Other Git commands that RepoConductor runs for a row, such as the one that looks for a tag, are judged by exit status and output.
 
+If Git itself is missing or cannot start, the reason is the same for every row. The dashboard then gives it once, with `git --version` as the check, and Details adds whose Git RepoConductor uses. [Install Git](installation.md#git) or correct your `PATH`, then press `u` or start again.
+
 ## What is looked at
 
 - **Untracked files** count as Git counts them by default: an untracked directory is one entry, and ignored files do not count. `status.showUntrackedFiles` is not used. If you set it to `no` to save time in a large repository, a status takes longer here than in your shell.
@@ -195,7 +197,7 @@ For a dashboard status, RepoConductor disables optional locks so Git skips the u
 
 RepoConductor also restricts Git transport and disables lazy fetching for these reads, even in a partial clone that lacks an object. If a status needs such an object, it fails. These limits are for Git itself. Content filters, file system monitors and other helpers that your Git configuration names can still run, and RepoConductor does not control what they do.
 
-These dashboard status checks have been tested with Git 2.56.1 and with Apple's Git 2.50.1. RepoConductor does not check your Git version.
+These dashboard status checks have been tested with Git 2.56.1 and with Apple's Git 2.50.1 and 2.39.5. RepoConductor does not check your Git version.
 
 ## Which repository Git works on
 

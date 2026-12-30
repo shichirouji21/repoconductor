@@ -12,6 +12,8 @@
 * Explain [trusted scan roots](docs/status.md#choosing-a-root), hidden directories and Git helpers that can run during refresh or preview. Correct `--no-recurse` help when the root has a `.git` marker
 * Diagnose an unusable literal `~` or `~/` path and exit unsuccessfully. Keep using a real literal directory
 * Remove the unused Windows implementation. The supported systems are macOS and Linux
+* Use the `git` on your `PATH` in every build, the release archives included. [Git is installed separately](docs/installation.md#git). If it is missing or cannot start, the dashboard says so once and names `git --version` as the check
+* Ship archives with the program, the GNU MP library as a file you can replace, and the licences and sources that belong to them. They need macOS 11 or glibc 2.34, or a later version
 * Explain [how to recover](README.md#if-the-terminal-stops-echoing) if external SIGTERM leaves echo and line input off
 
 ### Local tags and migration

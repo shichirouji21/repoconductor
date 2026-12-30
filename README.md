@@ -27,7 +27,7 @@
 
 ## 🔗 Dependencies
 
-- **Git** is required, and you [install it separately](docs/installation.md#git), also with mise and the release archives. RepoConductor runs the `git` on your `PATH`.
+- **Git** is required, and you [install it separately](docs/installation.md#git), whichever way you install RepoConductor. RepoConductor runs the `git` on your `PATH`.
 - **lazygit** is optional. The Actions menu can open it.
 - An interactive terminal.
 
@@ -38,9 +38,13 @@ Built-in Git jobs run without a terminal, even with one job. Set up a [credentia
 - **macOS** on Apple Silicon (ARM64)
 - **Linux** on x86-64 and ARM64
 
+The release archives need macOS 11 or glibc 2.34, or a later version.
+
 RepoConductor v2.0.0 discontinues support for Intel Macs.
 
 ## 📦 Install
+
+**Install Git first.** None of the ways below brings it along. [Check that your shell finds it](docs/installation.md#git).
 
 The v1.4.0 download predates the numbered dashboard and the new tag format. Check which executable your shell finds with `repoconductor --version`.
 
@@ -132,12 +136,14 @@ At the first menu, `q` and Ctrl-C restored echo and normal line input in tests w
 
 ## 📚 Documentation
 
+- [Installation](docs/installation.md) covers Git, tested systems, mise, archives and Nix.
 - [Discovery exclusions](docs/discovery.md) covers path matching, startup errors and trust limits.
 - [Dashboard and status](docs/status.md) covers flags, keys, filters and refreshes.
 - [Manual commands](docs/manual.md) explains the Journal, output limits and privacy.
 - [Git actions](docs/git-actions.md) explains publication, concurrency, sign-in and recovery.
 - [Local tags](docs/tags.md) covers ownership, migration and backups.
 - [Development](docs/development.md) covers local checks, packaging and CI.
+- [Releasing](docs/releasing.md) is the procedure for publishers.
 
 ## ⚖️ License
 
