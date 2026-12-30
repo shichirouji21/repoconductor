@@ -46,9 +46,11 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Check the verifier itself
+      - name: Check the verifier itself and the release steps
         timeout-minutes: 3
-        run: python3 -B ci/test_verify.py -v
+        run: |
+          python3 -B ci/test_verify.py -v
+          python3 -B ci/release/test_release.py
 
       - name: Add what the image may lack
         if: runner.os == 'Linux'
