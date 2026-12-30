@@ -11,12 +11,9 @@ check_notices.py verifies the result. It shares no code with this file and reads
 import shutil
 import tarfile
 
-from common import HERE, LIBRARY, ROOT, need, pinned
+from common import CREDITS, HERE, LIBRARY, ROOT, need, pinned
 
 GMP = "gmp-6.3.0"
-CREDITS = """Statements in the source files of {name} {version} that its licence file does not repeat. Some are about code for
-other systems. The terms are in the licence file beside this one unless a statement says otherwise.
-"""
 
 
 def members(sources, archive, names):
@@ -46,19 +43,18 @@ def write(manifest, sources, target, place):
         with open(path, "xb") as out:
             out.write(data)
 
-    libraries = {name: entry for name, entry in manifest["packages"].items() if entry.get("target", target) in target}
-    libraries.update(manifest["generators"])
+    libraries = {**manifest["packages"], **manifest["generators"]}
     wanted = {}
     for name, entry in libraries.items():
         root = package_root(name, entry["notice"])
-        wanted.setdefault(entry["source"], set()).update(
-            [entry["notice"], *(root + path for path in (*entry.get("files", ()), *entry.get("passages", ())))])
-    read = {archive: members(sources, archive, names) for archive, names in wanted.items()}
+        wanted.setdefault(entry.get("notice in", entry["source"]), set()).add(entry["notice"])
+        wanted.setdefault(entry["source"], set()).update(root + path for path in (*entry.get("files", ()), *entry.get("passages", ())))
+    read = {archive: members(sources, archive, names) for archive, names in wanted.items() if names}
     rows = [("RepoConductor", "", "BSD-2-Clause", "repoconductor/LICENSE", "the program")]
     put("repoconductor/LICENSE", (ROOT / "LICENSE").read_bytes())
     for name, entry in sorted(libraries.items()):
-        root, texts, home = package_root(name, entry["notice"]), read[entry["source"]], f"packages/{name}-{entry['version']}/"
-        put(home + entry["notice"].rpartition("/")[2], texts[entry["notice"]])
+        root, texts, home = package_root(name, entry["notice"]), read.get(entry["source"], {}), f"packages/{name}-{entry['version']}/"
+        put(home + entry["notice"].rpartition("/")[2], read[entry.get("notice in", entry["source"])][entry["notice"]])
         for path in entry.get("files", ()):
             put(home + path, texts[root + path])
         said = [CREDITS.format(name=name, version=entry["version"]), *(line + "\n" for line in entry.get("credits", ()))]
@@ -83,4 +79,8 @@ def write(manifest, sources, target, place):
     put(f"{GMP}/build-gmp.sh", (HERE / "build-gmp.sh").read_bytes())
     rows.append(("GMP", "6.3.0", "LGPL-3.0-or-later", f"{GMP}/COPYING.LESSERv3", f"lib/{LIBRARY[target]}"))
     table = "".join(f"| {' | '.join(row)} |\n" for row in rows)
-    put("README.md", (HERE / "NOTICE.md").read_text().replace("LIBRARY", LIBRARY[target]).replace("TABLE\n", table).encode())
+    # The credits for which the review found no terms besides the library's own.
+    unsettled = "".join(f"- {name}: {said}\n" for name, texts in sorted(manifest["accounted"]["origins"].items())
+                        for said, entry in texts.items() if entry.get("open"))
+    put("README.md", (HERE / "NOTICE.md").read_text().replace("LIBRARY", LIBRARY[target]).replace("OPEN\n", unsettled)
+        .replace("TABLE\n", table).encode())

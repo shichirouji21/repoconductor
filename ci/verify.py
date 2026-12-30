@@ -752,13 +752,15 @@ class Verification:
             told_to_stop.clear()  # so that the last steps are taken; being told once more ends those, too
 
     def close(self):
-        """Takes a last look, removes the private directory, prints the record and says whether everything was verified.
-        A directory that cannot be removed is a failure like any other."""
+        """Takes a last look, prints the record and says whether everything was verified. The private directory goes only
+        after a run without a single problem. After any other, something that was started may still use a file in it
+        that no look shows, and a later look that is clear does not change that. A directory that cannot be removed is a
+        failure like any other."""
         try:
             hurry = self.unsettled or told_to_stop  # who tells this to stop does not wait long
             self.stopped()
             self.settled(0 if hurry else 5)
-            if self.options.keep or self.unsettled:
+            if self.options.keep or self.problems:
                 print("Kept:", self.place)
             else:
                 remove(self.place)

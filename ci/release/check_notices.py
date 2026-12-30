@@ -4,8 +4,12 @@
 What has to be there comes from the build plan and the linker's record. Each package names its own licence file. A
 search through the sources of all of them looks for statements of other holders, licences and origins; each must be in
 the archive or in the reviewed list "accounted" of components.json. The search reads every text file of the packages
-except the reviewed directories, one line at a time, and knows only the words below. It supports a person's review of
-the sources and does not prove that nothing is missing."""
+except the reviewed directories and knows only the words below. It supports a person's review of the sources and does not
+prove that nothing is missing.
+
+What no check can say for itself is the word of that review: why a directory is passed over, why a statement is prose or
+needs no text, which text answers a named origin, and the name of that text's licence. A credit that the review explains
+still has to be in the archive."""
 
 import collections
 import json
@@ -13,19 +17,27 @@ import posixpath
 import re
 import tarfile
 
-from common import HERE, LIBRARY, ROOT, components, need, pinned, sha256
+from common import CREDITS, HERE, LIBRARY, ROOT, components, need, pinned, sha256
 
 GHC = "ghc-9.10.3"
+# Packages without a licence file of their own, and the one that covers them: GHC's for its runtime system, and for the
+# library of Happy that of Happy, the same project.
+COVERED = {"rts": (f"{GHC}-src.tar.xz", f"{GHC}/LICENSE"), "happy-lib": ("happy-2.1.7.tar.gz", "happy-2.1.7/LICENSE")}
 # Versions that GHC's build writes into the descriptions of its own libraries.
 OWN_VERSIONS = {"@ProjectVersionMunged@": "9.10.3", "@ProjectVersionForLib@": "9.1003"}
 SPDX = {"BSD3": "BSD-3-Clause", "BSD2": "BSD-2-Clause"}
 
-HOLDER = re.compile(r"\bcopyright(ed)?\b|©|\([cC]\) *(\d{4}|The [A-Z]|[A-Z][^()]*\d{4})", re.I)
+HOLDER = re.compile(r"\bcopyright(ed)?\b|©|\([cC]\) *(\d{4}|(?-i:[A-Z][a-z.']))|\ball rights reserved\b", re.I)
 GRANT = re.compile(r"permission is hereby granted|permission to use|redistribution and use", re.I)
 TERMS = re.compile(r"\bpublic domain\b|\blicen[cs]ed (under|\S*code)|\bSPDX-License|\blicen[cs]e\s*:|\b(BSD|MIT|GPL|Apache)[- ]licen[cs]ed", re.I)
-ORIGIN = re.compile(r"unicode\.org/Public|\b(automatically |auto-?)generated\b|\b(adapted|derived|copied|taken|borrowed|ported|stolen|ripped|vendored|lifted|translated|modified)\b.{0,60}\b(from|by)\b"
+ORIGIN = re.compile(r"unicode\.org/Public|\b(automatically |auto-?)generated\b|\b(re)?port(ed)? (of|from)\b|\binspired by\b|\(stolen\)|\bverbatim\b"
+                    r"|\b(adapted|derived|copied|taken|borrowed|ported|stolen|stole|ripped|vendored|lifted|translated|modified|pinched|cribbed)\b.{0,60}\b(from|by)\b"
+                    r"|\b(copy|adaptation|translation|transcription|modification) of (the |a )?(?-i:[A-Z])"
                     r"|\boriginal(ly)? (from|by|written|contributed|author|code|implementation)\b|\bmodified version of\b"
-                    r"|\bbased on (the |some )?(code|implementation|source|work)\b|\bcourtesy of\b", re.I)
+                    r"|\bbased (up)?on (the |some |a )?([\w@'`.-]+ ){0,2}(code|implementation|source|work|version|library|package|module)\b|\bcourtesy of\b"
+                    r"|\b(implementation|version|code|algorithm|function|routine)s? (is |was |are |were )?(due to|by|from) (?-i:[A-Z])|\b(contributed|written) by\b"
+                    r"|\bwritten based on\b|\bbased on defs\b|\b(steal|borrow|mimick?s?|cribbed)\b.{0,60}\b(from|technique|approach)\b|\bcredit(s|ed)? to\b"
+                    r"|\b(suggested|implemented|proposed|posted) by (?-i:[A-Z][a-z]+ [A-Z])|\brewritten by\b", re.I)
 # What a file says of itself when the licence of its own package is meant.
 OWN_TERMS = re.compile(r"licen[cs]e(-files?)?\s*:\s*(BSD-?style\b.*|see (the file )?libraries/\S+|BSD-?[23]?(-clause)?( \(see .*\))?|LICENSE\S*)?", re.I)
 
@@ -45,42 +57,66 @@ def own(said, licence):
 
 
 def comment(lines, at):
-    """The whole comment around a line, or the whole text where there is no comment."""
+    """The first and the last line of the comment around a line, or of the whole text where there is no comment."""
     for opening, closing in (("/*", "*/"), ("{-", "-}")):
         first = next((i for i in range(at, -1, -1) if opening in lines[i]), None)
         last = next((i for i in range(at, len(lines)) if closing in lines[i]), None)
         if first is not None and last is not None and not any(closing in line for line in lines[first:at]):
-            return lines[first:last + 1]
+            return first, last
     leader = re.match(r"\s*(--|//|#|dnl\b)", lines[at])
     if not leader:
-        return lines
+        return 0, len(lines) - 1
     first = last = at
     while first and lines[first - 1].strip().startswith(leader[1]):
         first -= 1
     while last + 1 < len(lines) and lines[last + 1].strip().startswith(leader[1]):
         last += 1
-    return lines[first:last + 1]
+    return first, last
+
+
+def continues(first, said, line):
+    """Whether a line goes on with the holders that began in the first one: the list is not over, or the line stands under
+    the text of a field and starts no other one."""
+    text = line_text(line)
+    if not text or re.match(r"[\w-]+\s*:(\s|$)", text) or HOLDER.search(text):
+        return False
+    field = re.match(r"\W*copyright\s*:\s*", first, re.I)
+    return said.endswith((",", " and")) or bool(field) and len(line) - len(line.lstrip(" \t*-/;,")) >= field.end()
+
+
+def sentence(lines, at):
+    """The text from a line to the end of its sentence, but no more than three lines and nothing after the comment."""
+    said, leader = line_text(lines[at]), re.match(r"\s*(--|//|#)?", lines[at])[1]
+    for before, line in zip(lines[at:at + 2], lines[at + 1:at + 3]):
+        if said.endswith(".") or not line_text(line) or re.search(r"\*/|-\}", before) or leader and not line.strip().startswith(leader):
+            break
+        said += " " + line_text(line)
+    return said
 
 
 def statements(text):
     """What a source file says about holders, terms and origins, as (kind, line number, text)."""
-    lines, joined = text.splitlines(), 0
+    lines, passed = text.splitlines(), 0
+    grants = {}
+    for at, line in enumerate(lines):
+        if GRANT.search(line) and not any(first <= at <= last for first, last in grants):
+            first, last = comment(lines, at)
+            grants[first, last] = at
+            yield "grant", at + 1, "\n".join(lines[first:last + 1])
     for at, line in enumerate(lines):
         said = line_text(line)
-        if at < joined:
-            continue
-        if GRANT.search(said):
-            yield "grant", at + 1, "\n".join(comment(lines, at))
-        elif HOLDER.search(said) or TERMS.search(said):
-            if OWN_TERMS.fullmatch(said):
-                continue
-            joined = at + 1
-            while said.endswith((",", " and", "included in", "in the", "liable for", "the following")) and joined < len(lines) and not re.match(r"licen[cs]e\b", line_text(lines[joined]) or "licence", re.I):
-                said += " " + line_text(lines[joined])
-                joined += 1
+        if at < passed or any(first <= at <= last for first, last in grants) or OWN_TERMS.fullmatch(said):
+            continue  # a part of the statement before, of a grant that counts as a whole, or no statement
+        if HOLDER.search(said):
+            passed = at + 1
+            while passed < len(lines) and continues(line, said, lines[passed]):
+                said += " " + line_text(lines[passed])
+                passed += 1
             yield "holder", at + 1, said
+        elif TERMS.search(said):
+            yield "holder", at + 1, said if re.match(r"[\w-]+\s*:", said) else sentence(lines, at)
         elif ORIGIN.search(said):
-            yield "origin", at + 1, said
+            yield "origin", at + 1, sentence(lines, at)
 
 
 def files_of(archive):
@@ -99,17 +135,22 @@ def files_of(archive):
 
 
 def closure(plan):
-    """The library units of the program and the units of the programs that generated a part of them."""
+    """The library units of the program, and the packages of the programs that generated a part of them."""
     units = {unit["id"]: unit for unit in plan["install-plan"]}
+
+    def reach(waiting):
+        found = {}
+        while waiting:
+            unit = units[waiting.pop()]
+            if unit["id"] not in found:
+                found[unit["id"]] = unit
+                waiting += unit["depends"]
+        return found
     program, = (unit for unit in units.values() if unit.get("component-name") == "exe:repoconductor")
-    libraries, waiting = {}, list(program["depends"])
-    while waiting:
-        unit = units[waiting.pop()]
-        if unit["id"] not in libraries:
-            libraries[unit["id"]] = unit
-            waiting += unit["depends"]
-    tools = {tool for unit in libraries.values() for tool in unit.get("exe-depends", ())}
-    return libraries, {name: units[name] for name in tools | set(program.get("exe-depends", ()))}
+    libraries = reach(list(program["depends"]))
+    tools = {tool for unit in [program, *libraries.values()] for tool in unit.get("exe-depends", ())}
+    made = {unit["pkg-name"]: unit for unit in reach(list(tools)).values() if unit["type"] != "pre-existing"}
+    return libraries, {name: unit for name, unit in made.items() if name not in {known["pkg-name"] for known in libraries.values()}}
 
 
 def linked(record, target):
@@ -128,20 +169,20 @@ class Notices:
     def __init__(self, tree, sources, plan, record, target, reviewed=None, read=None):
         self.place, self.sources, self.target = tree / "licenses", sources, target
         self.reviewed = reviewed or components()
-        self.problems, self.expected, self.rows, self.said = [], {}, set(), []
+        self.problems, self.expected, self.rows, self.said = [], {}, {}, []
         self.read = {} if read is None else read  # the sources and what they say, for more than one check in a row
         self.actual = {str(path.relative_to(self.place)): path.read_bytes() for path in self.place.rglob("*") if path.is_file()}
         libraries, tools = closure(plan)
         inputs = linked(record, target)
         self.objects = [" ".join(parts) for parts in inputs]
         self.libraries(libraries, inputs)
-        found = {unit["pkg-name"]: self.package(unit) for unit in libraries.values()}
-        for unit in tools.values():
-            self.package(unit)
+        self.used = collections.defaultdict(set)  # the terms of an origin, and the packages that need them
+        found = {unit["pkg-name"]: self.package(unit, "a library of the program") for unit in libraries.values()}
+        found.update({name: self.package(unit, "generated a part of the TOML reader") for name, unit in tools.items()})
         self.search(found)
         self.others()
         self.compare()
-        self.said.insert(0, f"{len(found)} libraries, {len(tools)} generators, {len(inputs)} linker inputs, {len(self.actual)} files")
+        self.said.insert(0, f"{len(found) - len(tools)} libraries, {len(tools)} packages of generators, {len(inputs)} linker inputs, {len(self.actual)} files")
 
     def source(self, name):
         path = pinned(self.sources, name, self.reviewed)
@@ -159,7 +200,7 @@ class Notices:
             if name not in known and name not in reviewed:
                 self.problems.append(f"static library without an owner: {name}")
 
-    def package(self, unit):
+    def package(self, unit, role):
         """A package's files, and what its own description says about its version and its licence file."""
         name, version = unit["pkg-name"], unit["pkg-version"]
         if unit["type"] == "pre-existing":
@@ -179,13 +220,15 @@ class Notices:
             stated = stated.replace(munged, meaning)
         if stated != version:
             self.problems.append(f"{name}: the source is version {stated} and the build used {version}")
-        # The runtime system has no licence file of its own; GHC's covers it.
-        notice = root + field["license-files?"] if field["license-files?"] else f"{GHC}/LICENSE" if name == "rts" else None
-        need(notice in files, f"{name}: no licence file {notice}")
+        need(field["license-files?"] or name in COVERED, f"{name}: names no licence file")
+        archive, notice = (None, root + field["license-files?"]) if field["license-files?"] else COVERED[name]
+        text = (self.source(archive) if archive else files).get(notice)
+        need(text, f"{name}: no licence file {notice}")
         home = f"packages/{name}-{version}/"
-        self.expected[home + notice.rpartition("/")[2]] = files[notice]
-        self.rows.add((name, version, SPDX.get(field["license"], field["license"])))
-        return home, words(files[notice].decode()), {path[len(root):]: data for path, data in files.items() if path.startswith(root) and path != notice}
+        place = home + notice.rpartition("/")[2]
+        self.expected[place] = text
+        self.rows[name] = (name, version, SPDX.get(field["license"], field["license"]), place, role)
+        return home, words(text.decode()), {path[len(root):]: data for path, data in files.items() if path.startswith(root) and path != notice}
 
     def search(self, packages):
         """Compares every statement in the packages' sources with the archive and the reviewed list, and back."""
@@ -221,18 +264,25 @@ class Notices:
                     prose = said in accounted["prose"].get(name, ())
                     if reviewed or prose:
                         unused.discard((name, said))
-                    if reviewed and "need" in reviewed and reviewed["need"] not in self.actual:
-                        self.problems.append(f"{name}: {path}:{line} says {said!r}, and {reviewed['need']} is missing")
+                    for wanted in (reviewed or {}).get("need", ()):
+                        self.used[wanted].add(name)
+                        if wanted not in self.actual:
+                            self.problems.append(f"{name}: {path}:{line} says {said!r}, and {wanted} is missing")
                     if reviewed and "unlinked" in reviewed:
                         self.absent(reviewed["unlinked"], f"{name}/{path}")
                     inside = words(said).strip() in everything
-                    if kind == "origin" and not (reviewed or prose or inside):
+                    if kind == "origin" and not (reviewed or prose):
                         self.problems.append(f"{name}: unreviewed origin in {path}:{line}: {said!r}")
+                    if reviewed and not inside:
+                        self.problems.append(f"{name}: the archive lacks the credit of {path}:{line}: {said!r}")
                     if kind != "origin" and not (inside or prose or own(words(said), licence)):
                         self.problems.append(f"{name}: the archive lacks a statement of {path}:{line}: {said.splitlines()[0]!r}")
             # Nothing in the credits is invented: each line is a statement above or part of a passage from the file it names.
-            head, *passages = re.split(r"^From (\S+):\n\n", credits, flags=re.M)
-            for line in head.splitlines()[2:]:
+            head = CREDITS.format(name=name, version=home[len(f"packages/{name}-"):-1])
+            if credits and not credits.startswith(head):
+                self.problems.append(f"{name}: CREDITS.txt begins with another text")
+            lines, *passages = re.split(r"^From (\S+):\n\n", credits[len(head):], flags=re.M)
+            for line in lines.splitlines():
                 if line and words(line) not in seen:
                     self.problems.append(f"{name}: a credit that the source does not have: {line!r}")
             for path, passage in zip(passages[::2], passages[1::2]):
@@ -250,27 +300,23 @@ class Notices:
     def others(self):
         """The project's own licence, the terms of credited origins, and GMP with its source."""
         self.expected["repoconductor/LICENSE"] = (ROOT / "LICENSE").read_bytes()
-        self.rows.add(("RepoConductor", "", "BSD-2-Clause"))
-        for name, entry in self.reviewed["origins"].items():
+        rows = [("RepoConductor", "", "BSD-2-Clause", "repoconductor/LICENSE", "the program"), *(self.rows[name] for name in sorted(self.rows))]
+        for name, entry in sorted(self.reviewed["origins"].items()):
             path = f"origins/{name}{'-' + entry['version'] if entry['version'] else ''}/{entry['file']}"
             data = pinned(self.sources, entry["source"], self.reviewed).read_bytes() if "notice" not in entry else self.source(entry["source"])[entry["notice"]]
             self.expected[path] = data
-            self.rows.add((name, entry["version"], entry["licence"]))
+            rows.append((name, entry["version"], entry["licence"], path, f"credited in {', '.join(sorted(self.used[path]))}"))
         gmp = self.source("gmp-6.3.0.tar.xz")
         for name in ("COPYING.LESSERv3", "COPYINGv3"):
             self.expected[f"gmp-6.3.0/{name}"] = gmp[f"gmp-6.3.0/{name}"]
         self.expected["gmp-6.3.0/gmp-6.3.0.tar.xz"] = pinned(self.sources, "gmp-6.3.0.tar.xz", self.reviewed).read_bytes()
         self.expected["gmp-6.3.0/build-gmp.sh"] = (HERE / "build-gmp.sh").read_bytes()
-        self.rows.add(("GMP", "6.3.0", "LGPL-3.0-or-later"))
-        readme = self.actual.get("README.md", b"").decode()
-        self.expected["README.md"] = readme.encode()
-        rows = [tuple(cell.strip() for cell in line.strip("|").split("|")) for line in readme.splitlines() if line.startswith("| ")][2:]
-        if collections.Counter(row[:3] for row in rows) != collections.Counter(self.rows):
-            self.problems.append(f"README.md lists other components: {sorted({row[:3] for row in rows} ^ self.rows)}")
-        self.problems += [f"README.md names a text that is missing: {row[3]}" for row in rows if row[3] not in self.actual]
-        for phrase in (f"lib/{LIBRARY[self.target]}", "GNU Lesser General Public License, version 3", "reverse engineer"):
-            if phrase not in readme:
-                self.problems.append(f"README.md does not say {phrase!r}")
+        rows.append(("GMP", "6.3.0", "LGPL-3.0-or-later", "gmp-6.3.0/COPYING.LESSERv3", f"lib/{LIBRARY[self.target]}"))
+        unsettled = [f"- {name}: {said}\n" for name, texts in sorted(self.reviewed["accounted"]["origins"].items())
+                     for said, entry in texts.items() if entry.get("open")]
+        table = ["| " + " | ".join(row) + " |\n" for row in rows]
+        self.expected["README.md"] = (HERE / "NOTICE.md").read_text().replace("LIBRARY", LIBRARY[self.target]) \
+            .replace("OPEN\n", "".join(unsettled)).replace("TABLE\n", "".join(table)).encode()
 
     def compare(self):
         for name in sorted(self.expected.keys() | self.actual.keys()):

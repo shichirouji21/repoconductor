@@ -1,5 +1,9 @@
 {
  "sources": {
+  "FARSH-9743448d.LICENSE": {
+   "url": "https://raw.githubusercontent.com/Bulat-Ziganshin/FARSH/9743448d00c9780e2226f69cce2d562d8aa3d176/LICENSE",
+   "sha256": "45f50bc5bbb292bc1f051813ed234305070c9a184ec0017dfd09b9b380355b34"
+  },
   "MIT.txt": {
    "url": "https://raw.githubusercontent.com/spdx/license-list-data/v3.25.0/text/MIT.txt",
    "sha256": "b85dcd3e453d05982552c52b5fc9e0bdd6d23c6f8e844b984a88af32570b0cc0"
@@ -23,6 +27,10 @@
   "async-2.2.6.tar.gz": {
    "url": "https://hackage-content.haskell.org/package/async-2.2.6.tar.gz",
    "sha256": "148571bc188003101241da6c49131d07324e63a88ed283a84def2e9694599619"
+  },
+  "base64-bytestring-1.0.0.1.LICENSE": {
+   "url": "https://hackage-content.haskell.org/package/base64-bytestring-1.0.0.1/src/LICENSE",
+   "sha256": "16406f8e5ee186592c093f03eaeae85526c14e835a6cb432086520faf4faab27"
   },
   "cabal-install-3.18.1.0-aarch64-apple-darwin.tar.xz": {
    "url": "https://downloads.haskell.org/~cabal/cabal-install-3.18.1.0/cabal-install-3.18.1.0-aarch64-apple-darwin.tar.xz",
@@ -83,6 +91,10 @@
   "happy-2.1.7.tar.gz": {
    "url": "https://hackage-content.haskell.org/package/happy-2.1.7.tar.gz",
    "sha256": "9e390f0ab082d11d46598f6215b2f6e8253059721860f81082409091532d7e2a"
+  },
+  "happy-lib-2.1.7.tar.gz": {
+   "url": "https://hackage-content.haskell.org/package/happy-lib-2.1.7.tar.gz",
+   "sha256": "f625b2c4a3f2b5fafa3c560fa8757502cc8de83d9a84c2692fc943380900f269"
   },
   "hashable-1.5.1.0.tar.gz": {
    "url": "https://hackage-content.haskell.org/package/hashable-1.5.1.0.tar.gz",
@@ -148,7 +160,7 @@
    "source": "ansi-terminal-1.1.5.tar.gz",
    "notice": "ansi-terminal-1.1.5/LICENSE",
    "credits": [
-    "Borrowed from an HSpec patch by Simon Hengel"
+    "Borrowed from an HSpec patch by Simon Hengel (https://github.com/hspec/hspec/commit/d932f03317e0e2bd08c85b23903fb8616ae642bd)"
    ]
   },
   "ansi-terminal-types": {
@@ -170,7 +182,7 @@
    "notice": "async-2.2.6/LICENSE",
    "credits": [
     "Copyright (c) Meta Platforms, Inc. and affiliates.",
-    "This source code is licensed under the BSD-style license found in the"
+    "This source code is licensed under the BSD-style license found in the LICENSE file in the root directory of this source tree."
    ]
   },
   "base": {
@@ -180,12 +192,17 @@
    "notice": "ghc-9.10.3/libraries/base/LICENSE",
    "credits": [
     "Copyright : Conor McBride and Ross Paterson 2005",
+    "mostly based on parsing work by Doaitse Swierstra.",
     "Copyright : (c) Ross Paterson 2002",
     "Copyright : (c) Ashley Yakeley 2007",
-    "Copyright : (C) 2015 David Luposchainsky, (C) 2015 Herbert Valerio Riedel",
-    "Copyright : (c) Andy Gill 2001, (c) Oregon Graduate Institute of Science and Technology, 2002",
-    "Copyright : (c) Andy Gill 2001, (c) Oregon Graduate Institute of Science and Technology, 2001",
-    "Copyright : (c) Nils Schweinsberg 2011, (c) George Giorgidze 2011",
+    "This example was adapted from the original Concurrent Haskell paper.",
+    "Copyright : (C) 2015 David Luposchainsky,",
+    "(C) 2015 Herbert Valerio Riedel",
+    "Copyright : (c) Andy Gill 2001,",
+    "(c) Oregon Graduate Institute of Science and Technology, 2002",
+    "(c) Oregon Graduate Institute of Science and Technology, 2001",
+    "Copyright : (c) Nils Schweinsberg 2011,",
+    "(c) George Giorgidze 2011",
     "(c) University Tuebingen 2011",
     "Copyright : (c) Roman Leshchinskiy 2009-2012",
     "Derived from @primitive@ package.",
@@ -195,13 +212,14 @@
     "Copyright : (c) The University of Glasgow, CWI 2001--2004",
     "Copyright : (c) Ashley Yakeley 2005, 2006, 2009",
     "Copyright : Ross Paterson 2005",
-    "Copyright : Nils Anders Danielsson 2006",
+    "Copyright : Nils Anders Danielsson 2006 , Alexander Berntsen 2014",
     "Copyright : (c) Ross Paterson 2013",
     "Copyright : (c) Ross Paterson 2010",
     "Copyright : (C) 2007-2015 Edward Kmett",
-    "Copyright : (c) Andy Gill 2001, (c) Oregon Graduate Institute of Science and Technology 2001",
+    "(c) Oregon Graduate Institute of Science and Technology 2001",
     "Copyright : (c) Ross Paterson 2014",
-    "Copyright : (C) 2011-2015 Edward Kmett, (C) 2010 Tony Morris, Oliver Taylor, Eelis van der Weegen",
+    "Copyright : (C) 2011-2015 Edward Kmett,",
+    "(C) 2010 Tony Morris, Oliver Taylor, Eelis van der Weegen",
     "Copyright : (C) 2011-2015 Edward Kmett",
     "Copyright : (C) 2008-2014 Edward Kmett",
     "Copyright : (c) GHC Developers",
@@ -211,16 +229,21 @@
     "Copyright : (c) Tamar Christina 2018",
     "Copyright : (c) Tamar Christina 2019",
     "Copyright : (c) Daniel Fischer 2010",
+    "Portions obtained from hbc (c) Lennart Augusstson",
     "Copyright : (c) The GHC Developers",
     "Copyright : (c) Universiteit Utrecht 2010-2011, University of Oxford 2012-2014",
-    "Portions Copyright : (c) Tom Harper 2008-2009, (c) Bryan O'Sullivan 2009, (c) Duncan Coutts 2009",
+    "Portions Copyright : (c) Tom Harper 2008-2009,",
+    "(c) Bryan O'Sullivan 2009,",
+    "(c) Duncan Coutts 2009",
     "Copyright : 2012 shelarcy",
     "Copyright : (c) Adam Gundry 2015-2016",
     "Copyright : (c) The FFI Task Force, 2000-2002",
     "Copyright : (C) 2014 I/O Tweag",
     "Copyright : (c) The FFI task force, 2000-2002",
-    "Copyright : (C) 2014 Herbert Valerio Riedel, (C) 2011 Edward Kmett",
+    "Copyright : (C) 2014 Herbert Valerio Riedel,",
+    "(C) 2011 Edward Kmett",
     "Copyright : (c) Sven Panne 2002-2005",
+    "in a standalone program. It is essentially a Haskell port of the GNU @getopt@ library.",
     "Copyright : (c) Habib Alamin 2017",
     "This is a module of parser combinators, originally written by Koen Claessen.",
     "Copyright : (c) Lennart Augustsson and Bart Massey 2013",
@@ -236,6 +259,7 @@
    "credits": [
     "Copyright : Lennart Kolmodin, Ross Paterson",
     "License : BSD3-style (see LICENSE)",
+    "This module was written based on <http://hackage.haskell.org/package/reinterpret-cast-0.1.0/docs/src/Data-ReinterpretCast-Internal-ImplArray.html>.",
     "Copyright : Bryan O'Sullivan",
     "Borrowed from the cereal package."
    ]
@@ -249,14 +273,20 @@
     "License : BSD3-style (see LICENSE)",
     "in blaze-textual (c) 2011 MailRank, Inc. Bryan O'Sullivan",
     "Copyright : (c) 2010 Jasper Van der Jeugt",
+    "The current implementation is based on a table based encoding inspired by the code in the 'base64-bytestring' library by Bryan O'Sullivan. In our benchmarks on a 32-bit machine it turned out to be the fastest",
     "Copyright : 2010-2011 Simon Meier, 2010 Jasper van der Jeugt",
     "(c) 2010 Jasper van der Jeugt",
     "Copyright : (c) Lawrence Wu 2021",
+    "Original GHC implementation by Bryan O\\'Sullivan.",
     "Copyright : (c) Duncan Coutts 2012-2013, Julian Ospald 2022",
     "Copyright : (c) Matthew Craven 2023-2024",
-    "Copyright : (c) The University of Glasgow 2001, (c) David Roundy 2003-2005, (c) Simon Marlow 2005, (c) Bjorn Bringert 2006, (c) Don Stewart 2005-2008, (c) Duncan Coutts 2006-2013",
-    "Copyright: Copyright (c) Don Stewart 2005-2009, (c) Duncan Coutts 2006-2015, (c) David Roundy 2003-2005, (c) Jasper Van der Jeugt 2010, (c) Simon Meier 2010-2013.",
-    "These CPP conditions are taken from ghc-prim:"
+    "Copyright : (c) The University of Glasgow 2001,",
+    "(c) Simon Marlow 2005,",
+    "(c) Bjorn Bringert 2006,",
+    "(c) Jasper Van der Jeugt 2010,",
+    "These CPP conditions are taken from ghc-prim: https://gitlab.haskell.org/ghc/ghc/-/blob/73b5c7ce33929e1f7c9283ed7c2860aa40f6d0ec/libraries/ghc-prim/cbits/ctz.c#L31-57 credit to Herbert Valerio Riedel, Erik de Castro Lopo",
+    "credit to Herbert Valerio Riedel, Erik de Castro Lopo",
+    "inspired by: http://www.jb.man.ac.uk/~slowe/cpp/itoa.html"
    ],
    "passages": {
     "cbits/aarch64/is-valid-utf8.c": [
@@ -285,7 +315,7 @@
    "source": "colour-2.3.6.tar.gz",
    "notice": "colour-2.3.6/LICENSE",
    "credits": [
-    "Names taken from SVG 1.1 specification,",
+    "Names taken from SVG 1.1 specification, <http://www.w3.org/TR/SVG11/types.html#ColorKeywords>.",
     "License: MIT"
    ],
    "passages": {
@@ -334,20 +364,26 @@
    "notice": "ghc-9.10.3/libraries/containers/containers/LICENSE",
    "credits": [
     "Copyright : (c) Gershom Bazerman 2018",
+    "an adaptation of Hopcroft and Tarjan's. The implementation, however, has been modified from King and Launchbury to make it efficient.",
     "been modified from King and Launchbury to make it efficient.",
     "Copyright : (c) Daan Leijen 2002",
     "(c) Andriy Palamarchuk 2008",
-    "(c) wren romano 2016",
     "This implementation was stolen from 'Control.Lens.At'.",
     "Copyright : (c) wren romano 2016",
     "This implementation was modified from 'Control.Lens.At'.",
     "(c) Joachim Breitner 2011",
+    "multiplication and DeBrujn indeces, which was proposed by Edward Kmett <http://haskell.org/pipermail/libraries/2011-September/016749.html",
     "Copyright : (c) David Feuer 2016",
     "Copyright : (c) Ross Paterson 2005",
     "(c) Louis Wasserman 2009",
-    "The implementation we use (slightly modified from one that Edward Kmett",
+    "(c) Bertram Felgenhauer, David Feuer, Ross Paterson, and Milan Straka 2014",
+    "implemented by Lennart Spitzner. It avoids the rebuilding the original (|>)-based implementation suffered from. It also avoids the excessive pair allocations Paterson's implementation suffered from.",
+    "The implementation we use (slightly modified from one that Edward Kmett hacked together) is also optimal but performs better in practice. We map each element a in as to a set made up of (a,b) for every element b in bs,",
+    "Implemented using an algorithm adapted from Breadth-First Numbering: Lessons from a Small Exercise in Algorithm Design/, by Chris Okasaki, /ICFP'00/.",
     "Copyright : (c) Clark Gaebel 2012",
     "(c) Johan Tibel 2012",
+    "[bitcount] as posted by David F. Place to haskell-cafe on April 11, 2006, based on the code on http://graphics.stanford.edu/~seander/bithacks.html#CountBitsSetKernighan,",
+    "based on the code on http://graphics.stanford.edu/~seander/bithacks.html#CountBitsSetKernighan, where the following source is given:",
     "which has been put in the public domain."
    ]
   },
@@ -391,7 +427,9 @@
    "notice": "ghc-9.10.3/libraries/ghc-bignum/LICENSE",
    "credits": [
     "Copyright (c) 2014, Herbert Valerio Riedel <hvr@gnu.org",
-    "Copyright : (c) Sylvain Henry 2019, (c) Herbert Valerio Riedel 2014"
+    "This has been adapted from the legacy `integer-gmp` package written by Herbert Valerio Riedel.",
+    "Copyright : (c) Sylvain Henry 2019,",
+    "(c) Herbert Valerio Riedel 2014"
    ]
   },
   "ghc-boot-th": {
@@ -411,32 +449,41 @@
    "credits": [
     "(c) The GHC Team 2017-2018.",
     "(c) The GRASP/AQUA Project, Glasgow University, 1994-2002",
+    "The algorithm is due to Ron Rivest. This code was written by Colin Plumb in 1993, no copyright is claimed.",
     "written by Colin Plumb in 1993, no copyright is claimed.",
     "This code is in the public domain; do with it what you wish.",
+    "(c) Lennart Augustsson",
     "(c) The GHC Team, 1998-2000",
     "(c) The FFI task force, 2000",
     "(c) Tamar Christina, 2019.",
     "Copyright : (c) Ross Paterson 2002",
     "Copyright : (c) Ashley Yakeley 2007",
-    "Copyright : (C) 2015 David Luposchainsky, (C) 2015 Herbert Valerio Riedel",
-    "Copyright : (c) Andy Gill 2001, (c) Oregon Graduate Institute of Science and Technology, 2002",
+    "This example was adapted from the original Concurrent Haskell paper.",
+    "Copyright : (C) 2015 David Luposchainsky,",
+    "(C) 2015 Herbert Valerio Riedel",
+    "Copyright : (c) Andy Gill 2001,",
+    "(c) Oregon Graduate Institute of Science and Technology, 2002",
     "Copyright : (c) The University of Glasgow, CWI 2001--2004",
     "Copyright : Ross Paterson 2005",
-    "Copyright : Nils Anders Danielsson 2006",
+    "Copyright : Nils Anders Danielsson 2006 , Alexander Berntsen 2014",
     "Copyright : Conor McBride and Ross Paterson 2005",
-    "Copyright : (c) Andy Gill 2001, (c) Oregon Graduate Institute of Science and Technology 2001",
-    "The implementation is copied from the transformers package with the",
-    "Copyright : (c) Andy Gill 2001, (c) Oregon Graduate Institute of Science and Technology, 2001",
-    "Efficient definition, adapted from Data.Sequence",
+    "(c) Oregon Graduate Institute of Science and Technology 2001",
+    "The implementation is copied from the transformers package with the return tuple swapped.",
+    "steal a technique from Shachaf and Edward Kmett and adapt it to the current (rather clean) setting. Instead of using N . f, we use N #. f, which is just",
+    "(c) Oregon Graduate Institute of Science and Technology, 2001",
+    "Efficient definition, adapted from Data.Sequence (Note that making this INLINABLE instead of INLINE allows 'findIndex' to fuse, fixing #15426.)",
     "stolen from HBC",
     "Quick Sort algorithm taken from HBC's QSort library.",
-    "This code originally contributed to the nhc12 compiler by Thomas Nordin",
+    "This code originally contributed to the nhc12 compiler by Thomas Nordin in 2002. Rumoured to have been based on code by Lennart Augustsson, e.g.",
     "in 2002. Rumoured to have been based on code by Lennart Augustsson, e.g.",
+    "HBC version (stolen) here's a more efficient version",
+    "with credit to Conal Elliott for 'ty', Erik Hesselink & Martijn van Steenbergen for 'type-equality', Edward Kmett for 'eq', and Gabor Greif for 'type-eq'",
     "Copyright : (c) The University of Glasgow, CWI 2001--2011",
     "Copyright : (C) 2008-2014 Edward Kmett",
     "Copyright : (c) Tamar Christina 2018",
     "Copyright : (c) Tamar Christina 2019",
     "Copyright : (c) Daniel Fischer 2010",
+    "Portions obtained from hbc (c) Lennart Augusstson",
     "Copyright : (c) GHC Developers",
     "Copyright : (c) The FFI task force 2001",
     "Copyright : (c) Sven Panne 2002-2004",
@@ -444,25 +491,32 @@
     "Copyright : (c) The GHC Developers",
     "Copyright : (c) Universiteit Utrecht 2010-2011, University of Oxford 2012-2014",
     "Copied from the singletons package",
-    "Portions Copyright : (c) Tom Harper 2008-2009, (c) Bryan O'Sullivan 2009, (c) Duncan Coutts 2009",
+    "Portions Copyright : (c) Tom Harper 2008-2009,",
+    "(c) Bryan O'Sullivan 2009,",
+    "(c) Duncan Coutts 2009",
     "UTF-8 primitives, lifted from Data.Text.Fusion.Utf8",
     "Copyright : 2012 shelarcy",
-    "Copyright : (C) 2014 Herbert Valerio Riedel, (C) 2011 Edward Kmett",
+    "HBC version (stolen)",
+    "Copyright : (C) 2014 Herbert Valerio Riedel,",
+    "(C) 2011 Edward Kmett",
     "Copyright : (c) Adam Gundry 2015-2016",
     "Copyright : (c) The FFI Task Force, 2000-2002",
+    "n.b., the order of these cases matters; these are cribbed from gcc case 1: end of input",
     "Copyright : (C) 2016 I/O Tweag",
     "Copyright : (C) 2014 I/O Tweag",
     "Copyright : (c) The FFI task force, 2000-2002",
     "Copyright : (c) Habib Alamin 2017",
+    "Adapted from: https://msdn.microsoft.com/en-us/library/windows/desktop/aa364962.aspx",
     "XXX bits copied from System.FilePath, since that's not available here",
     "This is a library of parser combinators, originally written by Koen Claessen.",
     "Copyright : (c) The University of Glasgow, CWI 2001--2015",
     "Copyright : (c) The University of Glasgow, CWI 2001--2017",
     "Copyright : (c) 2020 Andrew Lelechenko",
     "(c) 2020 Composewell Technologies",
-    "DO NOT EDIT: This file is automatically generated by the internal tool ucd2haskell,",
+    "DO NOT EDIT: This file is automatically generated by the internal tool ucd2haskell, with data from: https://www.unicode.org/Public/15.1.0/ucd/DerivedCoreProperties.txt.",
     "with data from: https://www.unicode.org/Public/15.1.0/ucd/DerivedCoreProperties.txt.",
     "Copyright : (c) 2020 Composewell Technologies and Contributors",
+    "DO NOT EDIT: This file is automatically generated by the internal tool ucd2haskell, with data from: https://www.unicode.org/Public/15.1.0/ucd/UnicodeData.txt.",
     "with data from: https://www.unicode.org/Public/15.1.0/ucd/UnicodeData.txt.",
     "DO NOT EDIT: This file is automatically generated by the internal tool ucd2haskell."
    ],
@@ -489,7 +543,11 @@
     "(c) Bryan O'Sullivan 2011, 2012",
     "SPDX-License-Identifier : BSD-3-Clause",
     "Copyright : (c) Bryan O'Sullivan 2012",
-    "Pseudorandom secret taken directly from FARSH."
+    "have been contributed by @easyaspi314",
+    "Adapted from https://github.com/google/highwayhash/blob/master/highwayhash/hh_vsx.h.",
+    "Pseudorandom secret taken directly from FARSH.",
+    "inspired by Pelle Evensen's rrmxmx preferable when input has not been previously mixed",
+    "this mix is inspired by Pelle Evensen's rrmxmx"
    ],
    "passages": {
     "xxHash-0.8.3/xxhash.h": [
@@ -507,13 +565,22 @@
    "notice": "ghc-9.10.3/libraries/mtl/LICENSE",
    "credits": [
     "Copyright: (C) Koz Ross 2022, Manuel Bärenz 2021",
-    "Copyright : (c) The University of Glasgow 2001, (c) Jeff Newbern 2003-2007, (c) Andriy Palamarchuk 2007",
-    "Copyright : (c) Michael Weber <michael.weber@post.rwth-aachen.de> 2001, (c) Jeff Newbern 2003-2006, (c) Andriy Palamarchuk 2006",
+    "(c) Jeff Newbern 2003-2007,",
+    "(c) Andriy Palamarchuk 2007",
+    "Copyright : (c) Michael Weber <michael.weber@post.rwth-aachen.de> 2001,",
+    "(c) Jeff Newbern 2003-2006,",
+    "(c) Andriy Palamarchuk 2006",
     "(c) Edward Kmett 2012",
-    "Copyright : (c) Andy Gill 2001, (c) Oregon Graduate Institute of Science and Technology 2001, (c) Jeff Newbern 2003-2006, (c) Andriy Palamarchuk 2006",
-    "Copyright : (c) Andy Gill 2001, (c) Oregon Graduate Institute of Science and Technology, 2001",
-    "Copyright : (c) Andy Gill 2001, (c) Oregon Graduate Institute of Science and Technology 2001, (c) Jeff Newbern 2003-2007, (c) Andriy Palamarchuk 2007",
-    "Copyright: (C) Koz Ross 2022"
+    "inspired by the Haskell Monad Template Library from Andy Gill (<http://web.cecs.pdx.edu/~andy/>)",
+    "Copyright : (c) Andy Gill 2001,",
+    "(c) Oregon Graduate Institute of Science and Technology 2001,",
+    "(c) Oregon Graduate Institute of Science and Technology, 2001",
+    "Inspired by the paper Functional Programming with Overloading and Higher-Order Polymorphism/, Mark P Jones (<http://web.cecs.pdx.edu/~mpj/>)",
+    "Copyright: (C) Koz Ross 2022",
+    "This module is inspired by the paper Functional Programming with Overloading and Higher-Order Polymorphism/, Mark P Jones (<http://web.cecs.pdx.edu/~mpj/>)",
+    "A function to increment a counter. Taken from the paper Generalising Monads to Arrows/, John Hughes (<http://www.cse.chalmers.se/~rjmh/Papers/arrows.pdf>), November 1998:",
+    "A function to increment a counter. Taken from the paper Generalising Monads to Arrows/, John Hughes (<http://www.math.chalmers.se/~rjmh/>), November 1998:",
+    "Inspired by the paper Functional Programming with Overloading and Higher-Order Polymorphism/, Mark P Jones (<http://web.cecs.pdx.edu/~mpj/pubs/springschool.html>)"
    ]
   },
   "optparse-applicative": {
@@ -523,8 +590,9 @@
    "notice": "optparse-applicative-0.18.1.0/LICENSE",
    "credits": [
     "copyright: (c) 2012-2017 Paolo Capriotti <paolo@capriotti.io",
-    "This is modified from",
-    "and is originally from Lloyd Allison's paper"
+    "Derived from Drezil's post in #169.",
+    "This is modified from https://wiki.haskell.org/Edit_distance and is originally from Lloyd Allison's paper",
+    "and is originally from Lloyd Allison's paper Lazy Dynamic-Programming can be Eager"
    ]
   },
   "os-string": {
@@ -547,6 +615,7 @@
    "source": "ghc-9.10.3-src.tar.xz",
    "notice": "ghc-9.10.3/libraries/pretty/LICENSE",
    "credits": [
+    "been heavily modified by Simon Peyton Jones.",
     "Copyright : (c) Trevor Elliott <revor@galois.com> 2015",
     "Copyright : (c) Lennart Augustsson 2014"
    ]
@@ -615,6 +684,7 @@
     "(c) The GHC Team, 2001",
     "(c) The GHC Team, 2014-2015",
     "(c) The GHC Team, 2000-2012",
+    "We borrow the approach that the LLVM JIT uses to resolve these symbols. See http://llvm.org/PR274 and #7072 for more info.",
     "(c) The GHC Team, 2000",
     "(c) The GHC Team, 2010",
     "(c) The GHC Team, 2011",
@@ -627,6 +697,7 @@
     "(c) The GHC Team, 1998-2000",
     "(c) The GHC Team, 1998-1999",
     "(c) The GHC Team, 1998-2006",
+    "Inspired by MacFUSE /proc implementation",
     "(c) The GHC Team, 1998-2001",
     "(c) The GHC Team 1999-2000",
     "(c) The AQUA Project, Glasgow University, 1994-1997",
@@ -641,10 +712,14 @@
     "(c) The GHC Team, 2000-2009",
     "(c)2014 Tweag I/O",
     "(c) The GHC Team, 1998-2011",
+    "(c) Lennart Augustsson",
+    "Encoding and decoding Doubles. Code based on the HBC code (lib/fltcode.c).",
+    "based on defs in GNU libc <ieee754.h",
     "(c) The GHC Team 2001-2005",
     "(c) The GHC Team 2002-2003",
     "(c) The GHC Team 2002-2006",
     "(c) The GHC Team 1998-2006",
+    "Code largely pinched from old RTS, then hacked to bits. We also do lazy black holing here.",
     "(c) The GHC Team, 2006",
     "(c) The AQUA project, Glasgow University, 1992-1997",
     "(c) The GHC Team 1999",
@@ -670,8 +745,10 @@
     "(c) The GHC Team, 1998-2014",
     "(c) The GHC Team, 2014-2014",
     "(c) The GHC Team, 2005-2011",
+    "Figure out what kind of section it is. Logic derived from Figure 1.14 (\"Special Sections\") of the ELF document (\"Portable Formats Specification, Version 1.1\").",
+    "This logic mimicks _dl_addr_inside_object from glibc For reference: int",
     "(c) The GHC Team, 2025",
-    "The files in ELFRelocs/ have been taken from",
+    "The files in ELFRelocs/ have been taken from the LLVM project. See ELFRelocs/LICENSE-LLVM.TXT for the University of Illinois Open Source License",
     "(c) The GHC Team, 2012",
     "(c) The GHC Team, 2001-2005",
     "(c) The GHC Team 1995-2002",
@@ -684,7 +761,11 @@
     "(c) The GHC Team, 1998-2019",
     "(c) The GHC Team 2016",
     "(c) The GHC Team 2008",
-    "Pseudorandom secret taken directly from FARSH."
+    "have been contributed by @easyaspi314",
+    "Adapted from https://github.com/google/highwayhash/blob/master/highwayhash/hh_vsx.h.",
+    "Pseudorandom secret taken directly from FARSH.",
+    "inspired by Pelle Evensen's rrmxmx preferable when input has not been previously mixed",
+    "this mix is inspired by Pelle Evensen's rrmxmx"
    ],
    "passages": {
     "xxhash.h": [
@@ -710,7 +791,7 @@
    "source": "ghc-9.10.3-src.tar.xz",
    "notice": "ghc-9.10.3/libraries/template-haskell/LICENSE",
    "credits": [
-    "The code in this module has been ripped from containers-0.5.5.1:Data.Map.Base [1] almost",
+    "The code in this module has been ripped from containers-0.5.5.1:Data.Map.Base [1] almost verbatimely to avoid a dependency of 'template-haskell' on the containers package.",
     "The original code is BSD-licensed and copyrighted by Daan Leijen, Andriy Palamarchuk, et al.",
     "Vendored from filepath v1.4.2.2",
     "Copyright : (c) Neil Mitchell 2005-2014"
@@ -726,35 +807,45 @@
     "Taken from https://en.wikipedia.org/wiki/Hamming_weight",
     "Copyright : (c) 2009, 2010, 2011 Bryan O'Sullivan",
     "Copyright : (c) Bryan O'Sullivan 2009",
-    "Copyright : (c) 2009, 2010, 2011 Bryan O'Sullivan, (c) 2009 Duncan Coutts, (c) 2008, 2009 Tom Harper",
+    "Copyright : (c) 2009, 2010, 2011 Bryan O'Sullivan,",
+    "(c) 2009 Duncan Coutts,",
     "(c) 2021 Andrew Lelechenko",
     "Copyright : (c) 2009, 2010 Bryan O'Sullivan",
-    "Copyright : (c) 2009, 2010 Bryan O'Sullivan, (c) 2009 Simon Marlow",
+    "Copyright : (c) 2009, 2010 Bryan O'Sullivan,",
+    "(c) 2009 Simon Marlow",
     "Copyright : (c) 2011 MailRank, Inc.",
     "Copyright: (c) 2013 Bryan O'Sullivan",
     "Copyright: (c) The University of Glasgow 1994-2002",
     "Copyright : (c) 2013 Bryan O'Sullivan",
     "(c) 2010 Johan Tibell",
-    "Copyright : (c) Tom Harper 2008-2009, (c) Bryan O'Sullivan 2009, (c) Duncan Coutts 2009, (c) Jasper Van der Jeugt 2011",
-    "Copyright : (c) Tom Harper 2008-2009, (c) Bryan O'Sullivan 2009, (c) Duncan Coutts 2009",
-    "Copyright : (c) 2008, 2009 Tom Harper, (c) 2009 Bryan O'Sullivan, (c) 2009 Duncan Coutts",
-    "Copyright : (c) 2008, 2009 Tom Harper, (c) 2009, 2010 Bryan O'Sullivan, (c) 2009 Duncan Coutts",
-    "AUTOMATICALLY GENERATED - DO NOT EDIT",
+    "(c) Bryan O'Sullivan 2009,",
+    "(c) Duncan Coutts 2009,",
+    "(c) Jasper Van der Jeugt 2011",
+    "(c) Duncan Coutts 2009",
+    "(c) 2009 Bryan O'Sullivan,",
+    "(c) 2009 Duncan Coutts",
+    "(c) 2009, 2010 Bryan O'Sullivan,",
+    "Implementation suggested by Alex Mason.",
+    "AUTOMATICALLY GENERATED - DO NOT EDIT Generated by scripts/CaseMapping.hs CaseFolding-16.0.0.txt",
     "Copyright : (c) Bryan O'Sullivan 2009, 2012",
-    "Copyright : (c) Roman Leshchinskiy 2008, (c) Bryan O'Sullivan 2009",
-    "Copyright : (c) Tom Harper 2008-2009, (c) Bryan O'Sullivan 2009-2010, (c) Duncan Coutts 2009",
+    "Copyright : (c) Roman Leshchinskiy 2008,",
+    "(c) Bryan O'Sullivan 2009",
+    "(c) Bryan O'Sullivan 2009-2010,",
     "This function is lifted almost verbatim from GHC.IO.Handle.Text.",
     "This function is completely lifted from GHC.IO.Handle.Text.",
     "This function is modified from GHC.IO.Handle.Text.",
-    "The following functions are largely lifted from GHC.IO.Handle.Text,",
+    "The following functions are largely lifted from GHC.IO.Handle.Text, but adapted to a coinductive stream of data instead of an inductive list.",
     "This function is modified from GHC.Internal.IO.Handle.Text.",
+    "Fast substring search for lazy 'Text', based on work by Boyer, Moore, Horspool, Sunday, and Lundh. Adapted from the strict implementation.",
+    "Moore, Horspool, Sunday, and Lundh. Adapted from the strict implementation.",
     "Copyright : (c) 2011 Bryan O'Sullivan",
     "Copyright : (c) 2014 Bryan O'Sullivan",
+    "Fast substring search for 'Text', based on work by Boyer, Moore, Horspool, Sunday, and Lundh.",
     "(c) 2011 MailRank, Inc.",
     "Copyright : (c) 2010, 2011 Bryan O'Sullivan",
     "Copyright : (c) 2009, 2010, 2012 Bryan O'Sullivan",
     "Copyright : (c) 2009-2015 Bryan O'Sullivan",
-    "Copyright : (c) 2009, 2010, 2011, 2012 Bryan O'Sullivan, (c) 2009 Duncan Coutts, (c) 2008, 2009 Tom Harper",
+    "Copyright : (c) 2009, 2010, 2011, 2012 Bryan O'Sullivan,",
     "Adapted from Data.ByteString.Internal.isSpaceWord8",
     "copyright: 2009-2011 Bryan O'Sullivan, 2008-2009 Tom Harper, 2021 Andrew Lelechenko"
    ]
@@ -788,15 +879,20 @@
     "Copyright : (c) Ross Paterson 2010",
     "Copyright : (c) Ross Paterson 2012",
     "Copyright : (c) Nickolay Kudasov 2016",
-    "Copyright : (c) Andy Gill 2001, (c) Oregon Graduate Institute of Science and Technology, 2001",
+    "Copyright : (c) Andy Gill 2001,",
+    "(c) Oregon Graduate Institute of Science and Technology, 2001",
+    "Delimited continuation operators are taken from Kenichi Asai and Oleg Kiselyov's tutorial at CW 2011, \\\"Introduction to programming with shift and reset\\\" (<http://okmij.org/ftp/continuations/#tutorial>).",
     "Copyright : (C) 2013 Ross Paterson",
     "Copyright : (c) 2007 Magnus Therning",
     "Copyright : (c) 2007 Yitzak Gale, Eric Kidd",
-    "Copyright : (c) Daniel Mendler 2016, (c) Andy Gill 2001, (c) Oregon Graduate Institute of Science and Technology, 2001",
+    "Copyright : (c) Daniel Mendler 2016,",
+    "(c) Andy Gill 2001,",
     "Copyright : (c) Ross Paterson 2017",
-    "Copyright : (c) Andy Gill 2001, (c) Oregon Graduate Institute of Science and Technology 2001",
+    "Taken from the paper \\\"Generalising Monads to Arrows\\\", John Hughes (<http://www.cse.chalmers.se/~rjmh/>), November 1998:",
+    "(c) Oregon Graduate Institute of Science and Technology 2001",
     "Copyright : (c) Ross Paterson 2013",
-    "Copyright : (c) Ross Paterson 2014"
+    "Copyright : (c) Ross Paterson 2014",
+    "A portable library of functor and monad transformers, inspired by the paper ."
    ]
   },
   "transformers-compat": {
@@ -825,8 +921,10 @@
    "notice": "ghc-9.10.3/libraries/unix/LICENSE",
    "credits": [
     "Copyright : (c) Volker Stolz <vs@foldr.org> 2003",
+    "Derived from GModule.chs by M.Weber & M.Chakravarty which is part of c2hs I left the API more or less the same, mostly the flags are different.",
+    "Derived from @GModule.chs@ by M.Weber & M.Chakravarty which is part of c2hs.",
     "Copyright : (c) Daniel Franke 2007",
-    "Copyright : (c) Volker Stolz <vs@foldr.org"
+    "Copyright : (c) Volker Stolz <vs@foldr.org Deian Stefan <deian@cs.stanford.edu"
    ],
    "passages": {
     "cbits/execvpe.c": [
@@ -843,7 +941,9 @@
    "source": "unordered-containers-0.2.20.1.tar.gz",
    "notice": "unordered-containers-0.2.20.1/LICENSE",
    "credits": [
-    "Copyright : 2011 Bryan O'Sullivan"
+    "The below implementation is by Mateusz Kowalczyk, who indicates that benchmarks show it to be faster than one that avoids lifting out lst.",
+    "Copyright : 2011 Bryan O'Sullivan",
+    "copyright: 2010-2014 Johan Tibell 2010 Edward Z. Yang"
    ]
   }
  },
@@ -852,16 +952,40 @@
    "version": "3.5.4.2",
    "licence": "BSD-3-Clause",
    "source": "alex-3.5.4.2.tar.gz",
-   "notice": "alex-3.5.4.2/LICENSE"
+   "notice": "alex-3.5.4.2/LICENSE",
+   "credits": [
+    "This code is in the PUBLIC DOMAIN; you may copy it freely and use it for any purpose whatsoever."
+   ]
   },
   "happy": {
    "version": "2.1.7",
    "licence": "BSD-2-Clause",
    "source": "happy-2.1.7.tar.gz",
    "notice": "happy-2.1.7/LICENSE"
+  },
+  "happy-lib": {
+   "version": "2.1.7",
+   "licence": "BSD-2-Clause",
+   "source": "happy-lib-2.1.7.tar.gz",
+   "notice": "happy-2.1.7/LICENSE",
+   "notice in": "happy-2.1.7.tar.gz"
   }
  },
  "origins": {
+  "base64-bytestring": {
+   "version": "1.0.0.1",
+   "licence": "BSD-3-Clause",
+   "in": "bytestring",
+   "source": "base64-bytestring-1.0.0.1.LICENSE",
+   "file": "LICENSE"
+  },
+  "FARSH": {
+   "version": "9743448d",
+   "licence": "MIT",
+   "in": "hashable, rts",
+   "source": "FARSH-9743448d.LICENSE",
+   "file": "LICENSE"
+  },
   "cereal": {
    "version": "0.5.8.3",
    "licence": "BSD-3-Clause",
@@ -969,6 +1093,10 @@
     "a benchmark and its data"
    ],
    [
+    "^(alex|happy|happy-lib)/(?!data/(AlexTemplate|HappyTemplate)\\.hs$)",
+    "the generator itself; only its template enters the program"
+   ],
+   [
     "^text/simdutf/",
     "GHC builds its text library without this code",
     "simdutf"
@@ -980,99 +1108,129 @@
   ],
   "prose": {
    "array": [
-    "Returns a new array derived from the original array by applying a",
-    "Constructs a new array derived from the original array by applying a"
+    "Returns a new array derived from the original array by applying a function to each of the elements.",
+    "Returns a new array derived from the original array by applying a function to each of the indices.",
+    "Constructs a new array derived from the original array by applying a function to each of the elements.",
+    "Constructs a new array derived from the original array by applying a function to each of the indices."
    ],
    "base": [
-    "WARNING: ghc-experimental.cabal is automatically generated from ghc-experimental.cabal.in",
-    "When the elements of the structure are taken from a 'Monoid', the",
+    "WARNING: ghc-experimental.cabal is automatically generated from ghc-experimental.cabal.in Make sure you are editing ghc-experimental.cabal.in, not ghc-experimental.cabal",
+    "a kind of broadcast channel, where data written by anyone is seen by everyone else.",
+    "When the elements of the structure are taken from a 'Monoid', the definition of 'fold' must agree with __@foldMap id@__:",
+    "The 'mapM_' idiom works verbatim if the type of __@mvalue@__ is later refactored from __@Maybe a@__ to __@Either e a@__ (assuming it remains OK to silently do nothing in the 'Left' case).",
     "parameterized by the type of values derived from flags.",
-    "Return a string describing the usage of a command, derived from",
+    "Return a string describing the usage of a command, derived from the header (first argument) and the options described by the second argument.",
     "as num, but taken from argument list",
     ".* as num, but taken from argument list"
    ],
    "binary": [
-    "The format used can be automatically generated, or"
+    "The format used can be automatically generated, or you can choose to implement a custom format if needed."
    ],
    "bytestring": [
-    "This function tries to take the same lock taken by",
-    "lifted to conversions from Haskell values to 'Builder's by wrapping them"
+    "This function tries to take the same lock taken by 'wantWritableHandle'. Therefore, we cannot call 'S.hPut' inside 'wantWritableHandle'.",
+    "lifted to conversions from Haskell values to 'Builder's by wrapping them with a bound-check. The compiler can implement this bound-check very efficiently (i.e, a single comparison of the difference of two pointers to a"
    ],
    "containers": [
-    "the original code forms Three 1 2 3 | [node3 4 5 6, node3 7 8 9, node3 10 11",
-    "The original implementation of the list shortener, getNodes, included the"
+    "the original code forms Three 1 2 3 | [node3 4 5 6, node3 7 8 9, node3 10 11 12, ...] | Two 301 302",
+    "The original implementation of the list shortener, getNodes, included the recursive step"
    ],
    "ghc-bignum": [
+    "Backend based on the GNU GMP library.",
     "are automatically derived from the instances for Word, Int, Word8, Word16, etc.",
     "Before GHC 8.11 we use the exception trick taken from #14664"
    ],
    "ghc-boot-th": [
-    "WARNING: ghc-boot-th.cabal is automatically generated from"
+    "WARNING: ghc-boot-th.cabal is automatically generated from ghc-boot-th.cabal.in by ../../configure. Make sure you are editing ghc-boot-th.cabal.in, not ghc-boot-th.cabal."
    ],
    "ghc-internal": [
-    "WARNING: ghc-internal.cabal is automatically generated from ghc-internal.cabal.in by",
-    "Instances can be derived automatically by enabling the @DeriveFoldable@",
-    "The fact that as many elements as possible are translated is used by the IO",
-    "There is additional notation (borrowed from GNU iconv) for specifying",
-    "taken from the value of BUFSIZ on the current platform. This value",
+    "WARNING: ghc-internal.cabal is automatically generated from ghc-internal.cabal.in by the top-level ./configure script. Make sure you are editing ghc-internal.cabal.in, not ghc-internal.cabal.",
+    "Instances can be derived automatically by enabling the @DeriveFoldable@ extension. For example, a derived instance for a binary tree might be:",
+    "The fact that as many elements as possible are translated is used by the IO library in order to report translation errors at the point they actually occur, rather than when the buffer is translated.",
+    "There is additional notation (borrowed from GNU iconv) for specifying how illegal characters are handled:",
+    "taken from the value of BUFSIZ on the current platform. This value varies too much though: it is 512 on Windows, 1024 on OS X and 8192 on Linux. So let's just use a decent size on every platform:",
     "Offset taken from handle",
-    "'True' if no further input can be taken from @hdl@ or for a",
+    "'True' if no further input can be taken from @hdl@ or for a physical file, if the current I\\/O position is equal to the length of the file. Otherwise, it returns 'False'.",
     "lifted types, so we have to cheat by coercing.",
     "liftST is useful when we want a lifted result from an ST computation.",
     "In parallel GC, the max amount of data copied by any one thread.",
     "In parallel GC, the amount of balanced data copied by all threads",
+    "and mimics the function signature of 'System.Posix.Env.setEnv' from the @unix@ package.",
     "XXX Copied from GHC.Handle"
    ],
    "ghc-prim": [
-    "Lifted, heterogeneous equality. By lifted, we mean that it",
-    "Lifted, homogeneous equality. By lifted, we mean that it"
+    "divModInt# is written by deriving the following code similarly to divInt# and modInt# (see Note [divInt# implementation] and Note [modInt implementation]).",
+    "Lifted, heterogeneous equality. By lifted, we mean that it can be bogus (deferred type error). By heterogeneous, the two types @a@ and @b@ might have different kinds. Because @~~@ can",
+    "Lifted, homogeneous equality. By lifted, we mean that it can be bogus (deferred type error). By homogeneous, the two types @a@ and @b@ must have the same kinds."
    ],
    "hashable": [
-    "a 'Data.Map' to store keys derived from untrusted input or to use a",
-    "It will generate a proper high entropy secret derived from the blob of bytes."
+    "Mix hash is inspired by how xxh3 works on small (<=16byte) inputs.",
+    "a 'Data.Map' to store keys derived from untrusted input or to use a hash function (e.g. SipHash) that's resistant to such attacks. A future version of this library might ship with such hash functions.",
+    "Classic 64-bit adaptation of XXH32. Just as simple, and runs well on most 64-bit systems (but _not_ 32-bit systems).",
+    "It will generate a proper high entropy secret derived from the blob of bytes.",
+    "Credit to RedSpah for noticing this bug."
    ],
    "mtl": [
-    "[Useful for:] Monads can be derived from monad transformers applied to the"
+    "[Useful for:] Monads can be derived from monad transformers applied to the 'Identity' monad."
    ],
    "rts": [
-    "NB. this field needs to be modified by tasks other than the",
+    "cap %d: Trying to steal work from other capabilities\", cap->no)",
+    "NB. this field needs to be modified by tasks other than the running_task, so it requires cap->lock to modify. A task can check whether it is NULL without taking the lock, however.",
     "Idea stolen from PrimOps.cmm:stg_newArrayzh()",
+    "Make an exact copy of a PAP, except that we combine the current CCS with the CCS in the PAP. See Note [Evaluating functions with profiling] in Apply.cmm",
     "case AP: /* Copied from stg_AP_entry.",
-    "An array containing ptrs to all the symbol names copied from",
-    "`task->cap->running_task != task` because the capability can be taken by",
+    "An array containing ptrs to all the symbol names copied from this object into the global symbol hash table. This is so that we know which parts of the latter mapping to nuke when this",
+    "`task->cap->running_task != task` because the capability can be taken by other capabilities. Doing this check is justified because rts_pause is a user facing function and we want good error reporting. We also don't",
     "This task owns a capability (and it can't be taken by other capabilities).",
-    "the TVar, (b) the expected value seen in the TVar, (c) the new value that the",
-    "Mutator time is derived from the process's CPU time, subtracting out",
-    "adjustor code can be simply copied from a \"template\" and the adjustor fixed",
-    "where the StgTSO_what_next() macro is automatically generated by",
+    "tryStealSpark: try to steal a spark from a Capability.",
+    "begin{verbatim makeStablePtr# :: a -> State# RealWorld -> (# RealWorld, a #) freeStablePtr# :: StablePtr# a -> State# RealWorld -> State# RealWorld",
+    "end{verbatim",
+    "Mutator time is derived from the process's CPU time, subtracting out contributions from stop-the-world and concurrent GCs.",
+    "To run an STG function from C land, call",
+    "Rewritten by: Ben Gamari (Well-Typed)",
+    "Multiple readers can steal from the read end (position top), and are synchronised without a lock, based on a cas of the top position. One reader wins, the others return NULL for a failure.",
+    "adjustor code can be simply copied from a \"template\" and the adjustor fixed up.",
+    "where the StgTSO_what_next() macro is automatically generated by utils/deriveConstants. If you need to access a field that doesn't already have a macro, edit that program (it's pretty self-explanatory).",
     "A similar measure is also taken in rts/NonMoving.h, but that isn't visible from C",
     "In parallel GC, the max amount of data copied by any one thread",
     "In parallel GC, the amount of balanced data copied by all threads",
-    "Constants which are derived automatically from other definitions in",
+    "Constants which are derived automatically from other definitions in the system (eg. structure sizes) are generated into the file DerivedConstants.h by a C program (utils/deriveConstants).",
     "rts/include/Constants.h, all constants here are derived from these.",
-    "Note: fields marked with [READ ONLY] must not be modified by the",
-    "Used to mark GC-pointer fields which can be modified by the mutator after",
-    "The caller must ensure that `closure` is not modified (or moved by the GC)",
-    "Mutable pointer fields are those which can be modified by the mutator. These",
-    "These should probably be automatically generated in order to",
+    "Note: fields marked with [READ ONLY] must not be modified by the client of the block allocator API. All other fields can be freely modified.",
+    "Used to mark GC-pointer fields which can be modified by the mutator after an object is made visible on the heap. See Note [Heap memory barriers] in SMP.h for details.",
+    "The caller must ensure that `closure` is not modified (or moved by the GC) for the duration of the call to `collect_pointers`.",
+    "Mutable pointer fields are those which can be modified by the mutator. These require a bit more care as they may break the causality argument given above. For instance, consider an object O (e.g. a MUT_VAR) with a mutable",
+    "These should probably be automatically generated in order to keep them consistent with the macros that use them (which are defined in Cmm.h)",
     "P -- is the address of the place being relocated (derived from r_offset).",
-    "What's going on with name decoration? Well, original code",
+    "The current code is based on version 0.99.6 - October 2013",
+    "Based on Import Library specification. PE Spec section 7.1",
+    "What's going on with name decoration? Well, original code have some crufty and ad-hocish paths related mostly to very old mingw gcc/binutils/runtime combinations. Now mingw-w64 offers pretty",
+    "were suggested by Fangrui Song (a.k.a. @MaskRay) in a comment on the ticket discussing the motivating FreeBSD issue: <https://gitlab.haskell.org/ghc/ghc/-/issues/19086#note_347076>.",
     "be close enough to the original code so that short relocations will work.",
-    "that would be taken up by block descriptors in the second and",
-    "can reuse the space taken up by dead heap objects. This choice is less good",
-    "ordinary heap space (not the large_objects list), and are copied by",
+    "that would be taken up by block descriptors in the second and subsequent megablock. This is so we can tally the count with the number of blocks allocated in the system, for memInventory().",
+    "we stole a register for gct, but this function is called from outside* the GC where the register variable is not in effect, so we need to save and restore it here. NB. only call",
+    "During parallel garbage collections, idle gc threads will steal work from other threads. If they see no work to steal then they will wait on a condition variabl(gc_running_cv).",
+    "can reuse the space taken up by dead heap objects. This choice is less good for fragmentation caused by a few pinned objects retaining blocks.",
+    "can't steal from the todo_overflwo list, so they may be idle as the first gc thread works diligently on it's todo_overflow list. In practice this has not been observed to occur.",
+    "ordinary heap space (not the large_objects list), and are copied by evacuate().",
     "only modified by the collector.",
+    "TSO, both threads will produce a copy of the TSO in their respective to-space. However, only one will succeed in turning the from-space TSO into a forwarding pointer. Consequently, tidyThreadList will find and update the",
+    "steal work from the global queue and starve other threads if there is other work we can usefully be doing.",
     "The number of live words which will be copied by the copying collector.",
-    "The number of live words which will not be copied by the copying collector",
+    "The number of live words which will not be copied by the copying collector This includes data living in non-moving collector segments, compact blocks and large/pinned blocks.",
     "The number of live blocks which will be copied by the copying collector.",
-    "The number of live blocks which will not be copied by the copying collector",
-    "data will be copied out of fragmented megablocks. The new block is chosen from",
-    "which fresh blocks are taken from when we need a new one for a pinned block rather",
-    "It will generate a proper high entropy secret derived from the blob of bytes."
+    "The number of live blocks which will not be copied by the copying collector This includes non-moving collector segments, compact blocks and large/pinned blocks.",
+    "data will be copied out of fragmented megablocks. The new block is chosen from the free list where the aim is to choose a gap of approximately the right size for the copied block so the data will end up in a probably less fragmented block.",
+    "which fresh blocks are taken from when we need a new one for a pinned block rather than threatening the continuity of the nursery. The size of this list is controlled by the PINNED_EMPTY_SIZE macro.",
+    "Classic 64-bit adaptation of XXH32. Just as simple, and runs well on most 64-bit systems (but _not_ 32-bit systems).",
+    "It will generate a proper high entropy secret derived from the blob of bytes.",
+    "Credit to RedSpah for noticing this bug."
+   ],
+   "stm": [
+    "a kind of broadcast channel, where data written by anyone is seen by everyone else."
    ],
    "template-haskell": [
-    "'Lift' instances can be derived automatically by use of the @-XDeriveLift@",
-    "WARNING: template-haskell.cabal is automatically generated from template-haskell.cabal.in by"
+    "'Lift' instances can be derived automatically by use of the @-XDeriveLift@ GHC language extension:",
+    "WARNING: template-haskell.cabal is automatically generated from template-haskell.cabal.in by ../../configure. Make sure you are editing template-haskell.cabal.in, not template-haskell.cabal."
    ],
    "time": [
     "Missing information will be derived from 1970-01-01 00:00 UTC (which was a Thursday).",
@@ -1083,8 +1241,8 @@
    ],
    "transformers": [
     "and state modified by applying @f@.",
-    "@'withState' f m@ executes action @m@ on a state modified by",
-    "@'withStateT' f m@ executes action @m@ on a state modified by"
+    "@'withState' f m@ executes action @m@ on a state modified by applying @f@.",
+    "@'withStateT' f m@ executes action @m@ on a state modified by applying @f@."
    ],
    "unix": [
     "hack copied from System.Posix.Files",
@@ -1094,146 +1252,283 @@
   },
   "origins": {
    "ansi-terminal": {
-    "Borrowed from an HSpec patch by Simon Hengel": {
-     "need": "origins/hspec-2.7.1/LICENSE"
+    "Borrowed from an HSpec patch by Simon Hengel (https://github.com/hspec/hspec/commit/d932f03317e0e2bd08c85b23903fb8616ae642bd)": {
+     "need": [
+      "origins/hspec-2.7.1/LICENSE"
+     ]
     }
    },
    "base": {
+    "mostly based on parsing work by Doaitse Swierstra.": {
+     "why": "names of functions"
+    },
     "This example was adapted from the original Concurrent Haskell paper.": {
      "why": "an example from a paper, in a comment"
     },
     "Derived from @primitive@ package.": {
-     "need": "origins/primitive-0.7.4.0/LICENSE"
+     "need": [
+      "origins/primitive-0.7.4.0/LICENSE"
+     ]
+    },
+    "Portions obtained from hbc (c) Lennart Augusstson": {
+     "why": "no separate terms found; the credit is in the archive and in its list of open credits",
+     "open": true
+    },
+    "in a standalone program. It is essentially a Haskell port of the GNU @getopt@ library.": {
+     "unlinked": "GetOpt"
     },
     "This is a module of parser combinators, originally written by Koen Claessen.": {
-     "why": "written for GHC’s libraries and distributed under their licence; the credit is in the archive"
+     "why": "written for GHC’s libraries and distributed under their licence"
     }
    },
    "binary": {
+    "This module was written based on <http://hackage.haskell.org/package/reinterpret-cast-0.1.0/docs/src/Data-ReinterpretCast-Internal-ImplArray.html>.": {
+     "why": "only for versions of base before 4.11; the functions now come from base"
+    },
     "Borrowed from the cereal package.": {
-     "need": "origins/cereal-0.5.8.3/LICENSE"
+     "need": [
+      "origins/cereal-0.5.8.3/LICENSE"
+     ]
     }
    },
    "bytestring": {
-    "These CPP conditions are taken from ghc-prim:": {
-     "need": "packages/ghc-prim-0.12.0/LICENSE"
+    "The current implementation is based on a table based encoding inspired by the code in the 'base64-bytestring' library by Bryan O'Sullivan. In our benchmarks on a 32-bit machine it turned out to be the fastest": {
+     "need": [
+      "origins/base64-bytestring-1.0.0.1/LICENSE"
+     ]
+    },
+    "Original GHC implementation by Bryan O\\'Sullivan.": {
+     "why": "contributed to the package itself"
+    },
+    "These CPP conditions are taken from ghc-prim: https://gitlab.haskell.org/ghc/ghc/-/blob/73b5c7ce33929e1f7c9283ed7c2860aa40f6d0ec/libraries/ghc-prim/cbits/ctz.c#L31-57 credit to Herbert Valerio Riedel, Erik de Castro Lopo": {
+     "need": [
+      "packages/ghc-prim-0.12.0/LICENSE"
+     ]
+    },
+    "credit to Herbert Valerio Riedel, Erik de Castro Lopo": {
+     "why": "names the authors of conditions that the credit before it covers"
+    },
+    "inspired by: http://www.jb.man.ac.uk/~slowe/cpp/itoa.html": {
+     "why": "no separate terms found; the credit is in the archive and in its list of open credits. The page is now at www.strudel.org.uk/itoa and marks one of its versions as GPLv3",
+     "open": true
     }
    },
    "colour": {
-    "Names taken from SVG 1.1 specification,": {
-     "why": "names of colours and their values from a specification; the credit is in the archive"
+    "Names taken from SVG 1.1 specification, <http://www.w3.org/TR/SVG11/types.html#ColorKeywords>.": {
+     "why": "names of colours and their values from a specification"
     }
    },
    "containers": {
+    "an adaptation of Hopcroft and Tarjan's. The implementation, however, has been modified from King and Launchbury to make it efficient.": {
+     "why": "an algorithm from a paper"
+    },
     "been modified from King and Launchbury to make it efficient.": {
      "why": "an algorithm from a paper"
     },
     "This implementation was stolen from 'Control.Lens.At'.": {
-     "need": "origins/lens-5.0.1/LICENSE"
+     "need": [
+      "origins/lens-5.0.1/LICENSE"
+     ]
     },
     "This implementation was modified from 'Control.Lens.At'.": {
-     "need": "origins/lens-5.0.1/LICENSE"
+     "need": [
+      "origins/lens-5.0.1/LICENSE"
+     ]
     },
-    "The implementation we use (slightly modified from one that Edward Kmett": {
+    "multiplication and DeBrujn indeces, which was proposed by Edward Kmett <http://haskell.org/pipermail/libraries/2011-September/016749.html": {
      "why": "contributed to the package itself"
     },
-    "Implemented using an algorithm adapted from": {
+    "implemented by Lennart Spitzner. It avoids the rebuilding the original (|>)-based implementation suffered from. It also avoids the excessive pair allocations Paterson's implementation suffered from.": {
+     "why": "contributed to the package itself"
+    },
+    "The implementation we use (slightly modified from one that Edward Kmett hacked together) is also optimal but performs better in practice. We map each element a in as to a set made up of (a,b) for every element b in bs,": {
+     "why": "contributed to the package itself"
+    },
+    "Implemented using an algorithm adapted from Breadth-First Numbering: Lessons from a Small Exercise in Algorithm Design/, by Chris Okasaki, /ICFP'00/.": {
      "why": "an algorithm from a paper"
     },
-    "based on the code on": {
+    "[bitcount] as posted by David F. Place to haskell-cafe on April 11, 2006, based on the code on http://graphics.stanford.edu/~seander/bithacks.html#CountBitsSetKernighan,": {
+     "why": "the code in that place is gone; a call of popCount is left"
+    },
+    "based on the code on http://graphics.stanford.edu/~seander/bithacks.html#CountBitsSetKernighan, where the following source is given:": {
      "why": "the code in that place is gone; a call of popCount is left"
     }
    },
    "filepath": {
     "License : MIT": {
-     "need": "origins/MIT/MIT.txt"
+     "need": [
+      "origins/MIT/MIT.txt"
+     ]
     }
    },
    "ghc-bignum": {
-    "This has been adapted from the legacy `integer-gmp` package written by": {
-     "why": "an earlier library of GHC by the holder whom LICENSE and this list name"
+    "This has been adapted from the legacy `integer-gmp` package written by Herbert Valerio Riedel.": {
+     "why": "an earlier library of GHC by a holder whom the credits name"
     }
    },
    "ghc-internal": {
+    "The algorithm is due to Ron Rivest. This code was written by Colin Plumb in 1993, no copyright is claimed.": {
+     "why": "the algorithm; the code is dedicated to the public"
+    },
     "This example was adapted from the original Concurrent Haskell paper.": {
      "why": "an example from a paper, in a comment"
     },
-    "The implementation is copied from the transformers package with the": {
-     "need": "packages/transformers-0.6.1.1/LICENSE"
+    "The implementation is copied from the transformers package with the return tuple swapped.": {
+     "need": [
+      "packages/transformers-0.6.1.1/LICENSE"
+     ]
     },
-    "Efficient definition, adapted from Data.Sequence": {
-     "need": "packages/containers-0.7/LICENSE"
+    "steal a technique from Shachaf and Edward Kmett and adapt it to the current (rather clean) setting. Instead of using N . f, we use N #. f, which is just": {
+     "why": "a technique"
+    },
+    "Efficient definition, adapted from Data.Sequence (Note that making this INLINABLE instead of INLINE allows 'findIndex' to fuse, fixing #15426.)": {
+     "need": [
+      "packages/containers-0.7/LICENSE"
+     ]
     },
     "stolen from HBC": {
-     "why": "GHC distributes these lines under its own licence and states no other; the credit is in the archive"
+     "why": "no separate terms found; the credit is in the archive and in its list of open credits",
+     "open": true
     },
     "Quick Sort algorithm taken from HBC's QSort library.": {
-     "why": "GHC distributes these lines under its own licence and states no other; the credit is in the archive"
+     "why": "a remark that stayed; the sorting code after it came from nhc12, see the next credit"
     },
-    "This code originally contributed to the nhc12 compiler by Thomas Nordin": {
-     "why": "contributed to GHC; it distributes these lines under its own licence; the credit is in the archive"
+    "This code originally contributed to the nhc12 compiler by Thomas Nordin in 2002. Rumoured to have been based on code by Lennart Augustsson, e.g.": {
+     "why": "no separate terms found; the credit is in the archive and in its list of open credits",
+     "open": true
     },
     "in 2002. Rumoured to have been based on code by Lennart Augustsson, e.g.": {
      "why": "belongs to the credit above"
     },
+    "HBC version (stolen) here's a more efficient version": {
+     "why": "no separate terms found; the credit is in the archive and in its list of open credits",
+     "open": true
+    },
+    "with credit to Conal Elliott for 'ty', Erik Hesselink & Martijn van Steenbergen for 'type-equality', Edward Kmett for 'eq', and Gabor Greif for 'type-eq'": {
+     "why": "contributed to the package itself"
+    },
+    "Portions obtained from hbc (c) Lennart Augusstson": {
+     "why": "no separate terms found; the credit is in the archive and in its list of open credits",
+     "open": true
+    },
     "Copied from the singletons package": {
-     "need": "origins/singletons-2.4.1/LICENSE"
+     "need": [
+      "origins/singletons-2.4.1/LICENSE"
+     ]
     },
     "UTF-8 primitives, lifted from Data.Text.Fusion.Utf8": {
-     "need": "packages/text-2.1.3/LICENSE"
+     "need": [
+      "packages/text-2.1.3/LICENSE"
+     ]
     },
-    "Adapted from:": {
+    "HBC version (stolen)": {
+     "why": "no separate terms found; the credit is in the archive and in its list of open credits",
+     "open": true
+    },
+    "n.b., the order of these cases matters; these are cribbed from gcc case 1: end of input": {
+     "unlinked": "ResponseFile"
+    },
+    "Adapted from: https://msdn.microsoft.com/en-us/library/windows/desktop/aa364962.aspx": {
      "why": "a function for Windows only"
     },
     "XXX bits copied from System.FilePath, since that's not available here": {
-     "need": "packages/filepath-1.5.4.0/LICENSE"
+     "need": [
+      "packages/filepath-1.5.4.0/LICENSE"
+     ]
     },
     "This is a library of parser combinators, originally written by Koen Claessen.": {
-     "why": "written for GHC’s libraries and distributed under their licence; the credit is in the archive"
+     "why": "written for GHC’s libraries and distributed under their licence"
     },
-    "DO NOT EDIT: This file is automatically generated by the internal tool ucd2haskell,": {
-     "need": "packages/ghc-internal-9.1003.0/tools/ucd2haskell/LICENSE"
+    "DO NOT EDIT: This file is automatically generated by the internal tool ucd2haskell, with data from: https://www.unicode.org/Public/15.1.0/ucd/DerivedCoreProperties.txt.": {
+     "need": [
+      "packages/ghc-internal-9.1003.0/tools/ucd2haskell/LICENSE",
+      "origins/unicode-16.0/LICENSE"
+     ]
     },
     "with data from: https://www.unicode.org/Public/15.1.0/ucd/DerivedCoreProperties.txt.": {
-     "need": "origins/unicode-16.0/LICENSE"
+     "need": [
+      "packages/ghc-internal-9.1003.0/tools/ucd2haskell/LICENSE",
+      "origins/unicode-16.0/LICENSE"
+     ]
+    },
+    "DO NOT EDIT: This file is automatically generated by the internal tool ucd2haskell, with data from: https://www.unicode.org/Public/15.1.0/ucd/UnicodeData.txt.": {
+     "need": [
+      "packages/ghc-internal-9.1003.0/tools/ucd2haskell/LICENSE",
+      "origins/unicode-16.0/LICENSE"
+     ]
     },
     "with data from: https://www.unicode.org/Public/15.1.0/ucd/UnicodeData.txt.": {
-     "need": "origins/unicode-16.0/LICENSE"
+     "need": [
+      "packages/ghc-internal-9.1003.0/tools/ucd2haskell/LICENSE",
+      "origins/unicode-16.0/LICENSE"
+     ]
     },
     "DO NOT EDIT: This file is automatically generated by the internal tool ucd2haskell.": {
-     "need": "packages/ghc-internal-9.1003.0/tools/ucd2haskell/LICENSE"
+     "need": [
+      "packages/ghc-internal-9.1003.0/tools/ucd2haskell/LICENSE"
+     ]
     }
    },
    "hashable": {
+    "have been contributed by @easyaspi314": {
+     "why": "contributed to the library itself"
+    },
     "Adapted from https://github.com/google/highwayhash/blob/master/highwayhash/hh_vsx.h.": {
      "why": "the passage is for POWER processors only"
     },
     "Pseudorandom secret taken directly from FARSH.": {
-     "why": "192 bytes of constants; the header that states the terms of xxHash is in the archive with this credit"
+     "need": [
+      "origins/FARSH-9743448d/LICENSE"
+     ]
+    },
+    "inspired by Pelle Evensen's rrmxmx preferable when input has not been previously mixed": {
+     "why": "a mixing step named after its author"
+    },
+    "this mix is inspired by Pelle Evensen's rrmxmx": {
+     "why": "a mixing step named after its author"
     }
    },
    "mtl": {
-    "A function to increment a counter. Taken from the paper": {
+    "inspired by the Haskell Monad Template Library from Andy Gill (<http://web.cecs.pdx.edu/~andy/>)": {
+     "why": "the package’s own history"
+    },
+    "Inspired by the paper Functional Programming with Overloading and Higher-Order Polymorphism/, Mark P Jones (<http://web.cecs.pdx.edu/~mpj/>)": {
+     "why": "a paper"
+    },
+    "This module is inspired by the paper Functional Programming with Overloading and Higher-Order Polymorphism/, Mark P Jones (<http://web.cecs.pdx.edu/~mpj/>)": {
+     "why": "a paper"
+    },
+    "A function to increment a counter. Taken from the paper Generalising Monads to Arrows/, John Hughes (<http://www.cse.chalmers.se/~rjmh/Papers/arrows.pdf>), November 1998:": {
      "why": "an example from a paper, in a comment"
+    },
+    "A function to increment a counter. Taken from the paper Generalising Monads to Arrows/, John Hughes (<http://www.math.chalmers.se/~rjmh/>), November 1998:": {
+     "why": "an example from a paper, in a comment"
+    },
+    "Inspired by the paper Functional Programming with Overloading and Higher-Order Polymorphism/, Mark P Jones (<http://web.cecs.pdx.edu/~mpj/pubs/springschool.html>)": {
+     "why": "a paper"
     }
    },
    "optparse-applicative": {
     "Derived from Drezil's post in #169.": {
      "why": "offered in the project’s own tracker"
     },
-    "This is modified from": {
-     "why": "the Haskell wiki’s edit distance after a published paper; the credit is in the archive"
+    "This is modified from https://wiki.haskell.org/Edit_distance and is originally from Lloyd Allison's paper": {
+     "why": "an edit distance from the Haskell wiki, after the paper that the comment names"
     },
-    "and is originally from Lloyd Allison's paper": {
+    "and is originally from Lloyd Allison's paper Lazy Dynamic-Programming can be Eager": {
      "why": "names the paper behind the function above"
     }
    },
    "os-string": {
     "License : MIT": {
-     "need": "origins/MIT/MIT.txt"
+     "need": [
+      "origins/MIT/MIT.txt"
+     ]
     },
     "Windows encoding (ripped off from base)": {
-     "need": "packages/base-4.20.2.0/LICENSE"
+     "need": [
+      "packages/base-4.20.2.0/LICENSE"
+     ]
     }
    },
    "pretty": {
@@ -1243,81 +1538,152 @@
    },
    "rts": {
     "conditional code for mkdir lifted from lndir.c": {
-     "why": "one call of mkdir; the credit is in the archive"
+     "why": "no separate terms found; the credit is in the archive and in its list of open credits",
+     "open": true
+    },
+    "We borrow the approach that the LLVM JIT uses to resolve these symbols. See http://llvm.org/PR274 and #7072 for more info.": {
+     "why": "names a technique; the code is a list of symbols"
+    },
+    "Inspired by MacFUSE /proc implementation": {
+     "why": "calls one function of macOS in a loop"
     },
     "borrowed from the MUSL libc project": {
-     "need": "origins/musl-1.2.6/COPYRIGHT"
+     "need": [
+      "origins/musl-1.2.6/COPYRIGHT"
+     ]
     },
-    "Figure out what kind of section it is. Logic derived from": {
+    "Encoding and decoding Doubles. Code based on the HBC code (lib/fltcode.c).": {
+     "why": "no separate terms found; the credit is in the archive and in its list of open credits",
+     "open": true
+    },
+    "based on defs in GNU libc <ieee754.h": {
+     "why": "layouts of floating-point numbers after that header, now in ghc-internal/cbits/primFloat.c; section 5 of the LGPL 2.1 leaves object code that uses only layouts unrestricted"
+    },
+    "Code largely pinched from old RTS, then hacked to bits. We also do lazy black holing here.": {
+     "why": "an earlier version of GHC’s own runtime system"
+    },
+    "Figure out what kind of section it is. Logic derived from Figure 1.14 (\"Special Sections\") of the ELF document (\"Portable Formats Specification, Version 1.1\").": {
      "why": "a table in a published specification"
     },
-    "The files in ELFRelocs/ have been taken from": {
-     "need": "packages/rts-1.0.2/linker/ELFRelocs/LICENSE-LLVM.TXT"
+    "This logic mimicks _dl_addr_inside_object from glibc For reference: int": {
+     "why": "a comment quotes this function of glibc; the code beside it records ranges and is its own"
+    },
+    "The files in ELFRelocs/ have been taken from the LLVM project. See ELFRelocs/LICENSE-LLVM.TXT for the University of Illinois Open Source License": {
+     "need": [
+      "packages/rts-1.0.2/linker/ELFRelocs/LICENSE-LLVM.TXT"
+     ]
+    },
+    "have been contributed by @easyaspi314": {
+     "why": "contributed to the library itself"
     },
     "Adapted from https://github.com/google/highwayhash/blob/master/highwayhash/hh_vsx.h.": {
      "why": "the passage is for POWER processors only"
     },
     "Pseudorandom secret taken directly from FARSH.": {
-     "why": "192 bytes of constants; the header that states the terms of xxHash is in the archive with this credit"
+     "need": [
+      "origins/FARSH-9743448d/LICENSE"
+     ]
+    },
+    "inspired by Pelle Evensen's rrmxmx preferable when input has not been previously mixed": {
+     "why": "a mixing step named after its author"
+    },
+    "this mix is inspired by Pelle Evensen's rrmxmx": {
+     "why": "a mixing step named after its author"
     }
    },
    "template-haskell": {
-    "The code in this module has been ripped from containers-0.5.5.1:Data.Map.Base [1] almost": {
-     "need": "packages/containers-0.7/LICENSE"
+    "The code in this module has been ripped from containers-0.5.5.1:Data.Map.Base [1] almost verbatimely to avoid a dependency of 'template-haskell' on the containers package.": {
+     "need": [
+      "packages/containers-0.7/LICENSE"
+     ]
     },
     "Vendored from filepath v1.4.2.2": {
-     "need": "origins/filepath-1.4.2.2/LICENSE"
+     "need": [
+      "origins/filepath-1.4.2.2/LICENSE"
+     ]
     }
    },
    "text": {
     "Taken from https://en.wikipedia.org/wiki/Hamming_weight": {
-     "why": "a published bit count; the credit is in the archive"
+     "why": "a published bit count"
     },
-    "AUTOMATICALLY GENERATED - DO NOT EDIT": {
-     "need": "origins/unicode-16.0/LICENSE"
+    "Implementation suggested by Alex Mason.": {
+     "why": "contributed to the package itself"
+    },
+    "AUTOMATICALLY GENERATED - DO NOT EDIT Generated by scripts/CaseMapping.hs CaseFolding-16.0.0.txt": {
+     "need": [
+      "origins/unicode-16.0/LICENSE"
+     ]
     },
     "This function is lifted almost verbatim from GHC.IO.Handle.Text.": {
-     "need": "packages/base-4.20.2.0/LICENSE"
+     "need": [
+      "packages/base-4.20.2.0/LICENSE"
+     ]
     },
     "This function is completely lifted from GHC.IO.Handle.Text.": {
-     "need": "packages/base-4.20.2.0/LICENSE"
+     "need": [
+      "packages/base-4.20.2.0/LICENSE"
+     ]
     },
     "This function is modified from GHC.IO.Handle.Text.": {
-     "need": "packages/base-4.20.2.0/LICENSE"
+     "need": [
+      "packages/base-4.20.2.0/LICENSE"
+     ]
     },
-    "The following functions are largely lifted from GHC.IO.Handle.Text,": {
-     "need": "packages/base-4.20.2.0/LICENSE"
+    "The following functions are largely lifted from GHC.IO.Handle.Text, but adapted to a coinductive stream of data instead of an inductive list.": {
+     "need": [
+      "packages/base-4.20.2.0/LICENSE"
+     ]
     },
     "This function is modified from GHC.Internal.IO.Handle.Text.": {
-     "need": "packages/base-4.20.2.0/LICENSE"
+     "need": [
+      "packages/base-4.20.2.0/LICENSE"
+     ]
     },
-    "Fast substring search for lazy 'Text', based on work by Boyer,": {
+    "Fast substring search for lazy 'Text', based on work by Boyer, Moore, Horspool, Sunday, and Lundh. Adapted from the strict implementation.": {
      "why": "a published algorithm"
     },
-    "Moore, Horspool, Sunday, and Lundh. Adapted from the strict": {
-     "why": "a published algorithm, adapted from the module beside it"
+    "Moore, Horspool, Sunday, and Lundh. Adapted from the strict implementation.": {
+     "why": "a published algorithm"
     },
-    "Fast substring search for 'Text', based on work by Boyer, Moore,": {
+    "Fast substring search for 'Text', based on work by Boyer, Moore, Horspool, Sunday, and Lundh.": {
      "why": "a published algorithm"
     },
     "Adapted from Data.ByteString.Internal.isSpaceWord8": {
-     "need": "packages/bytestring-0.12.2.0/LICENSE"
+     "need": [
+      "packages/bytestring-0.12.2.0/LICENSE"
+     ]
+    }
+   },
+   "time": {
+    "Note: this file derives from old-locale:System.Locale.hs, which is copyright (c) The University of Glasgow 2001": {
+     "need": [
+      "origins/old-locale-1.0.0.7/LICENSE"
+     ]
     }
    },
    "transformers": {
-    "Delimited continuation operators are taken from Kenichi Asai and Oleg": {
+    "Delimited continuation operators are taken from Kenichi Asai and Oleg Kiselyov's tutorial at CW 2011, \\\"Introduction to programming with shift and reset\\\" (<http://okmij.org/ftp/continuations/#tutorial>).": {
      "why": "names of operators from a paper"
     },
-    "Taken from the paper \\\"Generalising Monads to Arrows\\\",": {
+    "Taken from the paper \\\"Generalising Monads to Arrows\\\", John Hughes (<http://www.cse.chalmers.se/~rjmh/>), November 1998:": {
      "why": "an example from a paper, in a comment"
+    },
+    "A portable library of functor and monad transformers, inspired by the paper .": {
+     "why": "a paper"
     }
    },
    "unix": {
-    "Derived from GModule.chs by M.Weber & M.Chakravarty which is part of c2hs": {
+    "Derived from GModule.chs by M.Weber & M.Chakravarty which is part of c2hs I left the API more or less the same, mostly the flags are different.": {
      "unlinked": "DynamicLinker"
     },
     "Derived from @GModule.chs@ by M.Weber & M.Chakravarty which is part of c2hs.": {
      "unlinked": "DynamicLinker"
+    }
+   },
+   "unordered-containers": {
+    "The below implementation is by Mateusz Kowalczyk, who indicates that benchmarks show it to be faster than one that avoids lifting out lst.": {
+     "why": "contributed to the package itself"
     }
    }
   }

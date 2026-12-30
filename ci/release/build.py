@@ -84,7 +84,7 @@ class Build:
         self.run("sh", HERE / "build-gmp.sh", source, self.gmp, log="gmp.log")
         # What is linked here must also run here, the build tools included. They find the library by its full name.
         self.linked.parent.mkdir()
-        shutil.copyfile(self.gmp / "lib" / self.linked.name, self.linked)
+        shutil.copyfile(self.gmp / self.linked.name, self.linked)
         short = self.linked.with_name("libgmp.dylib" if self.mac else "libgmp.so")
         short.symlink_to(self.linked.name)
         if self.mac:
@@ -152,7 +152,7 @@ class Build:
         (place / "lib").mkdir()
         binary, library = place / "bin" / name, place / "lib" / LIBRARY[self.target]
         shutil.copyfile(program, binary)
-        shutil.copyfile(self.gmp / "lib" / library.name, library)
+        shutil.copyfile(self.gmp / library.name, library)
         for path in (binary, library):
             path.chmod(0o755)
         if self.mac:

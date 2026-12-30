@@ -18,6 +18,10 @@ TARGETS = {("Darwin", "arm64"): "macos-arm64", ("Linux", "aarch64"): "linux-arm6
 LIBRARY = {"macos-arm64": "libgmp.10.dylib", "linux-arm64": "libgmp.so.10", "linux-x64": "libgmp.so.10"}
 # The lowest macOS that the program and its library declare. GHC's own objects declare the same.
 MACOS = "11.0"
+# The beginning of each CREDITS.txt in the archive.
+CREDITS = """Statements in the source files of {name} {version} that its licence file does not repeat. Some are about code for
+other systems. The terms are in the licence file beside this one unless a statement says otherwise.
+"""
 
 
 class Refused(Exception):

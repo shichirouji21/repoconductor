@@ -17,12 +17,18 @@ work=$(mktemp -d "${TMPDIR:-/tmp}/gmp.XXXXXX")
 tar -xf "$tree/licenses/gmp-6.3.0/gmp-6.3.0.tar.xz" -C "$work"
 # Change the files in "$work/gmp-6.3.0" here.
 sh "$tree/licenses/gmp-6.3.0/build-gmp.sh" "$work/gmp-6.3.0" "$work/new"
-cp "$work/new/lib/LIBRARY" "$tree/lib/LIBRARY.new"
+cp "$work/new/LIBRARY" "$tree/lib/LIBRARY.new"
 mv "$tree/lib/LIBRARY.new" "$tree/lib/LIBRARY"
 "$tree/bin/repoconductor" --version
 ```
 
 The replacement must keep GMP's interface. The program itself does not change. The directory in `$work` can go afterwards.
+
+## Credits without terms of their own
+
+The sources credit the passages below to other projects, authors or pages. They state no terms for them besides the library's own licence, and we found none that settle the matter. The credits are repeated here so that you can judge for yourself.
+
+OPEN
 
 ## Contents
 

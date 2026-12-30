@@ -639,8 +639,10 @@ class Runs(unittest.TestCase):
             finally:
                 verify.end(child)
             said.seek(0)
-            self.assertRegex(said.read(), r"FAILED: told to stop by SIGTERM\n(.*\n)*Outcome: failed\n$")
-            self.assertEqual(list(pathlib.Path(directory).glob("rc-verify-*")), [])
+            text = said.read()
+            self.assertRegex(text, r"FAILED: told to stop by SIGTERM\n(.*\n)*Outcome: failed\n$")
+            kept, = pathlib.Path(directory).resolve().glob("rc-verify-*")
+            self.assertIn(f"Kept: {kept}\n", text)
 
     def test_a_log_cannot_give_commands_to_the_runner(self):
         with verification("cat report; printf '::error::x\\n\\033[2J' >&2\n") as (_, go, said):
@@ -658,18 +660,57 @@ class Runs(unittest.TestCase):
 
     def test_what_cannot_be_removed_is_a_failure_and_hides_nothing(self):
         for fault in (PermissionError("controlled"), RuntimeError("controlled")):
-            with self.subTest(fault), verification("sed 's/content/other/' report\n") as (subject, go, said):
-                go()
-                self.assertIn("PROBLEM: stand-in: the suite does not say that it drove", said.getvalue())
+            with self.subTest(fault), verification("cat report\n") as (subject, go, said):
+                self.assertEqual(go(), (True, []))
                 with mock.patch.object(shutil, "rmtree", side_effect=fault):
                     self.assertFalse(subject.close())
-                self.assertRegex(said.getvalue(), r"\"outcome\": \"failed\"(.*\n)*FAILED: stand-in: (.*\n)*FAILED: cannot clean up .*: controlled\nOutcome: failed\n$")
+                self.assertRegex(said.getvalue(), r"\"outcome\": \"failed\"(.*\n)*FAILED: cannot clean up .*: controlled\nOutcome: failed\n$")
+        with verification("sed 's/content/other/' report\n") as (subject, go, said):  # after a failure nothing is removed
+            go()
+            self.assertIn("PROBLEM: stand-in: the suite does not say that it drove", said.getvalue())
+            with mock.patch.object(shutil, "rmtree") as removal:
+                self.assertFalse(subject.close())
+            removal.assert_not_called()
+            self.assertRegex(said.getvalue(), r"\"outcome\": \"failed\"(.*\n)*FAILED: stand-in: (.*\n)*Outcome: failed\n$")
         with contextlib.redirect_stdout(io.StringIO()):
             subject = verify.Verification(verify.arguments([]))
             with mock.patch.object(shutil, "rmtree", side_effect=PermissionError("controlled")):
                 self.assertFalse(subject.close())  # nothing else was wrong
             self.assertTrue(subject.place.exists())
             shutil.rmtree(subject.place)
+
+    def test_after_any_problem_the_place_stays_whatever_a_later_look_shows(self):
+        # A child that works in the place, one that works elsewhere with a file of the place open, and none at all.
+        elsewhere = f"""{sys.executable} -c 'import os,sys,time; held = open("report"); os.fork() and os._exit(0); os.setsid(); os.chdir("/")
+time.sleep(3)
+held.seek(0); os.write(os.open(sys.argv[1], os.O_CREAT | os.O_WRONLY), held.read().encode())' "$PWD/used"\n"""
+        for name, script, seen in (("inside", self.nested % 4, True), ("elsewhere", elsewhere, False), ("none", "", False)):
+            with self.subTest(name), mock.patch.object(verify, "PATIENCE", 0), verification(script + "cat report; exit 3\n") as (subject, go, said):
+                safe, problems = go()
+                self.assertEqual((safe, any("still listed" in problem for problem in problems)), (not seen, seen))
+                self.assertFalse(subject.close())
+                self.assertEqual(verify.settle(subject.place, 30), set())
+                self.assertFalse(subject.close())  # clear by now, and no reason to remove anything
+                self.assertEqual(said.getvalue().count(f"Kept: {subject.place}\n"), 2)
+                if name == "elsewhere":  # it still found its file
+                    until = time.monotonic() + 30
+                    while not (subject.place / "work/used").exists() and time.monotonic() < until:
+                        time.sleep(0.05)
+                    self.assertIn("All 4 tests passed", (subject.place / "work/used").read_text())
+
+    def test_an_unclear_look_is_not_made_good_by_a_clear_one(self):
+        real, answers = verify.working_below, [verify.Unusable("cannot look")]
+
+        def once(place):
+            if answers:
+                raise answers.pop()
+            return real(place)
+        with mock.patch.object(verify, "PATIENCE", 0), mock.patch.object(verify, "working_below", once), verification("cat report\n") as (subject, go, said):
+            self.assertEqual(go(), (False, ["cannot look"]))
+            self.assertFalse(subject.close())
+            self.assertFalse(subject.unsettled)  # the last look was clear
+            self.assertIn(f"Kept: {subject.place}\n", said.getvalue())
+            self.assertTrue(subject.place.exists())
 
     def test_keeping_the_place_on_request_is_no_failure(self):
         with contextlib.redirect_stdout(io.StringIO()) as said:
@@ -897,7 +938,8 @@ PATH={os.environ['PATH']}; export PATH; exec {sys.executable} -B "$AT/inner.py" 
                     ["--index-state=2026-12-20T00:00:00Z", "--constraint=async==2.2.6",
                      "--constraint=optparse-applicative==0.18.1.0", "--constraint=toml-parser==2.0.2.0",
                      "--constraint=tasty==1.5.3", "--constraint=tasty-hunit==0.10.2"]])
-                self.assertEqual(list((place / "tmp").iterdir()), [])
+                kept, = (place / "tmp").iterdir()
+                self.assertIn(f"Kept: {kept}\n", said)
 
     def test_the_limits_leave_time_for_the_report(self):
         job = int(re.search(r"^    timeout-minutes: (\d+)$", self.text, re.MULTILINE)[1])
