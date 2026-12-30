@@ -1,0 +1,381 @@
+#!/usr/bin/env python3
+"""Checks a release archive on its own platform, starting from the packed file.
+
+    check.py ARCHIVE --out OUT --sources SOURCES --evidence DIR
+
+OUT is what build.py left: the test program, the build plan and the linker's record. The compiler and the build
+directory have to be gone. The order matters: no program of the archive runs, and nothing may leave the job, before the
+members, the binaries and the notices are right. Then the terminal cases of the test suite drive the unpacked program,
+judged by ci/verify.py. Last come the counterexamples; each must be refused for its own reason.
+
+The terminal cases take about nine minutes. --part 1/5 to --part 5/5, started together, share them; the first part also
+has the counterexamples. The archive is checked when every part has succeeded.
+
+A run without a single problem removes its private directory. After any problem the directory stays and is named."""
+
+import argparse
+import collections
+import gzip
+import io
+import json
+import pathlib
+import re
+import shutil
+import sys
+import tarfile
+import zlib
+
+sys.dont_write_bytecode = True
+from common import LIBRARY, MACOS, ROOT, Refused, asset, components, native, need, sha256, version  # noqa: E402
+import check_notices  # noqa: E402
+import notices  # noqa: E402
+import verify  # noqa: E402
+
+PROGRAM = "bin/repoconductor"
+# What the loader may take from the system. These are part of every macOS since 11.
+SYSTEM = {"macos-arm64": {"/usr/lib/libSystem.B.dylib", "/usr/lib/libiconv.2.dylib", "/usr/lib/libcharset.1.dylib", "/usr/lib/libffi.dylib"}}
+CPU = {"macos-arm64": "darwin-aarch64", "linux-arm64": "linux-aarch64", "linux-x64": "linux-x86_64"}
+# Where build machines keep their files. /usr/local/share is a default of the directory library and no such place.
+FOREIGN = re.compile(rb"/(Users|home|root|private|nix/store|opt/homebrew)/[\x21-\x7e]*")
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# The packed file
+
+def members(archive):
+    """Every member of an archive as {name: (mode, content or None for a directory)}, or a refusal. Nothing is written."""
+    found = {}
+    try:
+        with gzip.open(archive) as stream:
+            data = stream.read(1 << 30)
+        with tarfile.open(fileobj=io.BytesIO(data), mode="r:") as tar:
+            for member in tar:
+                name = member.name
+                need(name and not name.startswith("/") and not set(name.split("/")) & {"", ".", ".."}, f"unsafe member name {name!r}")
+                need(name.casefold() not in {other.casefold() for other in found}, f"duplicate member {name}")
+                need(member.isreg() or member.isdir(), f"{name} is neither a file nor a directory")
+                need(member.uid == member.gid == 0 and not member.uname and not member.gname, f"{name} has an owner")
+                found[name] = (member.mode, tar.extractfile(member).read() if member.isreg() else None)
+    except (OSError, EOFError, zlib.error, tarfile.TarError) as problem:
+        raise Refused(f"damaged archive: {problem}") from problem
+    return found
+
+
+def layout(found, target):
+    """Which files, types and modes there are. The notices are compared one by one later."""
+    files = {name for name, (_, data) in found.items() if data is not None}
+    programs = {PROGRAM, f"lib/{LIBRARY[target]}"}
+    others = {name for name in files - programs if not name.startswith("licenses/")}
+    need(programs <= files, f"missing: {sorted(programs - files)}")
+    need(not others, f"files that do not belong here: {sorted(others)}")
+    folders = {"/".join(name.split("/")[:depth]) for name in files for depth in range(1, name.count("/") + 1)}
+    need(found.keys() - files == folders, f"other directories than the files need: {sorted((found.keys() - files) ^ folders)}")
+    for name, (mode, _) in found.items():
+        wanted = 0o755 if name in programs or name in folders else 0o644
+        need(mode == wanted, f"{name} has mode {mode:o} and not {wanted:o}")
+
+
+def unpack(found, place):
+    place.mkdir()
+    for name, (mode, data) in sorted(found.items()):
+        if data is None:
+            (place / name).mkdir()
+        else:
+            with open(place / name, "xb") as out:
+                out.write(data)
+        (place / name).chmod(mode)
+
+
+def inventory(place):
+    return {str(path.relative_to(place)): (path.lstat().st_mode & 0o7777, path.read_bytes() if path.is_file() else None)
+            for path in place.rglob("*")}
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# The check itself
+
+class Check(verify.Verification):
+    """A private directory, owned processes, a clean environment and the judgement of the suite, all from ci/verify.py."""
+
+    def __init__(self, given):
+        given.evidence.mkdir()
+        self.build = dict(line.split(" ", 1) for line in (given.out / "record/build.txt").read_text().splitlines()[:7])
+        super().__init__(verify.arguments(["--total-limit=3000", *(["--keep"] if given.keep else [])]))
+        self.archive, self.out, self.sources, self.evidence = given.archive, given.out, given.sources, given.evidence
+        self.target, self.read_sources, self.part = native(), {}, given.part
+
+    def close(self):
+        """What a program of ours may still use is removed only if nothing at all went wrong."""
+        self.options.keep = self.options.keep or bool(self.problems or verify.told_to_stop)
+        checked = super().close()
+        self.keep("record.json", json.dumps(self.record, indent=2) + "\n")
+        return checked
+
+    def keep(self, name, text):
+        (self.evidence / name).write_text(text)
+
+    def tool(self, *command):
+        """The output of a tool of the system about one of the binaries."""
+        status, out, err = self.answer(*command)
+        need(status == 0, f"{pathlib.Path(command[0]).name} ended with status {status}: {err[-500:]}")
+        return out
+
+    def binaries(self, tree):
+        """What the two files are, what they ask the loader for, and where GMP's functions are."""
+        program, library = tree / PROGRAM, tree / "lib" / LIBRARY[self.target]
+        said = []
+        for path in (program, library):
+            data = path.read_bytes()
+            need(verify.binary_target(data[:20]) == CPU[self.target], f"{path.name} is for {verify.binary_target(data[:20])} and not {CPU[self.target]}")
+            foreign = {place.decode() for place in re.findall(re.escape(self.build["private"]).encode() + rb"[\x21-\x7e]*", data)} | \
+                {match[0].decode() for match in FOREIGN.finditer(data)}
+            need(not foreign, f"{path.name} contains paths of another machine: {sorted(foreign)[:5]}")
+        return "\n".join(said + self.macho(program, library))
+
+    def macho(self, program, library):
+        name, said = f"@loader_path/../lib/{library.name}", []
+        symbols = self.tool("nm", "-m", program).splitlines()
+        own = [line for line in symbols if re.search(r" ___gmp\w*$", line) and "(undefined)" not in line]
+        need(not own, f"the program contains GMP itself: {len(own)} symbols, such as {own[:1]}")
+        for path in (program, library):
+            self.tool("codesign", "--verify", "--strict", path)
+            commands = self.tool("otool", "-l", path)
+            asked = re.findall(r"cmd LC_(?:LOAD|LOAD_WEAK|REEXPORT|LAZY_LOAD|LOAD_UPWARD)_DYLIB\n.*\n +name (\S+)", commands)
+            need(len(asked) == len(re.findall(r"cmd LC_\w*DYLIB\n", commands)) - (path == library), f"{path.name}: unknown load commands")
+            need(not re.search(r"cmd LC_(RPATH|DYLD_ENVIRONMENT)\n", commands), f"{path.name} changes the loader's search")
+            wanted = [name] if path == program else []
+            other = [item for item in asked if item not in SYSTEM[self.target] and item not in wanted]
+            need(not other, f"{path.name} asks the loader for {other}")
+            need(set(wanted) <= set(asked), f"{path.name} does not ask for the library in the archive")
+            lowest = re.findall(r"\n +minos (\S+)\n", commands)
+            need(lowest == [MACOS], f"{path.name} demands macOS {lowest} and not {MACOS}")
+            said.append(f"{path.name}: macOS {lowest[0]}, loads {asked}")
+        need(self.tool("otool", "-D", library).splitlines()[1:] == [name], f"{library.name} has another install name")
+        dynamic = [line.split()[-3:] for line in symbols if "dynamically looked up" in line]
+        need(not dynamic, f"left to dynamic lookup: {dynamic[:5]}")
+        imported = {match[1] for line in symbols for match in [re.search(r"\(undefined\).* (___gmp\w*) \(from libgmp\.10\)$", line)] if match}
+        exported = {line.split()[-1] for line in self.tool("nm", "-gU", library).splitlines() if line}
+        need(imported and imported <= exported, f"GMP functions that the library lacks: {sorted(imported - exported) or 'none is imported'}")
+        return said + [f"{len(imported)} functions from {library.name}: {' '.join(sorted(imported))}", "undefined:"] + \
+            [line.strip() for line in symbols if "(undefined)" in line]
+
+    def notices(self, tree, reviewed=None):
+        return check_notices.check(tree, self.sources, self.out / "record", self.target, reviewed, self.read_sources)
+
+    def loaded(self, program, expected=None):
+        """The program's answer to --version, and the GMP library that the loader reports."""
+        status, out, err = self.answer(program, "--version", env={**self.clean, "DYLD_PRINT_LIBRARIES": "1"})
+        need((status, out) == (0, f"repoconductor {expected or self.build['version']}\n"), f"--version: status {status}, {out!r}, {err[-500:]!r}")
+        return re.findall(r"^dyld\[\d+\]: <\S+> (/.*libgmp.*)$", err, re.M), err
+
+    def replacement(self, tree):
+        """Follows the shell commands in the archive's own README, with a change to GMP that can be seen."""
+        copy, before = self.place / "work/replaced", sha256(tree / PROGRAM)
+        shutil.copytree(tree, copy)
+        block, = re.findall(r"^```sh\n(.*?)^```$", (copy / "licenses/README.md").read_text(), re.M | re.S)
+        lines = block.splitlines()
+        at, = (number for number, line in enumerate(lines) if line.startswith("# Change the files in "))
+        lines[at] = """printf '#include <unistd.h>\\n__attribute__((constructor)) static void seen(void) { write(2, "changed GMP\\\\n", 12); }\\n' >> "$work/gmp-6.3.0/version.c\""""
+        status = self.run(["/bin/bash", "-c", "\n".join(lines)], "replacement", 600, cwd=copy)
+        said = self.read("replacement")
+        self.keep("replacement.txt", f"status {status}\n{said[-20000:]}")
+        need(status == 0 and said.endswith(f"changed GMP\nrepoconductor {self.build['version']}\n"), f"the replaced library: status {status}, {said[-600:]}")
+        need(sha256(copy / PROGRAM) == before, "the program changed with its library")
+        need("changed GMP" not in self.loaded(tree / PROGRAM)[1], "the supplied library shows the change, too")
+
+    def refused(self, name, reason, action, *given):
+        """A counterexample: the action has to refuse it, and for this reason."""
+        try:
+            action(*given)
+        except Refused as problem:
+            need(re.search(reason, str(problem)), f"counterexample {name!r} was refused for another reason: {str(problem)[:1500]}")
+            self.record.setdefault("counterexamples", {})[name] = str(problem).replace(str(self.place), "")[:300]
+        else:
+            raise Refused(f"counterexample {name!r} was accepted")
+
+    def archives(self, found):
+        """Damaged and misarranged archives, made from the real one."""
+        library = f"lib/{LIBRARY[self.target]}"
+
+        def inspected(change):
+            entries = [[name, tarfile.REGTYPE if data is not None else tarfile.DIRTYPE, mode, data or b""] for name, (mode, data) in found.items()]
+            change(entries)
+            path = self.place / "work/changed.tar.gz"
+            with tarfile.open(path, "w:gz", compresslevel=1) as tar:
+                for name, kind, mode, data in entries:
+                    info = tarfile.TarInfo(name)
+                    info.type, info.mode, info.size, info.linkname = kind, mode, len(data), "bin" if kind == tarfile.SYMTYPE else ""
+                    tar.addfile(info, io.BytesIO(data))
+            layout(members(path), self.target)
+
+        def one(entries, name):
+            return next(entry for entry in entries if entry[0] == name)
+        inspected(lambda entries: None)  # what is not changed passes
+        for name, reason, change in (
+                ("escaping member", "unsafe member name '../outside'", lambda entries: entries.append(["../outside", tarfile.REGTYPE, 0o644, b"x"])),
+                ("absolute member", "unsafe member name '/outside'", lambda entries: entries.append(["/outside", tarfile.REGTYPE, 0o644, b"x"])),
+                ("duplicate member", f"duplicate member {PROGRAM}", lambda entries: entries.append(one(entries, PROGRAM))),
+                ("link", "licenses/link is neither", lambda entries: entries.append(["licenses/link", tarfile.SYMTYPE, 0o755, b""])),
+                ("extra file", r"do not belong here: \['bin/git'\]", lambda entries: entries.append(["bin/git", tarfile.REGTYPE, 0o755, b"x"])),
+                ("misplaced library", rf"missing: \['{library}'\]", lambda entries: one(entries, library).__setitem__(0, f"bin/{LIBRARY[self.target]}")),
+                ("wrong mode", f"{PROGRAM} has mode 644 and not 755", lambda entries: one(entries, PROGRAM).__setitem__(2, 0o644))):
+            self.refused(name, reason, inspected, change)
+        packed = self.archive.read_bytes()
+        for name, data in (("shortened archive", packed[:-1000]), ("changed byte", packed[:len(packed) // 2] + bytes([packed[len(packed) // 2] ^ 1]) + packed[len(packed) // 2 + 1:])):
+            (self.place / "work/damaged.tar.gz").write_bytes(data)
+            self.refused(name, "^damaged archive: ", members, self.place / "work/damaged.tar.gz")
+
+    def programs(self, tree):
+        """Programs that would run on the build machine or lean on another library."""
+        name = f"@loader_path/../lib/{LIBRARY[self.target]}"
+
+        def changed(change):
+            copy = self.place / "work/changed"
+            shutil.rmtree(copy, ignore_errors=True)
+            for part in ("bin", "lib"):
+                shutil.copytree(tree / part, copy / part)
+            change(copy / PROGRAM)
+            self.binaries(copy)
+
+        def renamed(other):
+            def change(program):
+                self.tool("install_name_tool", "-change", name, other, program)
+                self.tool("codesign", "--force", "--sign", "-", program)
+            return change
+
+        def patched(at, data):
+            def change(program):
+                with open(program, "r+b") as file:
+                    file.seek(at)
+                    file.write(data)
+            return change
+        changed(lambda program: None)
+        for name_, reason, change in (
+                ("loader path beside the library", r"asks the loader for \['@loader_path/../lib64/", renamed(name.replace("/lib/", "/lib64/"))),
+                ("absolute library path", r"asks the loader for \['/usr/local/", renamed("/usr/local/lib/libgmp.10.dylib")),
+                ("another processor", "is for darwin-x86_64 and not", patched(4, bytes([7, 0, 0, 1]))),
+                ("GMP inside the program", "the program contains GMP itself: ", lambda program: shutil.copyfile(self.out / "embedded-gmp", program)),
+                ("broken signature", "codesign ended with status", patched(4 << 20, b"changed"))):
+            self.refused(name_, reason, changed, change)
+        self.refused("another version", "--version: status 0", self.loaded, tree / PROGRAM, "9.9.9")
+
+    def texts(self, tree):
+        """Notices that are wrong in ways that have happened. Where the reviewed list is wrong, too, the packager writes from it."""
+        def changed(change):
+            copy = self.place / "work/notices"
+            shutil.rmtree(copy, ignore_errors=True)
+            shutil.copytree(tree / "licenses", copy / "licenses")
+            change(copy / "licenses")
+            self.notices(copy)
+
+        def rewritten(change):
+            reviewed, copy = components(), self.place / "work/notices"
+            change(reviewed)
+            shutil.rmtree(copy, ignore_errors=True)
+            notices.write(reviewed, self.sources, self.target, copy / "licenses")
+            self.notices(copy, reviewed)
+
+        def copied(source, name):
+            return lambda place: (place / name).write_bytes((place / source).read_bytes() if isinstance(source, str) else source.read_bytes())
+
+        def without_xxhash(reviewed):
+            entry = reviewed["packages"]["hashable"]
+            del entry["passages"]
+
+        def without_musl(reviewed):
+            del reviewed["origins"]["musl"]
+            reviewed["accounted"]["origins"]["rts"] = {said: why for said, why in reviewed["accounted"]["origins"]["rts"].items() if "musl" not in str(why)}
+            reviewed["packages"]["rts"]["credits"] = [said for said in reviewed["packages"]["rts"]["credits"] if "MUSL" not in said]
+        rewritten(lambda reviewed: None)
+        library, other = "packages/bytestring-0.12.2.0/LICENSE", "packages/ansi-terminal-1.1.5/LICENSE"
+        for name, reason, action, change in (
+                ("the compiler's licence for a library", rf"licenses/{library} differs from its source", changed, copied("packages/rts-1.0.2/LICENSE", library)),
+                ("the notice of another version", rf"licenses/{other} differs from its source", changed, copied(self.sources / "ansi-terminal-1.0.2.LICENSE", other)),
+                ("GMP without its source", "missing: licenses/gmp-6.3.0/gmp-6.3.0.tar.xz", changed, lambda place: (place / "gmp-6.3.0/gmp-6.3.0.tar.xz").unlink()),
+                ("an embedded work missing from list and archive", r"hashable: the archive lacks a statement of xxHash-0.8.3/xxhash.h", rewritten, without_xxhash),
+                ("a credited origin missing from list and archive", r"rts: unreviewed origin in RtsUtils.c", rewritten, without_musl),
+                ("a changed source pin", "ghc-9.10.3-src.tar.xz is missing or not the reviewed file", changed, None)):
+            if change is None:
+                reviewed = components()
+                reviewed["sources"]["ghc-9.10.3-src.tar.xz"]["sha256"] = "0" * 64
+                self.refused(name, reason, self.notices, tree, reviewed)
+            else:
+                self.refused(name, reason, action, change)
+
+    def terminal(self, program):
+        """The terminal group of the test suite, driving this program."""
+        suite, selection = self.out / "suite/bin/suite", ["--pattern", '$2 == "terminal"']
+        names = self.ask(*verify.BOUNDED, suite, "--list-tests", *selection).splitlines()
+        need({verify.group_of(name) for name in names} == {"terminal"} and len(names) >= verify.LEAST_CASES["terminal"],
+             f"the suite lists {len(names)} terminal cases")
+        need(not pathlib.Path(self.build["private"]).exists(), "the compiler and the build directory are still there")
+        if self.part[1] > 1:
+            # Whole groups, the largest first, each to the part that has the fewest cases so far.
+            sizes, parts = collections.Counter(name.split(".")[2] for name in names), [[] for _ in range(self.part[1])]
+            for group, _ in sorted(sizes.items(), key=lambda item: (-item[1], item[0])):
+                min(parts, key=lambda groups: sum(sizes[other] for other in groups)).append(group)
+            mine = parts[self.part[0] - 1]
+            selection[1] += " && (" + " || ".join(f'$3 == "{group}"' for group in mine) + ")"
+            names = [name for name in names if name.split(".")[2] in mine]
+            need(names and self.ask(*verify.BOUNDED, suite, "--list-tests", *selection).splitlines() == names, "the suite would run other cases than this part")
+        self.suite("Driving the unpacked program", "terminal", suite, program, f"repoconductor {self.build['version']}", selection, names, 1500)
+        self.keep("terminal.txt", self.read("terminal"))
+
+    def check(self):
+        need(self.build["target"] == self.target and self.build["version"] == version(), f"the build was for {self.build}")
+        need(self.archive.name == asset(self.target), f"unexpected name {self.archive.name}")
+        found = members(self.archive)
+        layout(found, self.target)
+        self.tree = self.place / "work/it's moved – é"
+        unpack(found, self.tree)
+        need(inventory(self.tree) == found, "the unpacked tree differs from the archive")
+        self.record["archive"] = {"name": self.archive.name, "sha256": sha256(self.archive)}
+        self.keep("files.txt", "".join(f"{mode:o} {sha256(self.tree / name) if data is not None else 'directory'} {name}\n" for name, (mode, data) in sorted(found.items())))
+        self.keep("binaries.txt", self.binaries(self.tree) + "\n")
+        self.keep("notices.txt", "\n".join(self.notices(self.tree)) + "\n")
+        print("The members, the binaries and the notices are right.", flush=True)
+        program = self.tree / PROGRAM
+        self.program_itself(program, self.build["version"])
+        paths, said = self.loaded(program)
+        self.keep("loader.txt", said)
+        need([pathlib.Path(path).resolve() for path in paths] == [self.tree.resolve() / "lib" / LIBRARY[self.target]], f"the loader took {paths}")
+        link = self.place / "work/link"
+        link.symlink_to(program)
+        self.loaded(link)
+        self.replacement(self.tree)
+        if self.part[0] == 1:
+            self.archives(found)
+            self.programs(self.tree)
+            self.texts(self.tree)
+            print(f"{len(self.record['counterexamples'])} counterexamples were refused, each for its own reason.", flush=True)
+        self.terminal(program)
+        need(inventory(self.tree) == found, "the tree changed during the tests")
+
+
+def part(text):
+    first, count = map(int, text.split("/"))
+    if not 1 <= first <= count <= 20:
+        raise ValueError
+    return first, count
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("archive", type=lambda text: pathlib.Path(text).resolve())
+    for name in ("--out", "--sources", "--evidence"):
+        parser.add_argument(name, type=lambda text: pathlib.Path(text).resolve(), required=True)
+    parser.add_argument("--keep", action="store_true", help="keep the private directory after a success, too")
+    parser.add_argument("--part", type=part, default=(1, 1), metavar="K/N", help="only this share of the terminal cases")
+    verify.take_signals()
+    check = Check(parser.parse_args())
+    try:
+        check.check()
+    except (Refused, verify.Unusable, OSError, ValueError) as problem:
+        check.failed(str(problem))
+    finally:
+        checked = check.close()
+    sys.exit(0 if checked else 1)
+
+
+if __name__ == "__main__":
+    main()
