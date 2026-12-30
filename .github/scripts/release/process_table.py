@@ -7,6 +7,7 @@ calling drained(). No observation grants authority to signal or remove.
 
 from copy import deepcopy
 from datetime import datetime, timezone
+import errno
 import math
 import os
 import re
@@ -25,6 +26,10 @@ _COMMANDS = {
 }
 _DAYS = "Mon Tue Wed Thu Fri Sat Sun".split()
 _MONTHS = "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split()
+# Outside the range of ordinary one-byte state codes. Neither token
+# establishes a live identity, even when its PID still has a session.
+_DARWIN_RACES = {"?": 256, "?E": 257}
+_RACE_CODES = frozenset(_DARWIN_RACES.values())
 
 
 def _need(condition, reason):
@@ -54,16 +59,29 @@ def _remaining(deadline):
     return remaining
 
 
+def wait_child(pid):
+    """Return a terminal code or None for the exact nonblocking (0, 0) pair."""
+    _need(type(pid) is int and 1 < pid < 2**31, "invalid direct child")
+    result = os.waitpid(pid, os.WNOHANG)
+    _need(type(result) is tuple and len(result) == 2 and all(type(n) is int for n in result),
+          "malformed child wait")
+    if result == (0, 0):
+        return None
+    observed, status = result
+    _need(observed == pid and 0 <= status <= 65535
+          and (os.WIFEXITED(status) or os.WIFSIGNALED(status)), "ambiguous child wait")
+    return os.waitstatus_to_exitcode(status)
+
+
 def _wait(reader, deadline):
     """Only an actual wait may retire the reader, even if its pipes closed."""
     while True:
         _remaining(deadline)
-        pid, status = os.waitpid(reader.pid, os.WNOHANG)
-        if pid:
-            _need(pid == reader.pid and (os.WIFEXITED(status) or os.WIFSIGNALED(status)),
-                  "ambiguous process reader wait")
-            reader.returncode = os.waitstatus_to_exitcode(status)
-            return reader.returncode
+        code = wait_child(reader.pid)
+        if code is not None:
+            reader.returncode = code
+            _remaining(deadline)
+            return code
         time.sleep(min(0.005, _remaining(deadline)))
 
 
@@ -120,13 +138,17 @@ def _parse(raw, platform):
             pid, parent, group, uid, real = map(_integer, fields[:5])
             session = _integer(fields[5]) if linux else None
             weekday, month, day, clock, year, state = fields[-6:]
-            _need(re.fullmatch(r"\d{2}:\d{2}:\d{2}", clock)
-                  and re.fullmatch(r"[SRDITtZUXxWPKOL][a-zA-Z0-9+<>-]{0,15}", state),
-                  "unrecognized process time or state")
+            _need(re.fullmatch(r"\d{2}:\d{2}:\d{2}", clock), "unrecognized process time")
+            if not linux and state in _DARWIN_RACES:
+                code = _DARWIN_RACES[state]
+            else:
+                _need(re.fullmatch(r"[SRDITtZUXxWPKOL][a-zA-Z0-9+<>-]{0,15}", state),
+                      "unrecognized process state")
+                code = ord(state[0])
             stamp = datetime(_integer(year), _MONTHS.index(month) + 1, _integer(day),
                              *map(int, clock.split(":")), tzinfo=timezone.utc)
             _need(weekday == _DAYS[stamp.weekday()] and pid not in result, "invalid or repeated process row")
-            result[pid] = _Process(pid, parent, group, uid, real, int(stamp.timestamp()), session, ord(state[0]))
+            result[pid] = _Process(pid, parent, group, uid, real, int(stamp.timestamp()), session, code)
     except (ValueError, OverflowError):
         raise ValueError("malformed numeric process table") from None
     return result
@@ -135,13 +157,19 @@ def _parse(raw, platform):
 def _sessions(table, uid):
     # Darwin's ps "sess" is not a session ID. Query our numeric candidates
     # separately. ESRCH can race a short child; retain that fact for drainage.
+    sid_missing = set()
     for pid, row in table.items():
         if not pid or uid not in (row.real, row.uid):
             continue
         try:
-            table[pid] = row._replace(session=os.getsid(pid))
-        except ProcessLookupError:
-            pass
+            sid = os.getsid(pid)
+        except ProcessLookupError as error:
+            _need(type(error.errno) is int and error.errno == errno.ESRCH, "unknown session lookup failure")
+            sid_missing.add(pid)
+        else:
+            _need(type(sid) is int and sid > 0, "invalid session lookup")
+            table[pid] = row._replace(session=sid)
+    return sid_missing
 
 
 class Monitor:
@@ -178,7 +206,7 @@ class Monitor:
 
     def poll(self, deadline):
         """False denotes a missing leader. The owner must resolve that race by wait."""
-        if not self.registered or self.finished:
+        if not self.registered or self.finished or self.failed:
             self._fail("observation without active enrollment")
         return self._sample("poll", deadline)
 
@@ -207,27 +235,29 @@ class Monitor:
             table = _parse(raw, sys.platform)
             owner, _, group, uid, real, session = self.owner
             sampler = entry["reader"]
-            _need(owner in table and sampler["pid"] in table and sampler["pid"] != owner,
-                  "missing observer or reader")
+            _need(owner in table and sampler["pid"] in table and sampler["pid"] != owner
+                  and sampler["pid"] != self.registered and sampler["pid"] not in self.processes,
+                  "missing or overlapping observer or reader")
             process = table[owner]
             reader = table.pop(sampler["pid"])
+            sid_missing = set()
             if sys.platform == "darwin":
-                _sessions(table, uid)
+                sid_missing = _sessions(table, uid)
                 process = table[owner]
                 reader = reader._replace(session=sampler["session"])
             entry.update(subject=process, sampler=reader)
             _need(process[:5] + (process.session,) == self.owner and _owner() == self.owner
                   and 0 < process.born*_SECOND <= entry["start_ns"]
-                  and process.state not in (88, 90), "wrong observer row")
+                  and process.state not in (88, 90) and process.state not in _RACE_CODES, "wrong observer row")
             _need(reader.parent == owner and reader.group == group == sampler["group"]
                   and reader.session == session == sampler["session"] and reader.real == real
                   and (reader.uid == uid or sys.platform == "darwin" and reader.uid == 0)
-                  and reader.state not in (88, 90) and sampler["exit"] == 0
+                  and reader.state not in (88, 90) and reader.state not in _RACE_CODES and sampler["exit"] == 0
                   and entry["start_ns"] < (reader.born+1)*_SECOND
                   and reader.born*_SECOND <= time.time_ns(), "wrong numeric reader identity")
             _need(not self.samples or self.samples[0]["subject"][:7] == process[:7],
                   "changed observer lifetime")
-            present = self._family(table, entry)
+            present = self._family(table, entry, sid_missing)
             _remaining(deadline)
             _need(time.time_ns() >= entry["start_ns"], "process clock moved backwards")
             return present
@@ -244,7 +274,33 @@ class Monitor:
             entry["end_ns"] = time.time_ns()
             self.samples.append(entry)
 
-    def _family(self, table, entry):
+    def _races(self, table, entry, members, sid_missing):
+        """A missing SID can preserve a known child, never establish membership."""
+        races = {pid for pid, row in table.items() if row.state in _RACE_CODES}
+        if not races:
+            return
+        leader = self.registered
+        _need(sys.platform == "darwin" and entry["phase"] == "poll" and leader in table
+              and leader not in races and table[leader].session == leader
+              and races <= members and races <= sid_missing, "unresolved Darwin process state")
+        for pid in races:
+            seen = set()
+            while True:
+                row = table[pid]
+                _need(1 < pid < 2**31 and pid not in seen and row.uid == row.real == self.owner[4]
+                      and row.group == leader and (row.session == leader or (row.session is None and pid in sid_missing))
+                      and (pid in races or row.state in b"IRSU"), "ambiguous Darwin child chain")
+                if pid == leader:
+                    break
+                seen.add(pid)
+                _need(row.parent in table and row.parent in members and table[row.parent].born <= row.born,
+                      "missing Darwin child parent")
+                pid = row.parent
+        # _family retains the rows and puts every lost SID into missing.
+        # Persistence or reentry then fails during polling or either post check.
+        entry["races"] = [[pid, errno.ESRCH] for pid in sorted(races)]
+
+    def _family(self, table, entry, sid_missing):
         pid = self.registered
         members = set(self.processes)
         if pid is not None:
@@ -257,6 +313,7 @@ class Monitor:
             members.update(linked)
         scoped = [r for p, r in table.items() if p in members]
         entry["family"] = scoped
+        self._races(table, entry, members, sid_missing)
         if entry["phase"] != "poll":
             _need(not scoped, "unresolved child, group or session")
             return True

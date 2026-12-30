@@ -100,14 +100,10 @@ class Lease:
 
 def _wait(child):
     """Treat loss of the exclusive wait as an error, even with Popen.returncode unset."""
-    got, status = os.waitpid(child.pid, os.WNOHANG)
-    if got == 0:
-        need(status == 0, "ambiguous worker status")
-        return None
-    need(got == child.pid and 0 <= status <= 65535
-         and (os.WIFEXITED(status) or os.WIFSIGNALED(status)), "ambiguous worker status")
-    child.returncode = os.waitstatus_to_exitcode(status)
-    return child.returncode
+    code = process_table.wait_child(child.pid)
+    if code is not None:
+        child.returncode = code
+    return code
 
 
 class Observation:

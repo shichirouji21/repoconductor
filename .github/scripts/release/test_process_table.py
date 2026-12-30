@@ -1,5 +1,6 @@
 """Synthetic numeric rows. Never start ps, a worker, or a terminal."""
 
+import errno
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -38,6 +39,7 @@ class Observation(unittest.TestCase):
     def setUp(self):
         self.platform = "linux"
         self.samples = []
+        self.reader_pid = READER
         self.enterContext(patch.object(pt.sys, "platform", self.platform))
         self.enterContext(patch.object(pt.time, "monotonic", return_value=15))
         self.clock = self.enterContext(patch.object(pt.time, "time_ns", return_value=NOW))
@@ -52,7 +54,7 @@ class Observation(unittest.TestCase):
         value = self.samples.pop(0)
         if isinstance(value, BaseException):
             raise value
-        audit.update(pid=READER, group=11, session=10, exit=0)
+        audit.update(pid=self.reader_pid, group=11, session=10, exit=0)
         if isinstance(value, bytes):
             return value
         self.active = value
@@ -60,7 +62,7 @@ class Observation(unittest.TestCase):
 
     def session(self, pid):
         if pid in self.disappear:
-            raise ProcessLookupError
+            raise ProcessLookupError(errno.ESRCH, "process disappeared")
         return next(r.session for r in self.active if r.pid == pid)
 
     def sample(self, *rows):
@@ -219,6 +221,178 @@ class Observation(unittest.TestCase):
             self.sample(PTY)
             with self.assertRaisesRegex(ValueError, "unresolved"):
                 monitor.drained(20)
+
+    def states(self, records, tokens):
+        """Supply the exact state field, independently of the mocked SID lookup."""
+        self.active = records
+        lines = render(records, pt.sys.platform).splitlines()
+        self.samples.append(b"".join(
+            line.rsplit(b" ", 1)[0] + b" " + tokens.get(r.pid, b"S") + b"\n"
+            for r, line in zip(records, lines, strict=True)))
+
+    def test_darwin_racing_chain_is_present_until_a_complete_absence(self):
+        with patch.object(pt.sys, "platform", "darwin"):
+            monitor = self.owner()
+            first = row(71, JOB, JOB, JOB)
+            second = row(72, 71, JOB, JOB)
+            self.sample(LEADER, first)
+            self.assertTrue(monitor.poll(20))
+            self.disappear.update((71, 72))
+            self.states([CONTROL, PS, second, first, LEADER], {71: b"?", 72: b"?E", JOB: b"Ss"})
+            self.assertTrue(monitor.poll(20))
+            event = monitor.evidence()["samples"][-1]
+            self.assertEqual(event["races"], [[71, errno.ESRCH], [72, errno.ESRCH]])
+            later, earlier, leader = event["family"]
+            self.assertEqual([later.pid, earlier.pid, leader.pid], [72, 71, JOB])
+            self.assertIsNone(later.session)
+            self.assertIsNone(earlier.session)
+            self.assertNotEqual(earlier.state, later.state)
+            self.assertTrue(all(type(r.state) is int for r in event["family"]))
+            self.assertEqual(monitor.missing, {71, 72})
+            self.sample(LEADER)
+            self.assertTrue(monitor.poll(20))
+            self.sample()
+            self.sample()
+            self.assertTrue(monitor.drained(20))
+
+    def test_racing_child_cannot_survive_or_return(self):
+        child = row(71, JOB, JOB, JOB)
+        with patch.object(pt.sys, "platform", "darwin"):
+            for phase in ("immediate", "return", "post", "second post", "reader"):
+                with self.subTest(phase=phase):
+                    monitor = self.owner()
+                    self.disappear.add(71)
+                    self.states([CONTROL, PS, LEADER, child], {71: b"?E"})
+                    self.assertTrue(monitor.poll(20))
+                    self.disappear.clear()
+                    if phase in ("post", "second post"):
+                        if phase == "second post":
+                            self.sample()
+                        self.sample(child)
+                        with self.assertRaises(ValueError):
+                            monitor.drained(20)
+                    else:
+                        if phase == "return":
+                            self.sample(LEADER)
+                            self.assertTrue(monitor.poll(20))
+                        if phase == "reader":
+                            self.samples.append([CONTROL, PS._replace(pid=71), LEADER])
+                            with patch.object(self, "reader_pid", 71), self.assertRaises(ValueError):
+                                monitor.poll(20)
+                        else:
+                            self.sample(LEADER, child)
+                            with self.assertRaises(ValueError):
+                                monitor.poll(20)
+                    self.assertTrue(monitor.failed)
+
+    def test_unknown_state_is_not_a_usable_process_or_an_unrelated_exception(self):
+        child = row(71, JOB, JOB, JOB)
+        for system in ("darwin", "linux"):
+            with patch.object(pt.sys, "platform", system):
+                for token in (b"?", b"?E"):
+                    for subject in (OWNER, READER, JOB, 71, 73):
+                        with self.subTest(system=system, token=token, subject=subject):
+                            monitor = self.owner()
+                            extra = row(73, 1, 73, 73)
+                            self.states([CONTROL, PS, LEADER, child, extra], {subject:token})
+                            self.disappear = {73}
+                            with self.assertRaises(ValueError):
+                                monitor.poll(20)
+                            self.assertTrue(monitor.failed)
+                            self.assertNotIn(73, [r.pid for r in monitor.evidence()["samples"][-1]["family"]])
+                            self.disappear.clear()
+                    if system == "linux":
+                        with self.assertRaises(ValueError):
+                            pt._parse(render([child], system).replace(b" S\n", b" " + token + b"\n"), system)
+
+    def test_darwin_race_needs_exact_lookup_failure_and_complete_current_chain(self):
+        child = row(71, JOB, JOB, JOB)
+        parent = row(72, JOB, JOB, JOB)
+        nested = child._replace(parent=72)
+        with patch.object(pt.sys, "platform", "darwin"):
+            for records in (
+                [child], [LEADER, child._replace(parent=1)], [LEADER, child._replace(group=71)],
+                [LEADER, child._replace(uid=0)], [LEADER, child._replace(real=502)],
+                [LEADER, child._replace(born=99)], [LEADER, child._replace(born=101)],
+                [LEADER, nested], [LEADER, nested, parent._replace(parent=71)],
+                [LEADER, nested, parent._replace(group=72, session=72)],
+                [LEADER, nested, parent._replace(uid=0)], [LEADER, nested, parent._replace(session=72)],
+                [LEADER, nested, parent, PTY, GRANDCHILD._replace(parent=1)],
+            ):
+                with self.subTest(records=records):
+                    monitor = self.owner()
+                    self.disappear = {71}
+                    self.states([CONTROL, PS, *records], {71: b"?"})
+                    with self.assertRaises(ValueError):
+                        monitor.poll(20)
+            for token in (b"??", b"?EE", b"?+", b"?s", b"E?", b"?X", b"?\xff", b""):
+                monitor = self.owner()
+                self.states([CONTROL, PS, LEADER, child], {71:token})
+                with self.subTest(token=token), self.assertRaises(ValueError):
+                    monitor.poll(20)
+            for error in (ProcessLookupError(), ProcessLookupError(errno.EPERM, "wrong"),
+                          PermissionError(), OSError(errno.EIO, "failed")):
+                monitor = self.owner()
+                self.states([CONTROL, PS, LEADER, child], {71: b"?E"})
+
+                def lookup(pid):
+                    if pid == 71:
+                        raise error
+                    return self.session(pid)
+
+                with patch.object(pt.os, "getsid", side_effect=lookup), self.assertRaises(ValueError):
+                    monitor.poll(20)
+            for states, lost in (({71: b"?", JOB: b"Z"}, {71}), ({71: b"?"}, {71, JOB}),
+                                 ({71: b"?E", 72: b"T"}, {71})):
+                self.disappear.clear()
+                monitor = self.owner()
+                self.disappear = lost
+                self.states([CONTROL, PS, LEADER, parent, nested], states)
+                with self.assertRaises(ValueError):
+                    monitor.poll(20)
+
+    def test_bad_lookup_or_late_reader_cannot_restore_authority(self):
+        with patch.object(pt.sys, "platform", "darwin"):
+            for value in (0, -1, True, None, "43"):
+                monitor = self.owner()
+                self.sample(LEADER, row(71, JOB, JOB, value))
+                with self.subTest(value=value), self.assertRaises(ValueError):
+                    monitor.poll(20)
+                self.assertTrue(monitor.failed)
+                with self.assertRaises(ValueError):
+                    monitor.poll(20)
+                self.sample()
+                self.sample()
+                with self.assertRaisesRegex(ValueError, "previous observation failed"):
+                    monitor.drained(20)
+        child = SimpleNamespace(pid=READER, returncode=None)
+        with patch.object(pt.os, "waitpid", return_value=(READER, 0)), \
+                patch.object(pt.time, "monotonic", side_effect=[15, 20]):
+            with self.assertRaisesRegex(ValueError, "deadline"):
+                pt._wait(child, 20)
+            self.assertEqual(child.returncode, 0)
+
+    def test_invalid_wait_target_cannot_select_another_child(self):
+        for pid in (None, False, True, 0, -7, 1, 2**31, "42", 42.0):
+            with self.subTest(pid=pid), patch.object(pt.os, "waitpid") as wait:
+                with self.assertRaises(ValueError):
+                    pt.wait_child(pid)
+                wait.assert_not_called()
+
+    def test_reader_requires_exact_wait_pairs(self):
+        for result in ((READER, False), (READER, True), (READER, 65536), (READER, -1),
+                       (0, 256), (False, 0), (0, False), (float(READER), 0), (READER, None),
+                       [READER, 0], (READER,), None, (READER, float("nan")), (READER, float("inf"))):
+            child = SimpleNamespace(pid=READER, returncode=None)
+            with self.subTest(result=result), patch.object(pt.os, "waitpid", side_effect=[result, (READER, 0)]):
+                with self.assertRaises(ValueError):
+                    pt._wait(child, 20)
+                self.assertIsNone(child.returncode)
+        for raw, code in ((0, 0), (256, 1), (15, -15)):
+            child = SimpleNamespace(pid=READER, returncode=None)
+            with patch.object(pt.os, "waitpid", side_effect=[(0, 0), (READER, raw)]):
+                self.assertEqual(pt._wait(child, 20), code)
+                self.assertEqual(child.returncode, code)
 
     def test_direct_reader_wait_cannot_guess_completion(self):
         for response in (ChildProcessError(), (READER+1, 0), (READER, 0x7f)):

@@ -348,6 +348,8 @@ Only selection and execution of the same approved version and bytes passes the o
 
 An interrupted native job may leave a private directory on its disposable runner. Stop if a worker, wait, process group, session or ownership record is unresolved. Preserve the approved diagnostics and keep the workspace private. Do not copy raw output into a public report, restore over active files, launch another worker in that directory or treat runner disposal as proof of cleanup. Reconcile ownership and the outstanding work under separate authorization before removing anything.
 
+On macOS, `ps` can report `?` or `?E` for a child whose session lookup then fails with `ESRCH`. The verifier keeps that child in the observed family only if it can trace the full parent chain to the registered worker in the same process group. The child must disappear at the next complete observation and stay absent. Neither the state nor the lookup failure proves exit. Check the actual wait results for the worker and each reader, then both final observations.
+
 Stop on failed checks, missing evidence, drift, partial state or uncertainty. Preserve the approved inputs, original journal, responses, failure and remote observations. A timeout does not prove a write failed. Use only separately authorized readback. Never dispatch again to find a lost run, create a replacement journal, rerun a failed attempt to obtain a pass, force a tag, overwrite an asset or clean up a draft.
 
 - For uncertain dispatch, use the original intent, digest and dispatch journal. Require exactly one matching repository, workflow, actor, head, window, title, correlation, inputs and attempt. If no ID was returned, do not infer one from list order.

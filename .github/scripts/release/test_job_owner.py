@@ -6,6 +6,7 @@ import signal
 import sys
 import tempfile
 import time
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -36,6 +37,61 @@ class Reader:
 
     def evidence(self):
         return dict(steps=self.steps)
+
+
+class WaitEvidence(unittest.TestCase):
+    def test_worker_requires_exact_wait_pairs(self):
+        for result in ((42, False), (42, True), (42, 0x7f), (0, 256), (False, 0),
+                       (0, False), (42., 0), (42, None), [42, 0], (42,), None,
+                       (42, -1), (42, 65536), (42, float("-inf")), (42, 2**80)):
+            child = SimpleNamespace(pid=42, returncode=None)
+            with self.subTest(result=result), patch.object(os, "waitpid", return_value=result):
+                with self.assertRaises(ValueError):
+                    jobs._wait(child)
+                self.assertIsNone(child.returncode)
+        for raw, code in ((0, 0), (256, 1), (15, -15)):
+            child = SimpleNamespace(pid=42, returncode=None)
+            with patch.object(os, "waitpid", side_effect=[(0, 0), (42, raw)]):
+                self.assertIsNone(jobs._wait(child))
+                self.assertEqual(jobs._wait(child), code)
+                self.assertEqual(child.returncode, code)
+
+    def test_lost_observation_and_wait_cannot_advance(self):
+        for failure in ("parse", "malformed wait", "residual", "no leader"):
+            with self.subTest(failure=failure):
+                events = []
+                owner = SimpleNamespace(deadline=100., interrupted=None, lease=None,
+                                        _stop=lambda *args: events.append("stop"))
+                child = SimpleNamespace(pid=42, returncode=None)
+                monitor = Reader()
+                monitor.drained = lambda deadline: failure != "residual"
+
+                def reply():
+                    if failure == "parse":
+                        raise ValueError("invalid Darwin row")
+                    return failure != "no leader"
+
+                task = SimpleNamespace(read=reply, done=SimpleNamespace(is_set=lambda: True))
+                waits = [(0, 0), (0, 0)]
+                if failure == "no leader":
+                    waits.append((0, 0))
+                waits.append((42, False if failure == "malformed wait" else 0))
+                with patch.object(os, "waitpid", side_effect=waits) as observed, \
+                        patch.object(jobs.time, "monotonic", return_value=10.), \
+                        patch.object(jobs.time, "sleep"), \
+                        patch.object(jobs, "Observation", return_value=task), \
+                        patch.object(jobs, "_bounded", side_effect=lambda op, end: op(end)):
+                    with self.assertRaises(ValueError):
+                        jobs.Owner._wait_and_observe(owner, "relink", child, monitor, 1)
+                        events.append("advance")
+                self.assertEqual(observed.call_count, len(waits))
+                self.assertNotIn("advance", events)
+                if failure != "residual":
+                    self.assertIn("stop", events)
+                if failure == "malformed wait":
+                    self.assertIsNone(child.returncode)
+                else:
+                    self.assertEqual(child.returncode, 0)
 
 
 class Enrollment(unittest.TestCase):
