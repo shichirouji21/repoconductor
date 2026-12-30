@@ -8,10 +8,6 @@ maintainer:         shichirouji21@proton.me
 category:           Control
 build-type:         Simple
 extra-doc-files:    CHANGELOG.md
-flag archive
-    description: Use the private Git installation shipped with the release archive.
-    default: False
-    manual: True
 
 common warnings
     ghc-options: -Wall
@@ -19,10 +15,10 @@ common warnings
 -- The modules of the dashboard, compiled into the executable and into its test suite.
 common dashboard
     hs-source-dirs:   app
-    c-sources:        app/terminal-size.c app/tag-files.c app/git-child.c
+    c-sources:        app/terminal-size.c app/tag-files.c app/git-child.c app/digits.c
     autogen-modules:  Paths_repoconductor
     other-modules:    Paths_repoconductor, Exclusions, FileNames, Journal, Navigation, Tags.Format, Tags.Native, Tags.Match, Tags.Names, Tags.Store,
-                      GitBinding, GitDirectory, GitEvidence, GitJobs, GitOverlap, GitPolicy, GitReach, GitRuntime,
+                      GitBinding, GitDirectory, GitEvidence, GitJobs, GitOverlap, GitPolicy, GitReach,
                       Core, Purity, OS, Taggy, Static, Types, Concurrency, Capture, Dashboard, DiagnosticEvidence, Reading, Measure,
                       Publish.Model, Publish.Parse, Publish.Decide, Publish.Text, Publish.Git,
                       Publish.Run, Publish.Screen, Publish.Confirm, Publish.Diagnostic
@@ -45,8 +41,6 @@ common dashboard
 executable repoconductor 
     import:           warnings, dashboard
     main-is:          Main.hs
-    if flag(archive)
-        cpp-options:  -DREPOCONDUCTOR_ARCHIVE
     ghc-options:      -threaded -rtsopts "-with-rtsopts=-N"
 
 -- Needs Git and a pseudo-terminal. The terminal group drives the executable built next to it, or the one named by
@@ -58,9 +52,9 @@ test-suite suite
     hs-source-dirs:     test
     c-sources:          test/launch.c
     cc-options:         -Wall
-    other-modules:      Sandbox, Terminal, Fixtures, RuntimeTests, JournalTests, NavigationTests, JournalTerminalTests, ConfigTests, DiscoveryTests, MenuTests, JobsTests, OverlapTests, EvidenceTests,
+    other-modules:      Sandbox, Terminal, Fixtures, GitStartTests, JournalTests, NavigationTests, JournalTerminalTests, ConfigTests, DiscoveryTests, MenuTests, JobsTests, OverlapTests, EvidenceTests,
                         ScopedTagTests, ScopedDispatchTests, ScopedGitTests, ScopedOperandTests,
-                        AuthTests, BindingTests, ParallelTests, PolicyTests, PublicationJobs, TransportTests, InterruptTests, UnitTests, SandboxTests, TerminalTests, DashboardTests, CaptureTests, StatusTests,
+                        AuthTests, BindingTests, ParallelTests, PolicyTests, PublicationJobs, TransportTests, InterruptTests, UnitTests, DigitsTests, SandboxTests, TerminalTests, DashboardTests, CaptureTests, StatusTests,
                         StatusTerminalTests, TagFormatTests, TagStoreTests, TagProcessTests, TagDashboardTests, TagReadTests, TagEditorTests
     ghc-options:        -threaded -rtsopts "-with-rtsopts=-N"
     build-depends:      tasty >=1.4, tasty-hunit >=0.10

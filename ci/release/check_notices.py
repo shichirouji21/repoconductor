@@ -5,7 +5,8 @@ What has to be there comes from the build plan and the linker's record. Each pac
 search through the sources of all of them looks for statements of other holders, licences and origins; each must be in
 the archive or in the reviewed list "accounted" of components.json. The search reads every text file of the packages
 except the reviewed directories and knows only the words below. It supports a person's review of the sources and does not
-prove that nothing is missing.
+prove that nothing is missing. Code or data taken over without a word about it stays unseen: a person who read the sources
+found the entries under "found by reading", and the check only holds them in place.
 
 What no check can say for itself is the word of that review: why a directory is passed over, why a statement is prose or
 needs no text, which text answers a named origin, and the name of that text's licence. A credit that the review explains
@@ -236,6 +237,15 @@ class Notices:
         unused = {rule[0] for rule in accounted["passed over"]}
         unused |= {(name, text) for part in ("prose", "origins") for name, texts in accounted[part].items() for text in texts}
         counts = collections.Counter()
+        for entry in accounted["found by reading"]:
+            name, path, at = entry["package"], entry["path"], entry["line"]
+            lines = packages[name][2].get(path, b"").decode(errors="replace").splitlines()
+            if lines[at - 1:at] != [entry["says"]]:
+                self.problems.append(f"{name}: {path}:{at} no longer says {entry['says']!r}")
+            for wanted in entry["need"]:
+                self.used[wanted].add(name)
+                if wanted not in self.actual:
+                    self.problems.append(f"{name}: {path}:{at} needs {wanted}, which is missing")
         for name, (home, licence, files) in sorted(packages.items()):
             shipped = {path: words(data.decode()) for path, data in self.actual.items() if path.startswith(home)}
             everything, credits = licence + "".join(shipped.values()), self.actual.get(home + "CREDITS.txt", b"").decode()

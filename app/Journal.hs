@@ -52,6 +52,7 @@ stateOf (Work _ result problem) = case (result, problem) of
 
 reason :: Outcome -> String
 reason (Observed (LaunchFailed why)) = "Could not start: " ++ why
+reason (Observed (NoProgram why)) = "Could not start: " ++ why
 reason (Refused why) = "Refused before launch: " ++ why
 reason Interrupted = "Interrupted because the batch stopped. Effects unknown"
 reason Unstarted = "Not started because the batch stopped"

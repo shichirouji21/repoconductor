@@ -603,6 +603,7 @@ class Runs(unittest.TestCase):
                 self.assertIn("FAILED: told to stop by SIGTERM", said.getvalue())
                 self.assertEqual(signals.strange, [])
                 verify.told_to_stop.clear()
+                self.assertEqual(subject.place.exists(), moment in ("before", "look"), moment)  # told before anything was removed
                 if subject.place.exists():
                     self.assertIn("Kept:", said.getvalue())
                     shutil.rmtree(subject.place)

@@ -337,6 +337,9 @@ class Check(verify.Verification):
             credits = reviewed["packages"]["ghc-internal"]["credits"]
             credits.remove("stolen from HBC")
 
+        def without_tables(reviewed):
+            del reviewed["origins"]["hoehrmann"]
+
         def without_xxhash(reviewed):
             entry = reviewed["packages"]["hashable"]
             del entry["passages"]
@@ -353,6 +356,7 @@ class Check(verify.Verification):
                 ("GMP without its source", "missing: licenses/gmp-6.3.0/gmp-6.3.0.tar.xz", changed, lambda place: (place / "gmp-6.3.0/gmp-6.3.0.tar.xz").unlink()),
                 ("an embedded work missing from list and archive", r"hashable: the archive lacks a statement of xxHash-0.8.3/xxhash.h", rewritten, without_xxhash),
                 ("a credited origin missing from list and archive", r"rts: unreviewed origin in RtsUtils.c", rewritten, without_musl),
+                ("a work found by reading missing from list and archive", r"text: \S+Utf8.hs:\d+ needs origins/hoehrmann", rewritten, without_tables),
                 ("a false README", "licenses/README.md differs from its source", changed, false_readme),
                 ("a holder without a year missing from list and archive", r"rts: the archive lacks a statement of StgPrimFloat.c:3", rewritten, without_holder),
                 ("a credit missing from list and archive", r"ghc-internal: the archive lacks the credit of \S*OldList.hs", rewritten, without_credit),

@@ -100,6 +100,10 @@
    "url": "https://hackage-content.haskell.org/package/hashable-1.5.1.0.tar.gz",
    "sha256": "ed0b7c10ce92c9ffe45420dadc38c6d39db486ff3633ff13567cc9f75f79b112"
   },
+  "hoehrmann-utf8-decoder.LICENSE": {
+   "url": "https://raw.githubusercontent.com/v8/v8/81b68481905bdb0bcb27d276bb2dd19de25bbf39/third_party/utf8-decoder/LICENSE",
+   "sha256": "3f712e5fbdfdbd5ee7d9b8c8152580220df55de47f4eba2f26c95c4de19ad096"
+  },
   "hspec-2.7.1.LICENSE": {
    "url": "https://hackage-content.haskell.org/package/hspec-2.7.1/src/LICENSE",
    "sha256": "19c719614f2ffab3b52279b41f9b94cf9f565a7fbc9cf5dbb4d62ab00fd7f327"
@@ -1021,6 +1025,13 @@
    "source": "MIT.txt",
    "file": "MIT.txt"
   },
+  "hoehrmann": {
+   "version": "",
+   "licence": "MIT",
+   "in": "text",
+   "source": "hoehrmann-utf8-decoder.LICENSE",
+   "file": "LICENSE"
+  },
   "musl": {
    "version": "1.2.6",
    "licence": "MIT",
@@ -1105,6 +1116,18 @@
     "^ghc-bignum/gmp/",
     "the copy of GMP that the compiler can embed; the archive has GMP from its own source"
    ]
+  ],
+  "found by reading": [
+   {
+    "package": "text",
+    "path": "src/Data/Text/Internal/Encoding/Utf8.hs",
+    "line": 227,
+    "says": "-- See http://bjoern.hoehrmann.de/utf-8/decoder/dfa/ for the explanation of the state machine.",
+    "what": "the tables in byteToClass and updateState are those of the decoder on that page",
+    "need": [
+     "origins/hoehrmann/LICENSE"
+    ]
+   }
   ],
   "prose": {
    "array": [
@@ -1309,8 +1332,7 @@
      "why": "names the authors of conditions that the credit before it covers"
     },
     "inspired by: http://www.jb.man.ac.uk/~slowe/cpp/itoa.html": {
-     "why": "no separate terms found; the credit is in the archive and in its list of open credits. The page is now at www.strudel.org.uk/itoa and marks one of its versions as GPLv3",
-     "open": true
+     "unlinked": "itoa.o"
     }
    },
    "colour": {
@@ -1557,7 +1579,7 @@
      "open": true
     },
     "based on defs in GNU libc <ieee754.h": {
-     "why": "layouts of floating-point numbers after that header, now in ghc-internal/cbits/primFloat.c; section 5 of the LGPL 2.1 leaves object code that uses only layouts unrestricted"
+     "why": "layouts of floating-point numbers after <ieee754.h> of the GNU C library, which is under the LGPL 2.1 or later; they are now in ghc-internal/cbits/primFloat.c, and section 5 of that licence leaves object code that uses only layouts unrestricted"
     },
     "Code largely pinched from old RTS, then hacked to bits. We also do lazy black holing here.": {
      "why": "an earlier version of GHC’s own runtime system"

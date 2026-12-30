@@ -237,9 +237,8 @@ publicationResult outcome = case outcome of
 
 commandReport :: Charset -> String -> CommandResult -> Report
 commandReport charset label resultOfCommand = case resultOfCommand of
-  LaunchFailed message ->
-    let cause = "Could not start: " ++ unwords (showText charset (pathBytes message))
-    in Report label Failed [cause] [] [operationCause cause] [] []
+  LaunchFailed message -> notStarted message
+  NoProgram message -> notStarted message
   Exited code output -> Report label result
     (exit ++ outBrief ++ errBrief) (exit ++ outFull ++ errFull) explanationsForCommand facts (outNotes ++ errNotes)
     where
@@ -266,6 +265,9 @@ commandReport charset label resultOfCommand = case resultOfCommand of
       facts = [text | result /= SucceededWithWarning, text <- exit
                     , operationCause text `notElem` explanationsForCommand]
   where
+    notStarted message =
+      let cause = "Could not start: " ++ unwords (showText charset (pathBytes message))
+      in Report label Failed [cause] [] [operationCause cause] [] []
     statusText ExitSuccess = []
     statusText (ExitFailure code)
       | code < 0 = ["Terminated by signal " ++ show (negate code)]

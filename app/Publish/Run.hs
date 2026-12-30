@@ -97,6 +97,7 @@ publishReporting lastEffect report authority inclusion message directory plan = 
           `catch` \problem@(LostChild _ known) -> mapM_ ended known >> throwIO problem
         case result of
           LaunchFailed reason -> record prior >> throwIO (Refusal (C.pack reason))
+          NoProgram _ -> record prior >> throwIO (Refusal (complaint result))
           Exited _ _ -> wroteTo authority (writes stage) >> ended result
         return result
       run = do

@@ -9,6 +9,7 @@ import NavigationTests (navigationTests)
 import JournalTerminalTests (journalTerminalTests)
 import ConfigTests (configTests)
 import DiscoveryTests (discoveryTests)
+import GitStartTests (gitPathTests, gitStartTests)
 import DashboardTests (dashboardTests)
 import Foreign.C.Types (CInt)
 import GHC.IO.Encoding (mkTextEncoding, setFileSystemEncoding, setForeignEncoding, setLocaleEncoding)
@@ -28,7 +29,6 @@ import System.Info (os)
 import System.Posix.IO (FdOption(CloseOnExec), queryFdOption)
 import System.Posix.Resource
 import System.Posix.Types (Fd(..))
-import RuntimeTests (runtimeHost, runtimeTests)
 import Sandbox (withSharedTools)
 import SandboxTests (commitHost, sandboxTests)
 import StatusTerminalTests (statusTerminalTests)
@@ -87,13 +87,12 @@ main = do
     ["--linux-key-host", directory]     -> freshKeyHost getAcknowledgedKey directory
     "--keep-program" : directory : rest -> keepProgram directory rest
     ["--commit-host", directory]        -> commitHost directory
-    ["--runtime-host"]                  -> runtimeHost
     ["--capture-host", mode]             -> captureHost mode
     ["--capture-isolation-worker", mode, descriptor, terminal] ->
       isolationWorker mode (Fd (read descriptor)) terminal
     _ -> do
       boundFixtureDescriptors
       withSharedTools $ defaultMain (testGroup "repoconductor"
-        [unitTests, runtimeTests, dashboardTests, statusTests, sandboxTests, captureTests
+        [unitTests, gitPathTests, dashboardTests, statusTests, sandboxTests, captureTests
         , terminalTests [jobTests, bindingTests, authTests, transportTests, parallelTests, publicationJobs, interruptTests
-                        , menuTests, navigationTests, journalTerminalTests, scopedOperandTests, scopedGitTests, scopedDispatchTests, configTests, discoveryTests, statusTerminalTests, tagDashboardTests, tagReadTests, tagEditorTests]])
+                        , menuTests, navigationTests, journalTerminalTests, scopedOperandTests, scopedGitTests, scopedDispatchTests, configTests, discoveryTests, statusTerminalTests, tagDashboardTests, tagReadTests, tagEditorTests, gitStartTests]])

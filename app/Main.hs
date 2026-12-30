@@ -97,6 +97,7 @@ main = do
       scanRoot     = mempty,
       notice       = Nothing,
       tagWarning   = Nothing,
+      noGit        = Nothing,
       outcomes     = emptyResults,
       faults       = [],
       options      = mergeOptions userOptions

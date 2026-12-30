@@ -3,6 +3,7 @@
 module UnitTests (unitTests) where
 
 import BindingTests (admissionTests)
+import DigitsTests (digitsTests)
 import Control.Monad (forM_)
 import Data.ByteString (ByteString)
 import qualified Data.ByteString as B
@@ -28,7 +29,7 @@ import Test.Tasty.HUnit
 unitTests :: TestTree
 unitTests = testGroup "unit"
   [ admissionTests, policyTests, reachTests, modeTests, tagFormatTests, decisionTests, precedenceTests, contentTests, untrackedTests, parserTests, nameTests, terminalReportTests, maskingTests
-  , messageTests, answerTests, comparisonTests, commitResultTests, obstacleTests, previewTests, reportTests ]
+  , messageTests, answerTests, comparisonTests, commitResultTests, obstacleTests, previewTests, reportTests, digitsTests ]
 
 -- | What is left of an action when the terminal cannot be put back after it.
 modeTests :: TestTree

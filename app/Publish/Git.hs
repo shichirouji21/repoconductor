@@ -2,7 +2,7 @@
 
 -- | The Git calls of Commit & Push.
 module Publish.Git
-  ( Git, openGit, openGitIn, openScoped, acquire, exclusions, watchScope, withOperands, forAction, forStore, contacting, guardedBy, beforeMutation, forPlan, forObservation, inByteLocale, gitCommand
+  ( Git, NoGit(..), openGit, openGitIn, openScoped, acquire, exclusions, watchScope, withOperands, forAction, forStore, contacting, guardedBy, beforeMutation, forPlan, forObservation, inByteLocale, gitCommand
   , succeeded, complaint, readbackComplaint, git, gitAction, machineResponse, silentReply
   , asking, askingAs, askingValidatedAs, askingIfAnyAs, askingConfig, askingConfigValidated, validationContext, line, asBytes
   , observe, readAddresses
@@ -20,7 +20,6 @@ import Data.Char (toLower)
 import Data.IORef (newIORef, readIORef, writeIORef)
 import qualified Exclusions as X
 import qualified GitDirectory
-import qualified GitRuntime as Runtime
 import qualified Data.Map.Strict as Map
 import Data.Maybe (fromMaybe, isJust)
 import qualified Data.Set as Set
@@ -41,7 +40,7 @@ import Publish.Text (pathBytes)
 -- | The same executable and environment throughout Commit & Push. The
 -- diagnostic context belongs only to the repository whose plan was confirmed.
 data Git = Git
-  { runtime :: Runtime.Runtime
+  { executable :: FilePath
   , variables :: Policy.Environment
   , original :: Policy.Environment
   , protectedAddresses :: [Address]
@@ -91,8 +90,7 @@ forAction how directory = do
   case either (const (Left "Cannot verify Git transport settings")) (Policy.policy (original how)) answer of
     Left trouble -> return (Left trouble)
     Right (useSSH, addresses) -> do
-      let command = if useSSH then Just (Runtime.sshWord (runtime how)) else Nothing
-      ready <- materialized (Policy.acting command (variables how))
+      ready <- materialized (Policy.acting useSSH (variables how))
       return (Right how { variables = ready, protectedAddresses = protectedAddresses how ++ addresses })
 
 -- | The question of 'forAction' about another repository that the job makes Git contact, answered from its settings.
@@ -147,7 +145,7 @@ withVariable name value how = how { variables = (name, value) : filter ((/= name
 -- | Git in a directory, with the environment of this acquisition.
 gitCommand :: Git -> FilePath -> [String] -> CreateProcess
 gitCommand how directory arguments =
-  (proc (Runtime.program (runtime how)) arguments) { cwd = Just directory, env = Just (variables how) }
+  (proc (executable how) arguments) { cwd = Just directory, env = Just (variables how) }
 
 succeeded :: CommandResult -> Bool
 succeeded (Exited ExitSuccess _) = True
@@ -183,6 +181,7 @@ readbackComplaint format = describeFailure True . machineFailureDiagnostics form
 
 describeFailure :: Bool -> CommandResult -> Trouble
 describeFailure _ (LaunchFailed reason) = pathBytes reason
+describeFailure _ (NoProgram reason) = "Git did not start: " <> pathBytes reason
 describeFailure labelSingle (Exited code captured) = fromMaybe status (diagnosticText labelSingle captured) <> suffix
   where
     status = case code of
@@ -227,29 +226,35 @@ diagnosticText labelSingle captured =
 -- out, so that each command works on the repository it is started in; Git itself names them, and the known ones go
 -- even if it does not. The ones that carry configuration stay.
 openGit :: IO (Either Trouble Git)
-openGit = openScoped X.none
+openGit = first noGitReason <$> openScoped X.none
 
-openScoped :: X.Rules -> IO (Either Trouble Git)
-openScoped rules = getEnvironment >>= acquire rules Runtime.installed
+-- | The Git that the user's PATH leads to. There is no other.
+openScoped :: X.Rules -> IO (Either NoGit Git)
+openScoped rules = getEnvironment >>= acquire rules "git"
 
 openGitIn :: FilePath -> [(String, String)] -> IO (Either Trouble Git)
-openGitIn name = acquire X.none (Runtime.External name)
+openGitIn name inherited = first noGitReason <$> acquire X.none name inherited
 
-acquire :: X.Rules -> Runtime.Source -> Policy.Environment -> IO (Either Trouble Git)
-acquire rules source inherited = do
-  selected <- Runtime.locate source inherited
-  either (return . Left) (inventoryFor rules inherited) selected
+-- | Why there is no Git to work with. If Git itself is the reason, it is the same for every repository, and there is
+-- something to say about whose Git it is.
+data NoGit = NoGit { noGitReason :: Trouble, aboutGit :: Maybe Trouble }
 
-inventoryFor :: X.Rules -> Policy.Environment -> Runtime.Runtime -> IO (Either Trouble Git)
-inventoryFor rules inherited tools = do
+acquire :: X.Rules -> FilePath -> Policy.Environment -> IO (Either NoGit Git)
+acquire rules program inherited = do
   -- Inventory is itself a launch. Do not select an inherited store even
   -- for this first question. Still validate Git's complete list below.
   let applicable (name,_) = not (X.active rules) || notElem name knownToSelect
   safe <- materialized (filter applicable (Policy.protected inherited))
-  let initial = Git tools safe inherited [] rules (return ()) (return (Right ())) (return (Right ()))
-  result <- askingValidatedAs RefLines initial "." ["rev-parse", "--local-env-vars"] parseVariableNames
+  let initial = Git program safe inherited [] rules (return ()) (return (Right ())) (return (Right ()))
+  reply <- git initial "." ["rev-parse", "--local-env-vars"]
+  let result = case machineResponseAs RefLines reply of
+        Right (ExitSuccess, text) -> first (validationContext reply) (parseVariableNames text)
+        _ -> Left (machineComplaint RefLines reply)
   case result of
-    Left trouble -> return (Left (if X.active rules then trouble <> ". Start in an allowed directory." else trouble))
+    Left trouble -> return $ Left $ case reply of
+      LaunchFailed _ -> NoGit (if X.active rules then trouble <> ". Start in an allowed directory." else trouble) Nothing
+      NoProgram _ -> NoGit (trouble <> ". " <> check) (Just whose)
+      Exited _ _ -> NoGit (trouble <> "\n" <> check) (Just whose)
     Right names -> do
       -- Materialize the machine reply and its selected environment at this
       -- acquisition. Parallel candidates and later previews share the result.
@@ -257,6 +262,8 @@ inventoryFor rules inherited tools = do
       prepared <- materialized [variable | variable@(name, _) <- safe, name `notElem` selecting inventory]
       return (Right initial { variables = prepared })
   where
+    check = "Check git --version."
+    whose = "RepoConductor uses the git on your PATH. It is installed separately."
     selecting names = filter (`notElem` carryConfiguration) (map C.unpack names) ++ knownToSelect
     knownToSelect =
       [ "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_OBJECT_DIRECTORY", "GIT_DIR", "GIT_WORK_TREE", "GIT_IMPLICIT_WORK_TREE", "GIT_GRAFT_FILE"
@@ -293,7 +300,6 @@ runGit how directory arguments input mode = do
           permitted = fmap (first C.unpack) $ runExceptT $ do
             ExceptT preflight
             ExceptT check
-            ExceptT (Runtime.check (runtime how))
       result <- captureStaged unstaged { permission = permitted } (protectedAddresses how) (Feed input) mode (gitCommand how directory strings)
       -- A mutation's own receipt must survive a later ownership failure.
       case mode of
@@ -587,6 +593,7 @@ queryFailure OpaqueFacts arguments result =
         _ -> "Git query"
       condition = case result of
         LaunchFailed _ -> " gave no usable answer"
+        NoProgram _ -> " gave no usable answer"
         Exited ExitSuccess _ -> " returned an incomplete reply"
         Exited (ExitFailure code) _ -> " exited with status " <> C.pack (show code)
   in operation <> condition <> ": " <> machineComplaint OpaqueFacts result

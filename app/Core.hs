@@ -40,8 +40,8 @@ import Tags.Store (Result(..), Stage(..))
 import OS (getKeyAtQuestion, getMenuKey, getFreshLine, getFreshChar, getSingleChar, terminalSize, withTerminalModes, whileBusy)
 import Publish.Confirm (Confirmed(..), confirm, terminalCharset)
 import Publish.Decide (usableMessage)
-import Publish.Git (Git, asBytes, beforeMutation, openScoped, exclusions)
-import Publish.Model (Decision(..), Outcome(..), Plan, planBranch, planPushAddresses, planUpstream, PushFailure(..))
+import Publish.Git (Git, NoGit(..), asBytes, beforeMutation, openScoped, exclusions)
+import Publish.Model (Decision(..), Outcome(..), Plan, planBranch, planPushAddresses, planUpstream, PushFailure(..), Trouble)
 import Publish.Run (Authority(..), publishReporting)
 import Publish.Screen (compactOutcome, identities, noPublication, outcomeLines, reportLines)
 import Publish.Text (Charset(..), pathBytes, showName, showRepository, showText)
@@ -62,6 +62,7 @@ data ConductorState = ConductorState {
   scanRoot     :: FilePath,
   notice       :: Maybe Notice,
   tagWarning   :: Maybe String,
+  noGit        :: Maybe (Trouble, Trouble),  -- ^ why Git itself could not be used at the last try, and whose Git it is
   outcomes     :: Results,
   faults       :: [String],  -- ^ why nothing may be read or started any more
   options      :: ConductorOptions
@@ -232,7 +233,7 @@ runBuiltIn rules charset selected action paths =
   withProgress label paths reportState $ \limit start finish -> do
     acquired <- openScoped rules
     let prepare path = runExceptT $ do
-          how <- ExceptT (return acquired)
+          how <- either (throwError . noGitReason) return acquired
           overlap <- Jobs.discover selected how action path
           return (how,overlap)
         refused reason = troubleReport charset (actionName action) ("Not started. " <> reason)
@@ -453,7 +454,7 @@ commitAndPush permit candidates = do
       unsafe unrestored
       leaveIfUnsafe charset
       case opened of
-        Left trouble -> notify ("Commit & Push: Git cannot be used." : noPublication : showText charset trouble)
+        Left why -> notify ("Commit & Push: Git cannot be used." : noPublication : showText charset (noGitReason why))
         Right how -> do
           let names = identities charset (scanRoot state) candidates
           messageBytes <- liftIO $ asBytes message
@@ -713,13 +714,14 @@ refresh charset targets = do
   (acquired, trouble) <- liftIO (whileBusy (openScoped (rulesOf state) >>= traverse lookingWith))
   unsafe trouble
   leaveIfUnsafe charset
+  modify $ \current -> current { noGit = either (\why -> (,) (noGitReason why) <$> aboutGit why) (const Nothing) acquired }
   -- A queued worker can start on a different directory, or finish on the
   -- original one after reading a replacement. Preserve M4's status either
   -- way. Only a verified reading may be combined with the scan's labels.
   let verify = Taggy.verify (tagScan state)
       measureOne path = do
         before <- verify path
-        reading <- either (return . Left . troubleReport charset "Status")
+        reading <- either (return . Left . troubleReport charset "Status" . noGitReason)
                     (\how -> measure charset how path) acquired
         after <- verify path
         return (reading,before >> after)
@@ -841,7 +843,16 @@ draw charset fresh view previous = do
             in fst (compact item) : map (("  " ++) . clipLine (width - 2))
                    (outcomeFacts report ++ captureWarnings report)
         | otherwise = expanded entryTitle item
-      body = concatMap overview attention ++ detailNotice ++ concatMap (expanded entryTitle) good
+      -- What is wrong with Git itself is wrong for every repository. If that is more than one, the main screen says
+      -- it once, above the other reports. The rows keep their marks and the details their reports.
+      gitReason = maybe [] (showText charset . fst) (noGit state)
+      gitDetails = gitReason ++ maybe [] (showText charset . snd) (noGit state)
+      ofGit (_, entry) = or [line `List.isInfixOf` causeText cause | line <- take 1 gitReason, cause <- explanations (latestReport entry)]
+      (common, others) = partition ofGit attention
+      (gitLines, separate)
+        | Set.size (Set.fromList (map fst common)) > 1 = (gitReason, others)
+        | otherwise = ([], attention)
+      body = gitLines ++ concatMap overview separate ++ detailNotice ++ concatMap (expanded entryTitle) good
       tableHead = [header, "", tableHeader widths, ""]
       -- Printing the last newline advances the cursor to a further row.
       frameRoom = max 0 (height - 1)
@@ -850,13 +861,13 @@ draw charset fresh view previous = do
       (dashboard, overflow)
         | fits width frameRoom fullFrame = (fullFrame, False)
         | otherwise =
-            let (current, older) = partition (not . earlier . snd) attention
+            let (current, older) = partition (not . earlier . snd) separate
                 (currentRows, otherCauses) = unzip (map compact current)
                 (noticeHead, publicationNotice) = case detailNotice of
                   "Commit & Push:" : _ -> ([], True)
                   first : _ -> ([clipLine width first], False)
                   [] -> ([], False)
-                currentUnits = currentRows ++ noticeHead
+                currentUnits = map (clipLine width) (take 2 gitLines) ++ currentRows ++ noticeHead
                 olderUnits = map (fst . compact) older
                 facts field (path, entry) = map (associated path entry) (field (latestReport entry))
                 extra (path, entry) =
@@ -938,7 +949,7 @@ draw charset fresh view previous = do
            , "  Tag " ++ displayStatusText charset (tagCaption status) ]
       priorTags = [names Map.! p ++ " | Last confirmed tags " ++ show (statusTags s)
                   | (p,_) <- uncertain, let s = allRepos Map.! p, not (null (statusTags s))]
-      detailBody = concatMap (wrap width) (detailNotice ++ priorTags ++ concatMap (expanded referencedTitle) attention
+      detailBody = concatMap (wrap width) (gitDetails ++ detailNotice ++ priorTags ++ concatMap (expanded referencedTitle) attention
         ++ concatMap (expanded referencedTitle) good
         ++ (if overflow then "Repositories" : map stripColors rowLines else [])
         ++ (if null referencedPaths then [] else "Repository paths" : referencedPaths))

@@ -47,6 +47,17 @@ captureTests :: TestTree
 captureTests = testGroup "capture"
   [ testCase "a fixture starting while stdout is unmarked cannot hold it open" $ fixtureOverlap 2
   , testCase "a fixture starting while stderr is unmarked cannot hold it open" $ fixtureOverlap 3
+  , testCase "a program that cannot start is told apart from a place that is gone" $
+      withSandbox $ \sandbox -> do
+        let file = sandboxRoot sandbox </> "not-executable"
+            started program place = capture (Feed "") Diagnostics (fixtureCommand sandbox program []) { cwd = Just (sandboxRoot sandbox </> place) }
+        writeFile file "#!/bin/sh\n"
+        forM_ ["repoconductor-has-no-such-program", file] $ \program ->
+          started program "" >>= (@?= NoProgram "not found or not executable on PATH")
+        answer <- started "/bin/sh" "gone"
+        case answer of
+          LaunchFailed _ -> return ()
+          _ -> assertFailure ("a directory that is gone: " ++ show answer)
   , testCase "concurrent floods drain both streams and retain causes and fast-exit tails" $
       withSandbox $ \sandbox -> do
         let flood = "head -c 100000 /dev/zero | tr '\\000' x; printf '\\n'"
@@ -413,7 +424,7 @@ captureTests = testGroup "capture"
       stuck (\hold -> unstaged { unmarked = hold })
       doesFileExist (sandboxRoot sandbox </> "started") >>= (@?= False)
       failed <- within "no program" (capture (Feed "") Diagnostics (fixtureCommand sandbox (sandboxRoot sandbox </> "missing") []))
-      case failed of { LaunchFailed _ -> return (); _ -> assertFailure (show failed) }
+      case failed of { NoProgram _ -> return (); _ -> assertFailure (show failed) }
       void next
       -- One that waits can be cancelled as well, and does not take its turn later.
       inside <- newEmptyMVar
@@ -437,7 +448,7 @@ captureTests = testGroup "capture"
               capture (Feed "payload") MachineStdout (fixtureCommand sandbox path args)
         refused <- run (sandboxRoot sandbox </> "synthetic-address") ["synthetic-option"]
         case refused of
-          LaunchFailed reason -> assertBool reason (not (null reason) && not ("synthetic" `isInfixOf` reason))
+          NoProgram reason -> assertBool reason (not (null reason) && not ("synthetic" `isInfixOf` reason))
           _ -> assertFailure "did not report the missing executable as a launch failure"
         output <- expectExit ExitSuccess =<< run "/bin/sh" ["-c", "cat"]
         inputStatus output @?= Fed
@@ -768,6 +779,7 @@ within label action = do
 expectExit :: ExitCode -> CommandResult -> IO Captured
 expectExit expected command = case command of
   LaunchFailed reason -> assertFailure reason
+  NoProgram reason -> assertFailure reason
   Exited code output -> (code @?= expected) >> return output
 
 sampledLine :: B.ByteString -> B.ByteString

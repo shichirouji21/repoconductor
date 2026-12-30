@@ -30,7 +30,7 @@ import GHC.IO.Handle.FD (fdToHandle')
 import System.Exit (ExitCode(..))
 import Publish.Diagnostic (Redactor, redact, redactor)
 import System.IO (BufferMode(NoBuffering), Handle, IOMode(ReadMode, WriteMode), hClose, hSetBuffering, openBinaryFile)
-import System.IO.Error (ioeGetErrorType, isDoesNotExistError)
+import System.IO.Error (ioeGetErrorType, ioeGetLocation, isDoesNotExistError, isPermissionError)
 import qualified System.Posix.IO as Posix
 import System.Posix.Signals (Signal, sigKILL, sigTERM, signalProcess, signalProcessGroup)
 import System.Posix.Types (ProcessID)
@@ -49,7 +49,10 @@ data InputStatus = NoFeed | Fed | FeedIncomplete | FeedFailed String
 data StdoutMode = Diagnostics | MachineStdout
   deriving (Eq, Show)
 
-data CommandResult = LaunchFailed String | Exited ExitCode Captured
+data CommandResult
+  = LaunchFailed String       -- ^ we did not ask for the program, or something else than the program was in the way
+  | NoProgram String          -- ^ the system was asked for Git and could not start it; nothing of it ran
+  | Exited ExitCode Captured
   deriving (Eq, Show)
 
 data Captured = Captured
@@ -252,7 +255,7 @@ captureWith :: Stages -> Maybe Redactor -> Input -> StdoutMode -> CreateProcess 
 captureWith stages projection input mode spec = mask $ \restore -> do
     started <- withMVar launching (const (start (permission stages)))
     case started of
-      Left problem -> return (LaunchFailed problem)
+      Left problem -> return problem
       Right (child, source, out, err, copies) -> do
         finished <- newIORef False
         let owned = Child input child finished
@@ -267,9 +270,22 @@ captureWith stages projection input mode spec = mask $ \restore -> do
     start permitted = do
       allowed <- canWait
       safe <- if isolated then canIsolate else return 1
-      if allowed == 0 then return (Left "Cannot keep ownership of child processes")
-      else if safe == 0 then return (Left unsafeTerminal)
-      else permitted >>= either (return . Left) (const (either (Left . explain) Right <$> tryIO launch))
+      if allowed == 0 then return (Left (LaunchFailed "Cannot keep ownership of child processes"))
+      else if safe == 0 then return (Left (LaunchFailed unsafeTerminal))
+      else permitted >>= either (return . Left . LaunchFailed) (const (either (Left . notStarted) Right <$> tryIO launch))
+    -- The process library names the step that failed at the end of the location. A working directory that is gone is
+    -- another step. Where it searches PATH itself, its error number says nothing. Only Git is fed; what the user
+    -- starts otherwise keeps the system's own words.
+    notStarted problem
+      | Feed _ <- input = fed problem
+      | otherwise = LaunchFailed (explain problem)
+    fed problem
+      | step == "find_executable" || step `elem` starting && (isDoesNotExistError problem || isPermissionError problem) =
+          NoProgram "not found or not executable on PATH"
+      | step `elem` starting = NoProgram "not a program that this system can run"
+      | otherwise = LaunchFailed (explain problem)
+      where step = reverse (takeWhile (/= ' ') (reverse (ioeGetLocation problem)))
+            starting = ["execve", "execvpe", "execvp"]
     unsafeTerminal = "Cannot isolate inherited terminal descriptors. Close other copies of the terminal in the shell that "
       ++ "starts RepoConductor, or give that shell a finite soft limit for open files that is above them"
     explain = case input of Feed _ -> show . ioeGetErrorType; _ -> show
