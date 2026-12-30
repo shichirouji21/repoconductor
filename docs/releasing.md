@@ -27,6 +27,12 @@ VERSION=2.0.0
 COMMIT=<full accepted commit>
 ```
 
+Check that GitHub knows this workflow. The answer has to be `.github/workflows/release.yml active`. The file on `master` alone is not enough, and an older release workflow in the list is another one. If the answer is `Not Found`, stop and find out why.
+
+```bash
+gh api "repos/$REPOSITORY/actions/workflows/release.yml" --jq '.path + " " + .state'
+```
+
 Start the workflow once.
 
 ```bash
