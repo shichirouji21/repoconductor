@@ -1710,5 +1710,13 @@
    }
   }
  },
- "static libraries": {}
+ "static libraries": {},
+ "mise": {
+  "version": "2026.12.16",
+  "sha256": {
+   "linux-arm64": "2080b1cbac90a3a6304233138ef5387229c03da188a063cc1aa3ff02b532ce2f",
+   "linux-x64": "18b1203efc742337a38bac69d0ad0e083ac1209c1f0f5ba63d69cce79d5cc3c5",
+   "macos-arm64": "a1dfc4c8035be4b7d49f7c059cc5a665c218076b190fd05bec1965667d598eea"
+  }
+ }
 }

@@ -30,6 +30,7 @@ sys.dont_write_bytecode = True
 from common import LIBRARY, MACOS, ROOT, Refused, asset, components, native, need, sha256, version  # noqa: E402
 import check_notices  # noqa: E402
 import notices  # noqa: E402
+import session  # noqa: E402
 import verify  # noqa: E402
 
 PROGRAM = "bin/repoconductor"
@@ -210,6 +211,22 @@ class Check(verify.Verification):
         self.keep("without.txt", f"status {status}\n{out}{err}")
         need(status != 0 and not out and "libgmp" in err, f"the program starts without its library: status {status}, {out!r}")
 
+    def apple(self, program):
+        """Status and one local Fetch with the Git that comes with macOS and nothing else on PATH."""
+        env = {**self.clean, "PATH": "/usr/bin:/bin"}
+        said = self.tool("/usr/bin/git", "--version")
+        self.keep("apple-git.txt", said + session.dashboard(program, self.place / "work/apple", "/usr/bin/git", env))
+
+    def sums(self, archive, listed):
+        """What a user's own tool says about a file and the SHA256SUMS beside it."""
+        place = self.place / "work/sums"
+        shutil.rmtree(place, ignore_errors=True)
+        place.mkdir()
+        shutil.copyfile(archive, place / self.archive.name)
+        (place / "SHA256SUMS").write_text(f"{listed}  {self.archive.name}\n")
+        status, out, err = self.answer(*(["shasum", "-a", "256"] if self.target.startswith("macos") else ["sha256sum"]), "--check", "SHA256SUMS", cwd=place)
+        need(status == 0 and out == f"{self.archive.name}: OK\n", f"checksum mismatch: {out}{err}")
+
     def refused(self, name, reason, action, *given):
         """A counterexample: the action has to refuse it, and for this reason."""
         try:
@@ -258,6 +275,8 @@ class Check(verify.Verification):
         for name, data in (("shortened archive", packed[:-1000]), ("changed byte", packed[:len(packed) // 2] + bytes([packed[len(packed) // 2] ^ 1]) + packed[len(packed) // 2 + 1:])):
             (self.place / "work/damaged.tar.gz").write_bytes(data)
             self.refused(name, "^damaged archive: ", members, self.place / "work/damaged.tar.gz")
+        self.sums(self.archive, sha256(self.archive))
+        self.refused("a file that is not the one in SHA256SUMS", r"^checksum mismatch: \S+: FAILED", self.sums, self.place / "work/damaged.tar.gz", sha256(self.archive))
 
     def programs(self, tree):
         """Programs that would run on the build machine or lean on another library."""
@@ -417,6 +436,7 @@ class Check(verify.Verification):
         if self.part[0] == self.part[1]:
             if self.target == "macos-arm64":
                 self.without(self.tree)
+                self.apple(program)
             self.archives(found)
             self.programs(self.tree)
             self.texts(self.tree)
