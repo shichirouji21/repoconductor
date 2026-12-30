@@ -176,6 +176,8 @@ def owners(units, inputs, packages, reviewed):
         name = path.rpartition("/")[2]
         if name in known:
             said += [f"static library {name}"] if item == name or f"static library {name}" not in said else []
+        elif name.startswith("libgmp.") and not re.search(r"/linked/libgmp\.(so|dylib)$", path):
+            problems.append(f"the linker read another GMP than the pinned one: {path}")
         # The program's own objects, and shared libraries, which the check of the binaries lists.
         elif not re.search(r"/repoconductor-tmp/.+\.o$|/ghc\d+_\d+/ghc_\d+\.o$|\.(so(\.[\d.]+)?|tbd|dylib)$|^linker (synthesized|stubs)$", path):
             who = next((who for who, entry in reviewed.items() if any(re.fullmatch(rule, item) for rule in entry["objects"])), None)

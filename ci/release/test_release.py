@@ -657,7 +657,8 @@ LOAD linker stubs
 
     def test_what_nobody_reviewed_is_a_problem(self):
         for old, new, problem in (("cas_8_4.o", "_divtc3.o", r"nobody reviewed libgcc.a\(_divtc3.o\)"), ("crtend.o", "crtfastmath.o", "nobody reviewed crtfastmath.o"),
-                                  ("librt.a", "librt.a(timer.o)", r"nobody reviewed librt.a\(timer.o\)"), ("libHSrts-1.0.2_thr.a", "libHSother-1.a", "nobody reviewed libHSother-1.a")):
+                                  ("librt.a", "librt.a(timer.o)", r"nobody reviewed librt.a\(timer.o\)"), ("libHSrts-1.0.2_thr.a", "libHSother-1.a", "nobody reviewed libHSother-1.a"),
+                                  ("/b/linked/libgmp.so", f"{C}/libgmp.so", f"another GMP than the pinned one: {C}/libgmp.so")):
             with self.subTest(new):
                 self.assertRegex("\n".join(self.owners(self.RECORD.replace(old, new))[2]), problem)
         for packages in ({}, {path: (name, version.replace("2.39", "2.41").replace("13.3", "14.2")) for path, (name, version) in self.PACKAGES.items()}):

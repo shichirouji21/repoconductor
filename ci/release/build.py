@@ -62,7 +62,8 @@ class Build:
             "PATH": f"{self.private}/ghc/bin:{self.private}/bin:/usr/bin:/bin:/usr/sbin:/sbin",
             "HOME": f"{self.private}/home", "TMPDIR": f"{self.private}/tmp", "CABAL_DIR": f"{self.private}/cabal",
             "LC_ALL": "en_US.UTF-8" if self.mac else "C.UTF-8", "ZERO_AR_DATE": "1",
-            # Every link finds the shared GMP here, those of the build tools too.
+            # The build tools find the shared GMP here. GCC looks into the system's own directories first, though, and may
+            # link them with a GMP from there. What we ship and test is linked with -L, which comes before both.
             "LIBRARY_PATH": str(self.linked.parent),
             **({"MACOSX_DEPLOYMENT_TARGET": MACOS} if self.mac else {"LD_LIBRARY_PATH": str(self.linked.parent)})}
 
@@ -134,8 +135,8 @@ class Build:
         """The application, linked once, and then the suite beside it."""
         self.run("cabal", "update", "--ignore-project", f"hackage.haskell.org,{INDEX_STATE}", log="cabal.log")
         record = self.private / "link.map"
-        self.link = ["-Wl,-map," + str(record), "-Wl,-headerpad_max_install_names"] if self.mac else \
-            ["-Wl,-Map," + str(record), "-Wl,-rpath,$ORIGIN/../lib", "-Wl,--disable-new-dtags"]
+        self.link = [f"-L{self.linked.parent}", *(["-Wl,-map," + str(record), "-Wl,-headerpad_max_install_names"] if self.mac else
+                     ["-Wl,-Map," + str(record), "-Wl,-rpath,$ORIGIN/../lib", "-Wl,--disable-new-dtags"])]
         found = {}
         for target, name in (("exe:repoconductor", "repoconductor"), ("test:suite", "suite")):
             self.cabal(target, link=self.link)
@@ -167,6 +168,9 @@ class Build:
         if self.mac:
             self.run("install_name_tool", "-change", self.linked, f"@loader_path/../lib/{library.name}", binary)
             self.run("codesign", "--force", "--sign", "-", binary)
+        else:
+            # GHC writes its link options with our paths into every ELF program, to see whether it has to link again.
+            self.run("objcopy", "--remove-section=.debug-ghc-link-info", binary)
 
     def embedded(self):
         """For a counterexample, the same program with GMP's objects from the compiler's original ghc-bignum in it."""
