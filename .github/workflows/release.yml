@@ -1,5 +1,6 @@
 # Builds and checks the release archives, or checks a published release. It writes nothing to the repository: the tag, the
 # draft, the files and the publication are steps of a person. docs/releasing.md has the procedure.
+# GitHub offers this workflow only once it has registered the file from the default branch. The procedure says how to see that.
 name: Release
 run-name: ${{ inputs.mode }} ${{ github.sha }}
 
