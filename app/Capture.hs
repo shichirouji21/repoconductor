@@ -23,6 +23,7 @@ import Data.IORef (IORef, modifyIORef', newIORef, readIORef, writeIORef)
 import qualified Data.Map.Strict as Map
 import DiagnosticEvidence (SamplePriority(DiagnosticSample), conventionalCue, diagnosticCue, evidenceText, explicitDiagnostic,
                            samplePriority, standaloneConventional, toolDiagnosticContext)
+import Foreign.C.Error (Errno(..), eNOEXEC)
 import Foreign.C.Types (CInt(..))
 import GHC.Clock (getMonotonicTime)
 import GHC.IO.Exception (IOException(ioe_errno))
@@ -282,7 +283,9 @@ captureWith stages projection input mode spec = mask $ \restore -> do
     fed problem
       | step == "find_executable" || step `elem` starting && (isDoesNotExistError problem || isPermissionError problem) =
           NoProgram "not found or not executable on PATH"
-      | step `elem` starting = NoProgram "not a program that this system can run"
+      | step `elem` starting && (Errno <$> ioe_errno problem) == Just eNOEXEC = NoProgram "not a program that this system can run"
+      -- Too large an environment or too little memory, for example. That says nothing about the program.
+      | step `elem` starting = NoProgram ("the system reports: " ++ explain problem)
       | otherwise = LaunchFailed (explain problem)
       where step = reverse (takeWhile (/= ' ') (reverse (ioeGetLocation problem)))
             starting = ["execve", "execvpe", "execvp"]

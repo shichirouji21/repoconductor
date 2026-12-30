@@ -25,7 +25,7 @@ import Publish.Git (beforeMutation, complaint, gitAction, guardedBy, openGitIn, 
 import Publish.Text (Charset(Utf8))
 import Sandbox (Repo(..), Sandbox(..), endedByRelease, eventually, fixtureGit, fixtureProcess, home, scanRoot, holdCommand, newRepo, productEnvironment,
                 recordedCalls, releaseCommand, stillHeld, waitHeld, withSandbox)
-import System.Directory (doesFileExist, listDirectory, removeFile)
+import System.Directory (doesFileExist, emptyPermissions, listDirectory, removeFile, setOwnerExecutable, setOwnerReadable, setPermissions)
 import System.Environment (getExecutablePath)
 import System.Exit (ExitCode(..))
 import System.FilePath ((</>))
@@ -54,6 +54,13 @@ captureTests = testGroup "capture"
         writeFile file "#!/bin/sh\n"
         forM_ ["repoconductor-has-no-such-program", file] $ \program ->
           started program "" >>= (@?= NoProgram "not found or not executable on PATH")
+        -- A file of no known format, and a start that fails for a reason that says nothing about the program.
+        writeFile file "\DEL\DEL no program"
+        setPermissions file (setOwnerReadable True (setOwnerExecutable True emptyPermissions))
+        started file "" >>= (@?= NoProgram "not a program that this system can run")
+        let small = (fixtureCommand sandbox "/bin/echo" []) { cwd = Just (sandboxRoot sandbox) }
+        capture (Feed "") Diagnostics small { env = Just [("LARGE", replicate 5000000 'x')] }
+          >>= (@?= NoProgram "the system reports: resource exhausted")
         answer <- started "/bin/sh" "gone"
         case answer of
           LaunchFailed _ -> return ()
