@@ -5,7 +5,7 @@
 
 OUT is what build.py left: the test program, the build plan and the linker's record. The compiler and the build
 directory have to be gone. The order matters: no program of the archive runs, and nothing may leave the job, before the
-members, the binaries and the notices are right. Then the terminal cases of the test suite drive the unpacked program,
+members, the binaries and the notices are right. The problems of independent steps are reported together. Then the terminal cases of the test suite drive the unpacked program,
 judged by ci/verify.py. Last come the counterexamples; each must be refused for its own reason.
 
 The terminal cases take about six minutes. --part 1/5 to --part 5/5, started together, share them; the first part also
@@ -128,16 +128,32 @@ class Check(verify.Verification):
         need(status == 0, f"{pathlib.Path(command[0]).name} ended with status {status}: {err[-500:]}")
         return out
 
-    def binaries(self, tree):
-        """What the two files are, what they ask the loader for, and where GMP's functions are."""
-        program, library = tree / PROGRAM, tree / "lib" / LIBRARY[self.target]
-        for path in (program, library):
+    def each(self, *steps):
+        """Runs steps that do not depend on each other, the later ones after a refusal, too, so that one run shows all it
+        can. Every refusal is a problem, and with a single problem the whole check is no success."""
+        for step in steps:
+            need(not verify.told_to_stop, "told to stop between two steps")
+            try:
+                step()
+            except (Refused, verify.Unusable, OSError) as problem:
+                self.failed(str(problem))
+
+    def files(self, tree):
+        """What the two files are, and that they know nothing of the build machine."""
+        for path in (tree / PROGRAM, tree / "lib" / LIBRARY[self.target]):
             data = path.read_bytes()
             need(verify.binary_target(data[:20]) == CPU[self.target], f"{path.name} is for {verify.binary_target(data[:20])} and not {CPU[self.target]}")
             foreign = {place.decode() for place in re.findall(re.escape(self.build["private"]).encode() + rb"[\x21-\x7e]*", data)} | \
                 {match[0].decode() for match in FOREIGN.finditer(data)}
             need(not foreign, f"{path.name} contains paths of another machine: {sorted(foreign)[:5]}")
-        return "\n".join(self.macho(program, library) if self.target == "macos-arm64" else self.elf(program, library))
+
+    def loads(self, tree):
+        """What the two files ask the loader for, and where GMP's functions are."""
+        return "\n".join((self.macho if self.target == "macos-arm64" else self.elf)(tree / PROGRAM, tree / "lib" / LIBRARY[self.target]))
+
+    def binaries(self, tree):
+        self.files(tree)
+        self.loads(tree)
 
     def macho(self, program, library):
         name, said = f"@loader_path/../lib/{library.name}", []
@@ -209,6 +225,15 @@ class Check(verify.Verification):
         status, out, err = self.answer(program, "--version", env={**self.clean, "DYLD_PRINT_LIBRARIES": "1", "LD_DEBUG": "libs"})
         need((status, out) == (0, f"repoconductor {expected or self.build['version']}\n"), f"--version: status {status}, {out!r}, {err[-500:]!r}")
         return re.findall(r"^(?:dyld\[\d+\]: <\S+>| +\d+:\tcalling init:) (/.*libgmp.*)$", err, re.M), err
+
+    def loader(self, program):
+        """The loader takes the library of the archive, also for a start through a link."""
+        paths, said = self.loaded(program)
+        self.keep("loader.txt", said)
+        need([pathlib.Path(path).resolve() for path in paths] == [self.tree.resolve() / "lib" / LIBRARY[self.target]], f"the loader took {paths}")
+        link = self.place / "work/link"
+        link.symlink_to(program)
+        self.loaded(link)
 
     def replacement(self, tree):
         """Follows the shell commands in the archive's own README, with a change to GMP that can be seen."""
@@ -464,37 +489,29 @@ class Check(verify.Verification):
         need(self.build["target"] == self.target and self.build["version"] == version(), f"the build was for {self.build}")
         need(self.archive.name == asset(self.target), f"unexpected name {self.archive.name}")
         found = members(self.archive)
-        layout(found, self.target)
+        self.each(lambda: layout(found, self.target))
         self.tree = self.place / "work/it's moved – é"
         unpack(found, self.tree)
         need(inventory(self.tree) == found, "the unpacked tree differs from the archive")
         self.record["part"] = "{}/{}".format(*self.part)
         self.record["archive"] = {"name": self.archive.name, "sha256": sha256(self.archive)}
         self.keep("files.txt", "".join(f"{mode:o} {sha256(self.tree / name) if data is not None else 'directory'} {name}\n" for name, (mode, data) in sorted(found.items())))
-        self.keep("binaries.txt", self.binaries(self.tree) + "\n")
-        self.keep("notices.txt", "\n".join(self.notices(self.tree)) + "\n")
+        self.each(lambda: self.files(self.tree), lambda: self.keep("binaries.txt", self.loads(self.tree) + "\n"),
+                  lambda: self.keep("notices.txt", "\n".join(self.notices(self.tree)) + "\n"))
+        if self.problems:
+            return  # and nothing of the archive has run
         print("The members, the binaries and the notices are right.", flush=True)
         program = self.tree / PROGRAM
-        self.program_itself(program, self.build["version"])
-        paths, said = self.loaded(program)
-        self.keep("loader.txt", said)
-        need([pathlib.Path(path).resolve() for path in paths] == [self.tree.resolve() / "lib" / LIBRARY[self.target]], f"the loader took {paths}")
-        link = self.place / "work/link"
-        link.symlink_to(program)
-        self.loaded(link)
+        steps = [lambda: self.program_itself(program, self.build["version"]), lambda: self.loader(program)]
         if self.part[0] == 1:
-            self.replacement(self.tree)
-            self.rebuilt(self.tree)
+            steps += [lambda: self.replacement(self.tree), lambda: self.rebuilt(self.tree)]
         if self.part[0] == self.part[1]:
-            if self.target == "macos-arm64":
-                self.without(self.tree)
-            self.short(program)
-            self.archives(found)
-            self.programs(self.tree)
-            self.texts(self.tree)
+            steps += [lambda: self.without(self.tree)] if self.target == "macos-arm64" else []
+            steps += [lambda: self.short(program), lambda: self.archives(found), lambda: self.programs(self.tree), lambda: self.texts(self.tree)]
+        self.each(*steps)
         if "counterexamples" in self.record:
             print(f"{len(self.record['counterexamples'])} counterexamples were refused, each for its own reason.", flush=True)
-        self.terminal(program)
+        self.each(lambda: self.terminal(program))
         need(inventory(self.tree) == found, "the tree changed during the tests")
 
 

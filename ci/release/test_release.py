@@ -10,6 +10,7 @@ import json
 import os
 import pathlib
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -670,6 +671,49 @@ LOAD linker stubs
         said = "    1234:\tfind library=libgmp.so.10 [0]; searching\n    1234:\t  trying file=/t/bin/../lib/libgmp.so.10\n    1234:\tcalling init: /t/bin/../lib/libgmp.so.10\n"
         subject = mock.Mock(clean={}, build={"version": VERSION}, answer=lambda *_, **__: (0, f"repoconductor {VERSION}\n", said))
         self.assertEqual(check.Check.loaded(subject, "program")[0], ["/t/bin/../lib/libgmp.so.10"])
+
+
+class OneRun(unittest.TestCase):
+    """How the archive check goes through its steps, which are stand-ins here."""
+    FIRST = ["layout", "files", "loads", "notices"]
+    THEN = ["program_itself", "loader", "replacement", "rebuilt", "short", "archives", "programs", "texts", "terminal"]
+
+    def run_with(self, *broken):
+        """What ran, the exit status, the record, and whether the private directory was kept."""
+        ran, said = [], io.StringIO()
+
+        def step(name):
+            def run(*_):
+                ran.append(name)
+                if name in broken:
+                    raise common.Refused(f"{name} is wrong")
+                return ""
+            return run
+        with tempfile.TemporaryDirectory() as directory:
+            place, archive = pathlib.Path(directory), common.asset(common.native())
+            (place / "record").mkdir()
+            (place / archive).touch()
+            (place / "record/build.txt").write_text(f"commit x\nclean True\nversion {VERSION}\ntarget {common.native()}\nrun 7/1\nprivate /none\nsystem x\nindex x\n")
+            with mock.patch.multiple(check.Check, without=lambda *_: None, **{name: step(name) for name in self.FIRST[1:] + self.THEN}), \
+                    mock.patch.multiple(check, members=lambda _: {}, layout=step("layout"), unpack=lambda *_: None, inventory=lambda _: {}), \
+                    mock.patch.object(sys, "argv", ["check.py", str(place / archive), "--out", directory, "--sources", directory, "--evidence", str(place / "evidence")]), \
+                    contextlib.redirect_stdout(said), self.assertRaises(SystemExit) as end:
+                check.main()
+            kept = re.findall(r"^Kept: (.*)$", said.getvalue(), re.M)
+            for path in kept:
+                shutil.rmtree(path)
+            return ran, end.exception.code, json.loads((place / "evidence/record.json").read_text()), bool(kept)
+
+    def test_without_a_problem_every_step_runs_and_it_is_a_success(self):
+        ran, status, record, kept = self.run_with()
+        self.assertEqual((ran, status, record["outcome"], kept), (self.FIRST + self.THEN, 0, "verified", False))
+
+    def test_independent_problems_are_reported_together_and_nothing_is_a_success(self):
+        for broken, expected in ((("layout", "files", "notices"), self.FIRST), (("loader", "texts"), self.FIRST + self.THEN), (("terminal",), self.FIRST + self.THEN)):
+            with self.subTest(broken):
+                ran, status, record, kept = self.run_with(*broken)
+                self.assertEqual((ran, status, record["outcome"], kept), (expected, 1, "failed", True))
+                self.assertEqual(record["problems"], [f"{name} is wrong" for name in broken])
 
 
 class Statements(unittest.TestCase):
