@@ -12,6 +12,7 @@ it cannot see clearly it refuses. After an answer that did not come it says what
 person. GitHub has no lock for this: keep every other writer out until the last step is done."""
 
 import argparse
+import hashlib
 import json
 import pathlib
 import re
@@ -19,8 +20,7 @@ import subprocess
 import sys
 
 sys.dont_write_bytecode = True
-from common import ROOT, Refused, TARGETS, asset, need, run, sha256, version  # noqa: E402
-import hashlib  # noqa: E402
+from common import ROOT, Refused, TARGETS, asset, need, run, version  # noqa: E402
 
 FILES = sorted([*(asset(target) for target in TARGETS.values()), "SHA256SUMS"])
 WRITES = {"tag": "creation of the tag", "draft": "creation of the draft", "attach": "upload", "publish": "publication"}

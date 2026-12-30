@@ -27,7 +27,7 @@ import tarfile
 import zlib
 
 sys.dont_write_bytecode = True
-from common import LIBRARY, MACOS, ROOT, Refused, asset, components, native, need, sha256, version  # noqa: E402
+from common import LIBRARY, MACOS, Refused, asset, components, native, need, sha256, version  # noqa: E402
 import check_notices  # noqa: E402
 import notices  # noqa: E402
 import session  # noqa: E402

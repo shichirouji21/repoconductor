@@ -166,7 +166,6 @@ class Build:
             self.run("install_name_tool", "-change", self.linked, f"@loader_path/../lib/{library.name}", binary)
             self.run("codesign", "--force", "--sign", "-", binary)
 
-
     def embedded(self):
         """For a counterexample, the same program with GMP's objects from the compiler's original ghc-bignum in it."""
         self.built("repoconductor").unlink()  # other linker options alone do not make GHC link again

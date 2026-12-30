@@ -10,11 +10,10 @@ import pty
 import re
 import select
 import struct
-import subprocess
 import termios
 import time
 
-from common import Refused, need, run
+from common import need, run
 import verify
 
 QUIT = "(Q)uit"

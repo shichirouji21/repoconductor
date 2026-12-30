@@ -4,7 +4,6 @@
 import argparse
 import contextlib
 import datetime
-import hashlib
 import io
 import json
 import os
