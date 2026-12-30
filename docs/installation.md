@@ -12,22 +12,24 @@ repoconductor 2.0.0
 
 RepoConductor supports macOS on Apple Silicon (`aarch64-darwin`) and Linux on x86-64 (`x86_64-linux`) and ARM64 (`aarch64-linux`). RepoConductor discontinued Intel macOS support with v2.0.0.
 
-Use an interactive terminal. Source and Nix builds need Git on `PATH`. The interactive lazygit action needs the `lazygit` executable. For private remotes, [set up credentials](git-actions.md#signing-in) before starting. Built-in Git jobs run without a terminal.
+Use an interactive terminal. RepoConductor needs [Git](#git), which you install separately. The interactive lazygit action needs the `lazygit` executable. For private remotes, [set up credentials](git-actions.md#signing-in) before starting. Built-in Git jobs run without a terminal.
 
 Choose a [trusted working directory](status.md#choosing-a-root). Without a path option, RepoConductor scans the current directory and can run Git in repositories below it, including hidden ones.
 
-## Git in the archive
+## Git
 
-Keep the complete v2 archive tree together. You can put a symbolic link to `bin/repoconductor` on your `PATH`. RepoConductor follows the link to find its own Git, helpers and [portable SSH client](git-actions.md#ssh-in-the-archive). Keep this installation trusted and intact while the dashboard is open. If a required tool is missing, reinstall the complete archive.
+**Install Git yourself, also if you install RepoConductor with mise or from an archive.** No installation method except Nix brings it along, and the archives do not contain it. RepoConductor runs the `git` that it finds on your `PATH`, with your configuration, credential helpers and SSH. It does not look anywhere else.
 
-Two conditions can stop built-in Git jobs before the first status check.
+Check that your shell finds a working Git.
 
-- A colon in the resolved installation path splits Git’s helper search path. Move the whole installation to a path without a colon. Spaces and apostrophes work. This restriction does not apply to repository names or locations.
-- A nonempty `GIT_EXEC_PATH` must match the resolved `libexec/git-core` directory exactly. RepoConductor rejects even a different spelling of the same path. Leave the variable unset or empty. To unset it for one invocation, run `env -u GIT_EXEC_PATH repoconductor`.
+```bash
+command -v git
+git --version
+```
 
-Git puts its private helpers first when it starts child processes. Your hooks, signing tools and credential helpers must be reachable by their configured command or on your original `PATH`. If a helper is installed only in another Git’s private directory, you may need to give its full path. Manual and lazygit inherit the dashboard’s original environment. If you type `git` in Manual, your shell must be able to find it.
+If Git is missing or cannot start, the dashboard says so and names this check. Install Git with your system's package manager. On macOS, `xcode-select --install` gives you Apple's Git. Then start RepoConductor from a shell that finds it.
 
-The archive’s Git reads `/etc/gitconfig` by default. It honors `GIT_CONFIG_SYSTEM` and `GIT_CONFIG_NOSYSTEM`. Another Git installation can use a different system file or [HTTPS library](git-actions.md#https-in-the-archive). If you need that Git for built-in jobs, use the [Nix package](#declarative-nix) or [build from a checkout](#from-a-checkout) and put it on your `PATH`.
+The whole test suite ran with Git 2.56.1. Status and Fetch were also tried with Apple's Git 2.50.1. Older versions have not been tested, and we don't know the oldest one that works.
 
 ## Imperative (mise)
 
@@ -51,7 +53,7 @@ The client used for release checks normally waits until a release is more than 2
 
 ## Manual installation
 
-Download `SHA256SUMS` and the matching file from the same trusted v2.0.0 release into a new directory. Use a native shell on Apple Silicon. Linux packages target glibc systems. Check the release notes for the minimum system versions for those specific files.
+Download `SHA256SUMS` and the matching file from the same trusted v2.0.0 release into a new directory. Use a native shell on Apple Silicon. The macOS archive is built for macOS 11 or later and tested on macOS 15. The Linux archives need glibc and are tested on Ubuntu 24.04.
 
 | System | Archive |
 | --- | --- |
@@ -85,7 +87,7 @@ mkdir -m 700 "$dest"
 "$dest/bin/repoconductor" --version
 ```
 
-If a destination already exists, stop and choose a new directory. Keep `bin`, `lib`, `libexec`, `share` and `licenses` together. Add the directory to the current shell’s search path with `export PATH="$dest/bin:$PATH"`. Check `command -v repoconductor` before using it. See `licenses/NOTICE.md` and `licenses/REBUILD.md` inside the installation for source and replacement instructions.
+If a destination already exists, stop and choose a new directory. Keep `bin`, `lib` and `licenses` together. The program finds its library relative to itself. A symbolic link to `bin/repoconductor` works too. Add the directory to the current shell’s search path with `export PATH="$dest/bin:$PATH"`. Check `command -v repoconductor` before using it. See `licenses/README.md` inside the installation for the licences and for replacing the GMP library.
 
 ## Declarative (Nix)
 

@@ -26,7 +26,7 @@ cabal test --test-options='--num-threads 2 -p navigation'
 
 The suite needs Git and a pseudo-terminal. It uses a temporary home, private Git configuration and local remotes. Terminal tests drive the executable built alongside the suite. To check a different build, set `REPOCONDUCTOR_EXE` to its absolute path for the test run. Leave off the test pattern to run the entire suite.
 
-Leave Cabal’s `archive` flag off for ordinary builds and tests. The release executable built with `-farchive` expects the [complete installation tree](installation.md#git-in-the-archive). The suite’s own Git fixtures still use the ordinary build settings. The `archive Git` group exercises private tool selection with disposable recorders. Check the packaged executable separately with its actual tools.
+The release archives are built with a pinned compiler and a shared GMP library. [Releasing](releasing.md#build-an-archive-on-your-machine) explains how to build and check one.
 
 Remove the local Cabal build output when you’ve finished.
 
@@ -50,13 +50,13 @@ Allow ten minutes or more for these steps.
 2. Check `--version`, `--help` and the refusal of an unknown option.
 3. Run the whole suite against that build. Repeat the timing-sensitive tests and two cases that each failed once for an unknown reason (a merge and a push to two addresses).
 4. Compare the results with the list of tests. A test without a result, a skipped test or a result that is not on the list is a failure.
-5. Print the verification record and, with `--keep`, the path to the saved directory. Without it, the verifier normally removes that directory.
+5. Print the verification record and, with `--keep`, the path to the saved directory. Without it, the verifier removes that directory only after a run without a single problem. After any failure the directory stays and is named, because a program that a test started may still use it. For the same reason the suite removes none of its own sandboxes when the verifier runs it.
 
 A test that fails in either run fails the check, even if it passes in the other. Exit status 0 means that everything passed.
 
 Use `--threads 4` to run four tests at a time instead of two. Remove the directory saved by `--keep` after reviewing the logs and confirming that no process is still using it.
 
-CI runs the same script against a clean checkout of a specific commit. The workflow pins the platform, compiler, Cabal version, package index and direct dependencies. Without those options the script only records what it found, so a local run can use other package versions than CI.
+CI runs the same script against a clean checkout of a specific commit. The workflow pins the platform, the compiler, Cabal, the package index and every package that does not come with GHC. Without those options the script only records what it found, so a local run can use other package versions than CI.
 
 You need:
 
@@ -117,7 +117,7 @@ The [Verify workflow](../.github/workflows/verify.yml) runs when a branch is pus
 
 A job first runs the script's own tests. Then it installs GHC, Cabal and, on Linux, a library or locale that the machine lacks, and runs the complete check. It fails if its machine, compiler or program is for another platform. Its GitHub token can only read the repository's contents. The jobs download the compiler, Cabal and packages, use no secrets, keep no cache and upload nothing.
 
-The versions of GHC, Cabal, the package index and five direct dependencies outside GHC are set in the workflow file. The pins include `toml-parser` 2.0.2.0 for the discovery settings.
+The versions of GHC, Cabal, the package index and every package outside GHC are set in the workflow file. The release archives use the same ones, and a test compares the two lists.
 
 The script gives the build and the tests 33 minutes together. The last look for leftover processes, the cleanup and the report come after that, and the limits of the step and the job leave them time. When a job is cancelled, the script ends the suite and reports, if GitHub gives it the time.
 
@@ -176,4 +176,4 @@ The check compares the proposed tag with the Cabal version, badges, examples, ch
 - **A test is added:** raise the number of its group in `LEAST_CASES` in `ci/verify.py`. The check fails when a group has fewer tests than that, so a lost test is noticed.
 - **A test depends on timing, or failed without a known cause:** add it to `AGAIN` in the same file, so that it runs twice.
 - **Compiler output changes.** Keep both entry points in `ENTRY_POINTS` aligned with the Cabal components. The project build treats warnings as errors. The verifier also checks the captured diagnostics. Its tests use a synthetic warning list to exercise the count checks.
-- **GHC, Cabal or a dependency is updated:** change the versions in the workflow file together with the flake, so that both keep using the same ones.
+- **GHC, Cabal or a dependency is updated:** change the versions in the workflow file together with the flake and `ci/release/components.json`, so that all three keep using the same ones.

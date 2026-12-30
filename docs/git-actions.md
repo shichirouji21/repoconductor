@@ -109,41 +109,6 @@ A hook or helper can still use your shell’s terminal during this check. Fetchi
 
 If you need to type a response, run Git in a shell or use the lazygit action.
 
-### HTTPS in the archive
-
-The [archive’s Git](installation.md#git-in-the-archive) uses Apple’s system libcurl on macOS and a private libcurl with GnuTLS on Linux. Available TLS backends, ciphers and certificate stores can differ from those of Git in your shell.
-
-- On macOS, the system library determines the choices. On the Mac used for development, libcurl accepted `openssl` and `secure-transport` and reported `/etc/ssl/cert.pem` as its default CA file. The active backend can also use Apple’s trust services.
-- The Linux archive build targets `gnutls` and the system CA bundle at `/etc/ssl/certs/ca-certificates.crt`. A distribution that stores its certificates elsewhere may require an explicit CA file.
-
-If Git reports `Unsupported SSL backend`, check [`http.sslBackend`](https://git-scm.com/docs/git-config), including settings for the remote’s URL. An explicit `openssl` choice cannot select GnuTLS. RepoConductor leaves the setting in place. The separate [`CURL_SSL_BACKEND` environment preference](https://curl.se/libcurl/c/libcurl-env.html) only chooses among backends in a multi-backend build. An unavailable preference can leave libcurl using its default.
-
-To supply a trusted CA file, use `http.sslCAInfo` or `GIT_SSL_CAINFO`. For a certificate directory, use `http.sslCAPath` or `GIT_SSL_CAPATH` where the backend supports it. The environment values override the corresponding Git settings. Keep certificate verification enabled.
-
-On Linux, the archive supports PKCS#11 through p11-kit. Supply the module and credentials your site requires. The archive omits GnuTLS’s TPM and TPM2 integrations for HTTPS.
-
-### SSH in the archive
-
-The [v2 archive](installation.md#git-in-the-archive) uses portable OpenSSH by default. Vendor-specific settings such as Apple’s `UseKeychain` can cause it to reject your SSH configuration. RepoConductor leaves your settings alone and won’t switch clients automatically.
-
-To select Apple’s client for one session on macOS, run
-
-```bash
-GIT_SSH_COMMAND='/usr/bin/ssh -oBatchMode=yes' repoconductor
-```
-
-This requires Apple’s client at that path. The command applies to every repository in the session, including submodules, and takes precedence over `core.sshCommand`. For a choice specific to a repository, use its `core.sshCommand` setting instead.
-
-The archive client uses its **internal** FIDO security key provider by default. Setting `SSH_SK_PROVIDER` alone doesn’t select a different one. To use the provider named by that variable, set `SecurityKeyProvider $SSH_SK_PROVIDER` in the relevant host section of your SSH configuration. You can also name an installed provider directly. Your token or agent still needs to be available.
-
-GSSAPI authentication and credential delegation are off unless configured. GSSAPI needs a working ticket service and credentials. Host-based authentication needs an administrator-configured host identity and a compatible system `ssh-keysign`. Configuration checks alone cannot establish that a server will accept your credentials.
-
-### Kerberos in the Linux archives
-
-The Linux builds support GSSAPI, SPNEGO, native Kerberos SPAKE and the FILE, DIR, MEMORY, KCM and KEYRING credential caches. You still need access to your ticket service and a usable cache.
-
-If your site reaches its Kerberos key distribution center only through an HTTPS proxy, Git may fail to get a service ticket even after you’ve signed in. The archive omits the Kerberos HTTPS proxy module (`k5tls`). This affects ticket requests independently of HTTPS connections to Git remotes. The Linux archives also omit PKINIT and the extra SPAKE groups that require OpenSSL. Source and Nix builds use their own Git installation’s capabilities.
-
 ### Submodules and hooks
 
 A Fetch or Pull can go on to submodules, even without a setting that says so. That includes submodules inside others and those you have deinitialized. They inherit the same environment. An SSH command set there would override their own commands. RepoConductor therefore looks at the settings of every submodule that Git can contact. If one of them has an SSH command or variant of its own, nothing is added for the whole job. The other repositories in it then use `ssh` without `BatchMode`, but still without a terminal. With `submodule.recurse=true` the same applies if the working tree contains a repository that is not a submodule yet, because a new commit could make it one.

@@ -27,7 +27,9 @@
 
 ## 🔗 Dependencies
 
-You need an interactive terminal. Source and Nix builds use Git on your `PATH`. The v2 archive layout keeps [Git and its helpers](docs/installation.md#git-in-the-archive) alongside RepoConductor. Install `lazygit` if you want to open it from the Actions menu.
+- **Git** is required, and you [install it separately](docs/installation.md#git), also with mise and the release archives. RepoConductor runs the `git` on your `PATH`.
+- **lazygit** is optional. The Actions menu can open it.
+- An interactive terminal.
 
 Built-in Git jobs run without a terminal, even with one job. Set up a [credential helper or SSH agent](docs/git-actions.md#signing-in) before using a private remote.
 
