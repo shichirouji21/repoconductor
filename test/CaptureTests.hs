@@ -67,7 +67,8 @@ captureTests = testGroup "capture"
           let foreigner = sandboxRoot sandbox </> "for-another-processor"
           B.writeFile foreigner (B.pack ([0xCF, 0xFA, 0xED, 0xFE, 0x12, 0, 0, 1, 0, 0, 0, 0, 2] ++ replicate 4083 0))
           setPermissions foreigner (setOwnerReadable True (setOwnerExecutable True emptyPermissions))
-          started foreigner "" >>= (@?= NoProgram "the system reports: Bad CPU type in executable")
+          refused <- started foreigner ""  -- macOS 26 says the first; another version may give the other number
+          assertBool (show refused) (refused `elem` map NoProgram ["the system reports: Bad CPU type in executable", "not a program that this system can run"])
         let small = (fixtureCommand sandbox "/bin/echo" []) { cwd = Just (sandboxRoot sandbox) }
         capture (Feed "") Diagnostics small { env = Just [("LARGE", replicate 5000000 'x')] }
           >>= (@?= NoProgram "the system reports: Argument list too long")

@@ -166,6 +166,8 @@ class Check(verify.Verification):
         need(any(line.endswith(" external _hs_main") for line in symbols), "the program has no symbols that could show an embedded library")
         own = [line for line in symbols if re.search(r" ___gmp\w*$", line) and "(undefined)" not in line]
         need(not own, f"the program contains GMP itself: {len(own)} symbols, such as {own[:1]}")
+        lost = [line.strip() for line in symbols if "(undefined)" in line and not re.search(r" \(from [\w.+-]+\)$", line)]
+        need(not lost, f"left to dynamic lookup or from nowhere: {lost[:5]}")
         for path in (program, library):
             self.tool("codesign", "--verify", "--strict", path)
             commands = self.tool("otool", "-l", path)
@@ -181,8 +183,6 @@ class Check(verify.Verification):
             need(lowest == [MACOS], f"{path.name} demands macOS {lowest} and not {MACOS}")
             said.append(f"{path.name}: macOS {lowest[0]}, loads {asked}")
         need(self.tool("otool", "-D", library).splitlines()[1:] == [name], f"{library.name} has another install name")
-        lost = [line.strip() for line in symbols if "(undefined)" in line and not re.search(r" \(from [\w.+-]+\)$", line)]
-        need(not lost, f"left to dynamic lookup or from nowhere: {lost[:5]}")
         imported = {match[1] for line in symbols for match in [re.search(r"\(undefined\).* (___gmp\w*) \(from libgmp\.10\)$", line)] if match}
         exported = {line.split()[-1] for line in self.tool("nm", "-gU", library).splitlines() if line}
         need(imported and imported <= exported, f"GMP functions that the library lacks: {sorted(imported - exported) or 'none is imported'}")
@@ -422,6 +422,7 @@ class Check(verify.Verification):
                 ("another processor", r"is for linux-\w+ and not", patched(18, bytes([62 if self.target == "linux-arm64" else 183]))),
                 ("a program without symbols", "has no symbols that could show", lambda program: self.tool("strip", program))):
             self.refused(name_, reason, changed, change)
+        self.refused("another program beside the build's records", "is not the program in build.txt", self.recorded, self.place / "work/changed")
         self.refused("another version", "--version: status 0", self.loaded, tree / PROGRAM, "9.9.9")
 
     def texts(self, tree):
@@ -476,8 +477,9 @@ class Check(verify.Verification):
                 ("a work found by reading missing from list and archive", r"text: \S+Utf8.hs:\d+ needs origins/hoehrmann", rewritten, without_tables),
                 ("a false README", "licenses/README.md differs from its source", changed, false_readme),
                 ("a holder without a year missing from list and archive", r"rts: the archive lacks a statement of StgPrimFloat.c:3", rewritten, without_holder),
-                ("an object whose source nobody searched", r"rts: fs.thr_o is linked, and no source of that name was searched", rewritten,
-                 lambda reviewed: reviewed["accounted"]["passed over"].append(["^rts/fs", "nothing"])),
+                *((f"an object with nothing but {rest} searched", f"rts: {made}.thr_o is linked, and no source file of that name was searched", rewritten,
+                   lambda reviewed, source=source: reviewed["accounted"]["passed over"].append([f"^rts/{source}$", "nothing"]))
+                  for rest, made, source in (("its header", "fs", r"fs\.c"), ("the header of its generator", "AutoApply", r"genapply/Main\.hs"))),
                 ("a credit missing from list and archive", r"ghc-internal: the archive lacks the credit of \S*OldList.hs", rewritten, without_credit),
                 ("the generator's library missing from list and archive", "missing: licenses/packages/happy-lib-2.1.7/LICENSE", rewritten,
                  lambda reviewed: reviewed["generators"].pop("happy-lib")),

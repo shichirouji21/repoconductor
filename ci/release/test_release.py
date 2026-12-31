@@ -865,6 +865,14 @@ class OneRun(unittest.TestCase):
                     check.Check.loader(subject, place / "tree/bin/repoconductor")
 
 
+    def test_a_function_from_nowhere_is_refused_on_macos(self):
+        for origin, reason in ((" (from libSystem)", "does not ask for the library"), (" (dynamically looked up)", "from nowhere"), ("", "from nowhere")):
+            symbols = f"1 (__TEXT,__text) external _hs_main\n  (undefined) external _f{origin}\n"  # the first one goes on to the next check
+            subject = mock.Mock(target="macos-arm64", tool=lambda *command, said=symbols: said if command[0] == "nm" else "")
+            with self.subTest(origin):
+                self.assertRaisesRegex(common.Refused, reason, check.Check.macho, subject, pathlib.Path("program"), pathlib.Path("libgmp.10.dylib"))
+
+
 class Statements(unittest.TestCase):
     def test_what_counts_as_a_statement(self):
         for text, found in (

@@ -122,14 +122,14 @@ def statements(text):
 
 
 def files_of(archive):
-    """The files of a source archive by name; a link counts as the file it names. Of GHC only what can reach a program, and
-    utils/fs where GHC's configure puts it for the runtime system."""
+    """The files of a source archive by name; a link counts as the file it names. Of GHC only what can reach a program: utils/fs
+    where GHC's configure puts it for the runtime system, and beside it genapply, which writes a part of that system."""
     files, links = {}, []
     with tarfile.open(fileobj=io.BytesIO(archive)) if isinstance(archive, bytes) else tarfile.open(archive) as tar:
         for member in tar:
-            if not member.name.startswith(GHC) or re.match(rf"{GHC}/(LICENSE$|rts/|libraries/|libffi-tarballs/|utils/fs/fs\.)", member.name):
+            if not member.name.startswith(GHC) or re.match(rf"{GHC}/(LICENSE$|rts/|libraries/|libffi-tarballs/|utils/fs/fs\.|utils/genapply/Main\.hs$)", member.name):
                 if member.isfile():
-                    files[member.name.replace("/utils/fs/", "/rts/")] = tar.extractfile(member).read()
+                    files[re.sub(f"^{GHC}/utils/(fs/)?", f"{GHC}/rts/", member.name)] = tar.extractfile(member).read()
                 elif member.issym() or member.islnk():
                     links.append((member.name, member.linkname if member.islnk() else
                                   posixpath.normpath(posixpath.join(posixpath.dirname(member.name), member.linkname))))
@@ -305,7 +305,8 @@ class Notices:
                     self.problems.append(f"{name}: cannot read {path}")
                     continue
                 counts["searched"] += 1
-                stems.add(posixpath.basename(path).partition(".")[0])
+                if re.search(r"\.(c|cmm|S|s|hs|hsc|x|y)$", path):  # what a compiler or generator takes, so no header
+                    stems |= {posixpath.basename(path).partition(".")[0], *(made for made, source, _ in accounted["generated"] if source == f"{name}/{path}")}
                 if home + path in self.actual:
                     self.expected[home + path] = data
                 key = ("statements", name, path)
@@ -331,7 +332,7 @@ class Notices:
                         self.problems.append(f"{name}: the archive lacks the credit of {path}:{line}: {said!r}")
                     if kind != "origin" and not (inside or prose or own(words(said), licence)):
                         self.problems.append(f"{name}: the archive lacks a statement of {path}:{line}: {said.splitlines()[0]!r}")
-            self.problems += [f"{name}: {member} is linked, and no source of that name was searched"
+            self.problems += [f"{name}: {member} is linked, and no source file of that name was searched"
                               for member in sorted(self.members.get(name, ())) if member.partition(".")[0] not in stems]
             # Nothing in the credits is invented: each line is a statement above or part of a passage from the file it names.
             head = CREDITS.format(name=name, version=home[len(f"packages/{name}-"):-1])
