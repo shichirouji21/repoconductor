@@ -58,14 +58,23 @@ All three platforms and the job `collect` have to succeed in the first attempt. 
 
 ### Take the files
 
-Download the result and note the digest of `SHA256SUMS`.
+Download the result. The second command compares it with your commit and prints the digest of `SHA256SUMS`.
 
 ```bash
 gh run download "$RUN" --repo "$REPOSITORY" --name release --dir candidate
-shasum -a 256 candidate/release/SHA256SUMS
+python3 - "$COMMIT" <<'EOF'
+import hashlib, json, sys
+record = json.load(open("candidate/record.json"))
+digest = hashlib.sha256(open("candidate/release/SHA256SUMS", "rb").read()).hexdigest()
+if record["commit"] != sys.argv[1] or record["SHA256SUMS"] != digest:
+    sys.exit("STOP: these files were built from " + record["commit"] + ", or are not those of the record")
+print("built from this commit, SHA256SUMS is", digest)
+EOF
 ```
 
-`candidate/release` has the four files. `candidate/record.json` names the commit, the run, the digests and the checks behind each archive. The digest has to be the one in this record. The artifacts `macos-arm64`, `linux-arm64` and `linux-x64` of the same run have the raw observations. Download them as well and keep everything outside GitHub, because artifacts expire.
+**If it says `STOP`, don't go on with these files.** The publisher's commands check the digest that you give them, but they can't see which commit the files were built from.
+
+`candidate/release` has the four files. `candidate/record.json` names the commit, the run, the digests and the checks behind each archive. The artifacts `macos-arm64`, `linux-arm64` and `linux-x64` of the same run have the raw observations. Download them as well and keep everything outside GitHub, because artifacts expire.
 
 ### Compare Ubuntu's revisions
 
@@ -139,9 +148,18 @@ python3 -B ci/release/publish.py publish "$REPOSITORY" "$VERSION" "$COMMIT" "$DI
 
 ### When a command stops
 
-If the message doesn't say that a change *may have happened*, nothing was changed. Correct the cause and start the command again.
+Only a message that begins with `publish: refused:` means that nothing was changed. Correct the cause and start the command again.
 
-If it does say so, the answer from GitHub was lost or was not the expected one. The last line shows what GitHub has now. Look at the release page as well, wait five minutes and look again. Then compare.
+**After every other end the change may have happened.** That includes `publish: stopped:`, an interrupt, a traceback, a closed terminal and a computer that went down. Directly before it changes something, each command prints a line that ends with "it may have happened". Only the result with the IDs after that line shows that the change was made and checked.
+
+Don't start the command again yet. The last line of a stopped command shows what GitHub had at that moment. If it says `nothing certain`, or if you have no such line, look yourself. These two commands only read.
+
+```bash
+gh api "repos/$REPOSITORY/git/matching-refs/tags/v$VERSION" --jq '.[] | .ref + " " + .object.type + " " + .object.sha'
+gh api --paginate "repos/$REPOSITORY/releases?per_page=100" --jq '.[] | "\(.id) draft=\(.draft) \(.tag_name) \(.name) \([.assets[].name])"'
+```
+
+The first shows the tag with its type and `sha`, or nothing if there is no tag. The second shows each release with its `id`, whether it is a draft, and its files. A failed command shows nothing about GitHub, so repeat it until it succeeds. Look at the release page as well, wait five minutes and look again. Then compare.
 
 | Command | The change was made if GitHub shows | Then |
 | --- | --- | --- |
@@ -190,7 +208,7 @@ gh run download "$RUN" --repo "$REPOSITORY" --pattern 'public-*' --dir public
 grep -H "mise without a version" public/*/record.json
 ```
 
-It can be `pending until` a time in UTC, because mise hides releases that are less than 24 hours old. Start the check again after that time. Only then has the command as written been tested. Once a newer version is out, this one result is `superseded`. The others still count.
+It can be `pending until` a time in UTC, because mise hides releases that are less than 24 hours old. The check says so only if the command itself gave that reason or installed an older version. Any other failure of the command fails the check, also in the first 24 hours. Start the check again after the time shown. Only then has the command as written been tested. Once a newer version is out, this one result is `superseded`. The others still count.
 
 ## What the archive check shows
 
@@ -198,7 +216,7 @@ It can be `pending until` a time in UTC, because mise hides releases that are le
 
 On Linux it also starts the program with glibc 2.34, the oldest version that the archives are for. That C library comes from an old Ubuntu package that serves only this test. The kernel and the rest of the system are those of Ubuntu 24.04, so this is no test of an older distribution.
 
-`ci/release/check_notices.py` works out from Cabal's plan and the linker's record which works are in the program. It takes their texts from the pinned sources and compares them with the archive. It also searches those sources for statements about other authors and origins. `ci/release/components.json` has the reviewed answers. The search reads line by line and knows only certain words. It cannot find code that somebody copied without saying so, and it is not legal advice.
+`ci/release/check_notices.py` works out from Cabal's plan and the linker's record which works are in the program. It takes their texts from the pinned sources and compares them with the archive. It also searches those sources for statements about other authors and origins. If the linker took an object from a library and no source file of that name was searched, the check fails. `ci/release/components.json` has the reviewed answers. The search reads line by line and knows only certain words. It cannot find code that somebody copied without saying so, and it is not legal advice.
 
 ## Build an archive on your machine
 

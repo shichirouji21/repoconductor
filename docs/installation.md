@@ -29,6 +29,8 @@ git --version
 
 If Git is missing or cannot start, the dashboard says so and names this check. Install Git with your system’s package manager. With Nix it is `pkgs.git`. On macOS, `xcode-select --install` gives you Apple’s Git. Then start RepoConductor from a shell that finds it.
 
+On macOS, a directory named `git` inside an earlier directory of your `PATH` is taken for Git. A shell skips it. So `git --version` works, and RepoConductor still reports `not found or not executable on PATH`. Rename that directory, or put the real Git before it.
+
 The whole test suite ran with Git 2.56.1 on macOS and Linux. Status and Fetch were also tried with Apple’s Git 2.50.1 and 2.39.5. Other versions have not been tested, and we don’t know the oldest one that works.
 
 ## Lowest system versions
@@ -60,7 +62,7 @@ For the latest release eligible under your mise settings, use this command inste
 mise use -g github:shichirouji21/RepoConductor
 ```
 
-The client used for release checks normally waits until a release is more than 24 hours old. During that interval the unpinned command may select an older version or report no match. Check the selected version before opening a repository. If you need 2.0.0 immediately, use the exact command above. A new release can take some hours to appear in mise. The [manual installation](#manual-installation) does not depend on that.
+The client used for release checks normally waits until a release is more than 24 hours old. During that interval the unpinned command may select an older version or report no match. The older version can be v1.4.0, whose program runs on Linux x86-64 only. mise installs it on other systems as well. Check the selected version before opening a repository. Use the exact command above, or wait until the interval is over. A new release can take some hours to appear in mise. The [manual installation](#manual-installation) does not depend on that.
 
 ## Manual installation
 
