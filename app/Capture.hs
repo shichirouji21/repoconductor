@@ -26,7 +26,7 @@ import DiagnosticEvidence (SamplePriority(DiagnosticSample), conventionalCue, di
 import Foreign.C.Error (Errno(..), eNOEXEC)
 import Foreign.C.Types (CInt(..))
 import GHC.Clock (getMonotonicTime)
-import GHC.IO.Exception (IOException(ioe_errno))
+import GHC.IO.Exception (IOException(ioe_description, ioe_errno))
 import GHC.IO.Handle.FD (fdToHandle')
 import System.Exit (ExitCode(..))
 import Publish.Diagnostic (Redactor, redact, redactor)
@@ -285,7 +285,8 @@ captureWith stages projection input mode spec = mask $ \restore -> do
           NoProgram "not found or not executable on PATH"
       | step `elem` starting && (Errno <$> ioe_errno problem) == Just eNOEXEC = NoProgram "not a program that this system can run"
       -- Too large an environment or too little memory, for example. That says nothing about the program.
-      | step `elem` starting = NoProgram ("the system reports: " ++ explain problem)
+      -- The system's own words for its error number have no path in them.
+      | step `elem` starting = NoProgram ("the system reports: " ++ ioe_description problem)
       | otherwise = LaunchFailed (explain problem)
       where step = reverse (takeWhile (/= ' ') (reverse (ioeGetLocation problem)))
             starting = ["execve", "execvpe", "execvp"]

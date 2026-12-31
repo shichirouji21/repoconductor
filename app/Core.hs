@@ -14,7 +14,7 @@ import Control.Monad.State (StateT, get, liftIO, modify, put)
 import Data.ByteString (ByteString)
 import Data.Char (toLower)
 import Data.IORef (modifyIORef', newIORef, readIORef, writeIORef)
-import Data.Maybe (catMaybes)
+import Data.Maybe (catMaybes, maybeToList)
 import Data.List (find, isPrefixOf, mapAccumL, nubBy, partition, sortOn)
 import qualified Data.List as List
 import qualified Data.Map.Strict as Map
@@ -236,7 +236,7 @@ runBuiltIn rules charset selected action paths =
           how <- either (throwError . noGitReason) return acquired
           overlap <- Jobs.discover selected how action path
           return (how,overlap)
-        refused reason = troubleReport charset (actionName action) ("Not started. " <> reason)
+        refused = refusedReport charset (actionName action)
         outcome = either (Left . pathBytes) id
         preflight path result = case outcome result of
           Left why -> finish path (Right (refused why))
@@ -268,6 +268,10 @@ reportingLoss charset label work = ((\report -> (report, Nothing)) <$> work) `ca
     withCause why report = report { summary = line : summary report, detail = detail report ++ [line]
                                   , explanations = operationCause line : explanations report }
       where line = "RepoConductor " ++ why
+
+-- | An action that was refused before it ran.
+refusedReport :: Charset -> String -> Trouble -> Report
+refusedReport charset label reason = troubleReport charset label ("Not started. " <> reason)
 
 stoppedReport :: Charset -> String -> Bool -> Report
 stoppedReport charset label started = troubleReport charset label $
@@ -844,10 +848,13 @@ draw charset fresh view previous = do
                    (outcomeFacts report ++ captureWarnings report)
         | otherwise = expanded entryTitle item
       -- What is wrong with Git itself is wrong for every repository. If that is more than one, the main screen says
-      -- it once, above the other reports. The rows keep their marks and the details their reports.
+      -- it once, above the other reports. The rows keep their marks and the details their reports. Only a report that is
+      -- nothing but this reason goes into that line. What ran, or may have run, is shown, whatever words it repeats.
       gitReason = maybe [] (showText charset . fst) (noGit state)
       gitDetails = gitReason ++ maybe [] (showText charset . snd) (noGit state)
-      ofGit (_, entry) = or [line `List.isInfixOf` causeText cause | line <- take 1 gitReason, cause <- explanations (latestReport entry)]
+      ofGit (_, entry) = or [report == made charset (operation report) why
+                            | (why, _) <- maybeToList (noGit state), made <- [troubleReport, refusedReport]]
+        where report = latestReport entry
       (common, others) = partition ofGit attention
       (gitLines, separate)
         | Set.size (Set.fromList (map fst common)) > 1 = (gitReason, others)
@@ -867,7 +874,8 @@ draw charset fresh view previous = do
                   "Commit & Push:" : _ -> ([], True)
                   first : _ -> ([clipLine width first], False)
                   [] -> ([], False)
-                currentUnits = map (clipLine width) (take 2 gitLines) ++ currentRows ++ noticeHead
+                -- Of a longer reason the first line and the check, which is the last one.
+                currentUnits = map (clipLine width) (take 1 gitLines ++ take 1 (reverse (drop 1 gitLines))) ++ currentRows ++ noticeHead
                 olderUnits = map (fst . compact) older
                 facts field (path, entry) = map (associated path entry) (field (latestReport entry))
                 extra (path, entry) =

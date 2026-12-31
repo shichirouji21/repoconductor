@@ -836,6 +836,16 @@ class Distribution(unittest.TestCase):
                                      r"if\s+builtins\.elem\s+prev\.stdenv\.hostPlatform\.system\s+systems\s+then\s*\{\s*"
                                      r"repoconductor\s*=\s*\(mkPackages\s+final\)\.repoconductor\s*;\s*\}\s*else\s*\{\s*\}")
 
+    def test_every_program_is_built_with_our_own_digits(self):
+        """The linker takes the library's functions without a word if ours are missing, and they write the same."""
+        text = (verify.ROOT / "repoconductor.cabal").read_text()
+        parts = dict(re.findall(r"^((?:common|library|executable|test-suite|benchmark)\b.*?) *\n((?:[ \t].*\n|\n|--.*\n)*)", text, re.M))
+        self.assertIn("app/digits.c", re.search(r"^ +c-sources:(.*)", parts["common dashboard"], re.M)[1].split())
+        programs = [name for name in parts if not name.startswith("common")]
+        self.assertEqual(programs, ["executable repoconductor", "test-suite suite"])
+        for name in programs:
+            self.assertIn("dashboard", re.search(r"^ +import:(.*)", parts[name], re.M)[1].replace(",", " ").split(), name)
+
     def test_no_completion_scripts_or_installation(self):
         self.assertFalse((verify.ROOT / "completions").exists())
         self.assertNotRegex(self.flake, r"(?i)completion|site-functions")

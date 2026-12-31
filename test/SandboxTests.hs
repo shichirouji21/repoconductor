@@ -943,6 +943,29 @@ commitTests = testGroup "the commit" $
         other                            -> assertFailure (show other)
       fixtureGit sandbox path ["status", "--porcelain"] >>= (@?= "")
       remoteReferences sandbox (repoRemote repo) >>= (@?= before)
+  , testCase "a git that is gone before the commit or before the push is not reported as if it had run" $
+      -- The last question before each of the two, and which one of its kind it is.
+      forM_ [("config --null", 2, "commit"), ("remote get-url --push", 3, "push")] $ \(question, number, step) -> withSandbox $ \sandbox -> do
+        repo <- newRepo sandbox "repo"
+        let path = repoPath repo
+        write path "a" "changed\n"
+        plan <- planFor sandbox TrackedOnly path
+        before <- snapshot sandbox path
+        remote <- remoteReferences sandbox (repoRemote repo)
+        installGitWrapper sandbox
+          [ "case \"$*\" in '" ++ question ++ "'*) echo >> \"$root/asked\""
+          , "[ \"$(/usr/bin/wc -l < \"$root/asked\")\" -ne " ++ show (number :: Int) ++ " ] || /bin/rm \"$root/bin/git\";; esac" ]
+        outcome <- publishNow sandbox TrackedOnly path plan
+        let gone = "Git did not start: not found or not executable on PATH"
+        case outcome of
+          NotStarted why | step == ("commit" :: String) -> do
+            why @?= gone
+            snapshot sandbox path >>= assertUnchanged "the repository" before
+          NotPushed (Just new) (HeldBack [CannotCheck why]) _ | step == "push" -> do
+            why @?= gone
+            fixtureGit sandbox path ["rev-parse", "HEAD"] >>= (@?= new)
+          _ -> assertFailure (step ++ ": " ++ show outcome)
+        remoteReferences sandbox (repoRemote repo) >>= (@?= remote)
   , testCase "a rejected commit while HEAD moved is not undone, and the files left staged are named" $ withSandbox $ \sandbox -> do
       repo <- mixed sandbox "repo"
       let path = repoPath repo

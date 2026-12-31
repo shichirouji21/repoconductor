@@ -13,6 +13,8 @@ import System.FilePath ((</>))
 import System.Posix.Files (createSymbolicLink, setFileMode)
 import System.Process (CreateProcess(..), readCreateProcessWithExitCode)
 import Publish.Git (contacting, environmentOf, forAction, git, openGitIn, succeeded)
+import Publish.Model (ChangeKind(..))
+import Fixtures (committed)
 import Sandbox
 import Terminal
 import TerminalTests
@@ -108,6 +110,62 @@ gitStartTests = testGroup "the user's Git"
           frame <- screen terminal
           assertBool (C.unpack frame) ("Check git --version." `B.isInfixOf` frame)
           explained sandbox terminal "fatal: broken installation at https://"
+  , testCase "a longer message of git keeps its first line and the check among a dozen repositories" $
+      withSandbox $ \sandbox -> do
+        many sandbox
+        broken <- place sandbox "broken"
+        writeProgram (broken </> "git")
+          [ "#!/bin/sh", "echo 'note: No developer tools were found, requesting install.' >&2"
+          , "echo 'If developer tools are located at a non-default location on disk, use the switch command to specify the one that you wish to use for command line developer tools, and cancel the installation dialog.' >&2"
+          , "echo 'See the manual page for more details.' >&2", "exit 1" ]
+        withPath sandbox [broken] $ \terminal -> do
+          menu terminal
+          rowsShown terminal >>= (@?= 12)
+          settled terminal ["note: No developer tools were found, requesting install.\n", "Check git --version.\n"]
+  , testCase "a refusal of our own at the first question says nothing about git" $
+      withSandbox $ \sandbox -> do
+        many sandbox
+        withPathBy "trap '' CHLD; /bin/stty rows 24 cols 80" sandbox [sandboxRoot sandbox </> "bin"] $ \terminal -> do
+          menu terminal
+          settled terminal ["Cannot keep ownership of child processes"]
+          readDetails terminal ["Cannot keep ownership of child processes"]
+          written <- transcript terminal
+          forM_ ["git --version", "git on your PATH", "Git did not start"] $ \text ->
+            assertBool ("advice about git: " ++ C.unpack text) (not (text `B.isInfixOf` written))
+  , testCase "a Manual failure stays on the main screen when git fails with the same words" $
+      forM_ sizes $ \size -> withSandbox $ \sandbox -> do
+        forM_ ["one", "two", "three", "four"] $ newRepo sandbox
+        broken <- place sandbox "broken"
+        writeProgram (broken </> "git") ["#!/bin/sh", "echo '" ++ missingTools ++ "' >&2", "exit 1"]
+        withPathBy size sandbox [broken] $ \terminal -> do
+          menu terminal
+          manualByMenu terminal "case $PWD in *four) exit 0;; *three) echo other trouble >&2; exit 4;; *) git pull;; esac"
+          forM_ ["at once", "after an update"] $ \moment -> do
+            forM_ ["one", "two", "three"] $ \name -> told moment terminal [name, "Manual"]
+            settled terminal [C.pack missingTools, "Check git --version.", "other trouble"]
+            send terminal "u" >> menu terminal
+  , testCase "what a publication did stays on the main screen when its push breaks git" $
+      forM_ sizes $ \size -> withSandbox $ \sandbox -> do
+        repositories <- mapM (newRepo sandbox) ["one", "two", "three"]
+        forM_ repositories $ \repo -> write (repoPath repo) "a" "changed\n"
+        breaking <- place sandbox "breaking"
+        writeProgram (breaking </> "git")
+          -- It fails for a repository from its push on, and for everything after the third push.
+          [ "#!/bin/sh", "pushed='" ++ breaking ++ "/pushed'", "case \" $* \" in *\" push \"*) : > \"$pushed-${PWD##*/}\";; esac"
+          , "if [ -e \"$pushed-${PWD##*/}\" ] || { [ -e \"$pushed-one\" ] && [ -e \"$pushed-two\" ] && [ -e \"$pushed-three\" ]; }"
+          , "then echo '" ++ missingTools ++ "' >&2; exit 1; fi"
+          , "exec '" ++ realGit sandbox ++ "' \"$@\"" ]
+        withPathBy size sandbox [breaking] $ \terminal -> do
+          menu terminal
+          _ <- ask terminal "message"
+          _ <- confirmed terminal
+          forM_ ["at once", "after an update"] $ \moment -> do
+            forM_ ["one", "two", "three"] $ \name -> told moment terminal [name <> " | Commit & Push | err"]
+            outcomes <- filter (\line -> all (`B.isInfixOf` line) ["ommitted", "push failed, remote state unknown"]) . C.lines <$> screen terminal
+            assertBool (moment ++ ": " ++ show outcomes) (length outcomes >= 3)
+            settled terminal ["xcrun: error: invalid", "Check git --version."]
+            send terminal "u" >> menu terminal
+        forM_ repositories $ \repo -> committed sandbox (repoPath repo) >>= (@?= [("a", Modified)])
   , testCase "a git that appears is used at the next update, and the line goes" $
       withSandbox $ \sandbox -> do
         _ <- newRepo sandbox "repo"
@@ -149,6 +207,12 @@ gitStartTests = testGroup "the user's Git"
           assertBool (C.unpack frame) (not ("Git did not start" `B.isInfixOf` frame))
   ]
   where
+    sizes = ["/bin/stty rows 24 cols 80", "/bin/stty rows 60 cols 120"]
+    missingTools = "xcrun: error: invalid active developer path (/Library/Developer/Tools), missing xcrun"
+    told moment terminal texts = do
+      frame <- screen terminal
+      assertBool (moment ++ ", " ++ show texts ++ " is not on the screen:\n" ++ C.unpack frame) $
+        any (\line -> all (`B.isInfixOf` line) texts) (C.lines frame)
     many sandbox = do
       first <- repoPath <$> newRepo sandbox "repo-01"
       forM_ [2 .. 12 :: Int] $ \number -> void $
@@ -179,13 +243,17 @@ withoutGit sandbox directories =
 
 -- | The product on a terminal of 24 lines and 80 columns, with this PATH.
 withPath :: Sandbox -> [FilePath] -> (Terminal -> IO a) -> IO a
-withPath sandbox directories action = do
+withPath = withPathBy "/bin/stty rows 24 cols 80"
+
+-- | The same after these words of the shell that starts it.
+withPathBy :: String -> Sandbox -> [FilePath] -> (Terminal -> IO a) -> IO a
+withPathBy preparing sandbox directories action = do
   program <- productExecutable
   let environment = withoutGit sandbox directories
   forM_ directories $ requireInside sandbox "PATH"
   requireSafeRepositories sandbox environment (scanRoot sandbox)
   onTerminal environment (sandboxRoot sandbox) "/bin/sh"
-    ["-c", "/bin/stty rows 24 cols 80 && exec \"$@\"", "sh", program, "--path", scanRoot sandbox] action
+    ["-c", preparing ++ " && exec \"$@\"", "sh", program, "--path", scanRoot sandbox] action
 
 rowsShown :: Terminal -> IO Int
 rowsShown terminal = length <$> (screen terminal >>= numberedRows)
