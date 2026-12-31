@@ -9,7 +9,8 @@
 DIGEST is the approved SHA-256 of SHA256SUMS. A step checks everything it depends on, makes its one change, reads it back
 and prints the identity that the next step needs. It never builds, runs, overwrites, deletes or repeats anything. What
 it cannot see clearly it refuses. Only what its own change made may appear a moment late: it looks for that again for
-about a minute. After an answer that did not come it says what GitHub shows and leaves the rest to a person. GitHub has no lock for this: keep every other writer out until the last step is done."""
+about a minute. Only "refused" means that nothing was changed. From the write on every other end says that the change may
+have happened, and leaves the rest to a person. GitHub has no lock for this: keep every other writer out until the end."""
 
 import argparse
 import hashlib
@@ -29,6 +30,10 @@ WRITES = {"tag": "creation of the tag", "draft": "creation of the draft", "attac
 
 class Missing(Refused):
     """GitHub says that there is no such thing."""
+
+
+class Unclear(Refused):
+    """A step ended without its result after it had begun to write."""
 
 
 class GitHub:
@@ -193,15 +198,24 @@ class Step:
 
 
 def perform(name, github, given):
-    """Everything up to the first yield only looks. After it, a problem means that something may have changed."""
+    """Everything up to the first yield only looks. After it, whatever ends the step before its result is printed means that
+    something may have changed. The first line stays on the screen even if this program or the machine is gone."""
     step = Step(github, given)
     work = getattr(step, f"do_{name}")(getattr(given, "files", None))
     next(work)
     step.wrote = name
     try:
-        return {"version": given.version, "commit": step.commit, "SHA256SUMS": step.digest, **next(work)}
-    except (Refused, OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as problem:
-        raise Refused(f"{problem}\nThe {WRITES[name]} may have happened, in part or as a whole. Nothing was repeated.\nGitHub shows: {step.seen()}") from problem
+        print(f"The {WRITES[name]} begins. Unless its result follows, it may have happened.", file=sys.stderr, flush=True)
+        result = {"version": given.version, "commit": step.commit, "SHA256SUMS": step.digest, **next(work)}
+        print(json.dumps(result, indent=2), flush=True)
+        return result
+    except BaseException as problem:
+        try:
+            shown = step.seen()
+        except BaseException as second:  # a second interrupt, for example
+            shown = f"nothing certain ({type(second).__name__}: {second})"
+        raise Unclear(f"{type(problem).__name__}: {problem}\nThe {WRITES[name]} may have happened, in part or as a whole. "
+                      f"Nothing was repeated.\nGitHub shows: {shown}") from problem
 
 
 def main():
@@ -219,9 +233,11 @@ def main():
             command.add_argument("files", type=pathlib.Path)
     given = parser.parse_args()
     try:
-        print(json.dumps(perform(given.command, GitHub(given.repository), given), indent=2))
-    except (Refused, OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as problem:
-        sys.exit(f"publish: refused: {problem}")
+        perform(given.command, GitHub(given.repository), given)
+    except Unclear as problem:
+        sys.exit(f"publish: stopped: {problem}")
+    except Exception as problem:  # before the write
+        sys.exit(f"publish: refused: {type(problem).__name__}: {problem}")
 
 
 if __name__ == "__main__":

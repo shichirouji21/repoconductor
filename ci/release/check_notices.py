@@ -122,13 +122,14 @@ def statements(text):
 
 
 def files_of(archive):
-    """The files of a source archive by name; a link counts as the file it names. Of GHC only what can reach a program."""
+    """The files of a source archive by name; a link counts as the file it names. Of GHC only what can reach a program, and
+    utils/fs where GHC's configure puts it for the runtime system."""
     files, links = {}, []
     with tarfile.open(fileobj=io.BytesIO(archive)) if isinstance(archive, bytes) else tarfile.open(archive) as tar:
         for member in tar:
-            if not member.name.startswith(GHC) or re.match(rf"{GHC}/(LICENSE$|rts/|libraries/|libffi-tarballs/)", member.name):
+            if not member.name.startswith(GHC) or re.match(rf"{GHC}/(LICENSE$|rts/|libraries/|libffi-tarballs/|utils/fs/fs\.)", member.name):
                 if member.isfile():
-                    files[member.name] = tar.extractfile(member).read()
+                    files[member.name.replace("/utils/fs/", "/rts/")] = tar.extractfile(member).read()
                 elif member.issym() or member.islnk():
                     links.append((member.name, member.linkname if member.islnk() else
                                   posixpath.normpath(posixpath.join(posixpath.dirname(member.name), member.linkname))))
@@ -167,10 +168,15 @@ def linked(record, target):
     return [re.fullmatch(r"(?:(.*\.a)(?:\[\d+\])?\((.*)\)|(.*))", name).groups(default="") for name in names]
 
 
+def archive(unit):
+    """The file with a unit's objects."""
+    return f"libHS{unit}{'_thr' if unit.startswith('rts-') else ''}.a"
+
+
 def owners(units, inputs, packages, reviewed):
     """Everything that the linker took into the program has an owner: this build, a unit of Cabal's plan, or a reviewed
     work that Cabal does not see. Returns the names of the last, with what was found and what is wrong."""
-    known = {f"libHS{name}{'_thr' if name.startswith('rts-') else ''}.a" for name in units}
+    known = {archive(name) for name in units}
     used, said, problems = set(), [], []
     for item, path in sorted({(f"{(library or alone).rpartition('/')[2]}{f'({member})' if member else ''}", library or alone) for library, member, alone in inputs}):
         name = path.rpartition("/")[2]
@@ -206,6 +212,9 @@ class Notices:
         self.beside, said, problems = owners(libraries, inputs, packages or {}, self.reviewed["runtime"])
         self.said += said
         self.problems += problems
+        # The objects of each library that the linker took.
+        self.members = {name: {member for library, member, _ in inputs if member and library.endswith("/" + file)}
+                        for name, file in [("libffi", "libCffi.a"), *((unit["pkg-name"], archive(name)) for name, unit in libraries.items())]}
         self.used = collections.defaultdict(set)  # the terms of an origin, and the packages that need them
         found = {unit["pkg-name"]: self.package(unit, "a library of the program") for unit in libraries.values()}
         found.update({name: self.package(unit, "generated a part of the TOML reader") for name, unit in tools.items()})
@@ -283,7 +292,7 @@ class Notices:
         for name, (home, licence, files) in sorted(packages.items()):
             shipped = {path: words(data.decode()) for path, data in self.actual.items() if path.startswith(home)}
             everything, credits = licence + "".join(shipped.values()), self.actual.get(home + "CREDITS.txt", b"").decode()
-            seen = set()
+            seen, stems = set(), set()
             for path, data in sorted(files.items()):
                 rule = next((rule for rule in accounted["passed over"] if re.search(rule[0], f"{name}/{path}")), None)
                 if rule:
@@ -296,6 +305,7 @@ class Notices:
                     self.problems.append(f"{name}: cannot read {path}")
                     continue
                 counts["searched"] += 1
+                stems.add(posixpath.basename(path).partition(".")[0])
                 if home + path in self.actual:
                     self.expected[home + path] = data
                 key = ("statements", name, path)
@@ -321,6 +331,8 @@ class Notices:
                         self.problems.append(f"{name}: the archive lacks the credit of {path}:{line}: {said!r}")
                     if kind != "origin" and not (inside or prose or own(words(said), licence)):
                         self.problems.append(f"{name}: the archive lacks a statement of {path}:{line}: {said.splitlines()[0]!r}")
+            self.problems += [f"{name}: {member} is linked, and no source of that name was searched"
+                              for member in sorted(self.members.get(name, ())) if member.partition(".")[0] not in stems]
             # Nothing in the credits is invented: each line is a statement above or part of a passage from the file it names.
             head = CREDITS.format(name=name, version=home[len(f"packages/{name}-"):-1])
             if credits and not credits.startswith(head):

@@ -108,7 +108,7 @@ class Check(verify.Verification):
 
     def __init__(self, given):
         given.evidence.mkdir()
-        self.build = dict(line.split(" ", 1) for line in (given.out / "record/build.txt").read_text().splitlines()[:8])
+        self.build = dict(line.split(" ", 1) for line in (given.out / "record/build.txt").read_text().splitlines()[:10])
         super().__init__(verify.arguments(["--total-limit=2100", *(["--keep"] if given.keep else [])]))
         self.archive, self.out, self.sources, self.evidence = given.archive, given.out, given.sources, given.evidence
         self.target, self.read_sources, self.part = native(), {}, given.part
@@ -137,6 +137,11 @@ class Check(verify.Verification):
                 step()
             except (Refused, verify.Unusable, OSError) as problem:
                 self.failed(str(problem))
+
+    def recorded(self, tree):
+        """The two files are those of the build whose records lie beside the archive."""
+        for word, name in (("program", PROGRAM), ("library", f"lib/{LIBRARY[self.target]}")):
+            need(sha256(tree / name) == self.build[word], f"{name} is not the {word} in build.txt")
 
     def files(self, tree):
         """What the two files are, and that they know nothing of the build machine."""
@@ -228,12 +233,12 @@ class Check(verify.Verification):
 
     def loader(self, program):
         """The loader takes the library of the archive, also for a start through a link."""
-        paths, said = self.loaded(program)
-        self.keep("loader.txt", said)
-        need([pathlib.Path(path).resolve() for path in paths] == [self.tree.resolve() / "lib" / LIBRARY[self.target]], f"the loader took {paths}")
         link = self.place / "work/link"
         link.symlink_to(program)
-        self.loaded(link)
+        for start, name in ((program, "loader.txt"), (link, "loader-link.txt")):
+            paths, said = self.loaded(start)
+            self.keep(name, said)
+            need([pathlib.Path(path).resolve() for path in paths] == [self.tree.resolve() / "lib" / LIBRARY[self.target]], f"{name}: the loader took {paths}")
 
     def replacement(self, tree):
         """Follows the shell commands in the archive's own README, with a change to GMP that can be seen."""
@@ -263,6 +268,7 @@ class Check(verify.Verification):
         same(tree / "lib" / name)
         self.keep("rebuilt.txt", f"{sha256(work / 'new' / name)} from the shipped source\n{sha256(tree / 'lib' / name)} in the archive\n")
         self.refused("a library from another source", "is not what the shipped source gives", same, self.place / "work/replaced/lib" / name)
+        self.refused("an archive beside another build's records", "is not the library in build.txt", self.recorded, self.place / "work/replaced")
 
     def without(self, tree):
         """On macOS the program does not start without its library. On Linux the system may have one of the same name."""
@@ -470,6 +476,8 @@ class Check(verify.Verification):
                 ("a work found by reading missing from list and archive", r"text: \S+Utf8.hs:\d+ needs origins/hoehrmann", rewritten, without_tables),
                 ("a false README", "licenses/README.md differs from its source", changed, false_readme),
                 ("a holder without a year missing from list and archive", r"rts: the archive lacks a statement of StgPrimFloat.c:3", rewritten, without_holder),
+                ("an object whose source nobody searched", r"rts: fs.thr_o is linked, and no source of that name was searched", rewritten,
+                 lambda reviewed: reviewed["accounted"]["passed over"].append(["^rts/fs", "nothing"])),
                 ("a credit missing from list and archive", r"ghc-internal: the archive lacks the credit of \S*OldList.hs", rewritten, without_credit),
                 ("the generator's library missing from list and archive", "missing: licenses/packages/happy-lib-2.1.7/LICENSE", rewritten,
                  lambda reviewed: reviewed["generators"].pop("happy-lib")),
@@ -515,7 +523,7 @@ class Check(verify.Verification):
         self.record["part"] = "{}/{}".format(*self.part)
         self.record["archive"] = {"name": self.archive.name, "sha256": sha256(self.archive)}
         self.keep("files.txt", "".join(f"{mode:o} {sha256(self.tree / name) if data is not None else 'directory'} {name}\n" for name, (mode, data) in sorted(found.items())))
-        self.each(lambda: self.files(self.tree), lambda: self.keep("binaries.txt", self.loads(self.tree) + "\n"),
+        self.each(lambda: self.recorded(self.tree), lambda: self.files(self.tree), lambda: self.keep("binaries.txt", self.loads(self.tree) + "\n"),
                   lambda: self.keep("notices.txt", "\n".join(self.notices(self.tree)) + "\n"))
         if self.problems:
             return  # and nothing of the archive has run

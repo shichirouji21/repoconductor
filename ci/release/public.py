@@ -55,16 +55,20 @@ def identity(api, given):
     return datetime.datetime.strptime(release["published_at"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=datetime.timezone.utc), latest["tag_name"][1:]
 
 
-def without_version(status, installed, version, said, tool, published, now):
-    """What the command without a version gave: this version, or nothing yet because of mise's age rule, shown by mise's
-    own words about this version. Everything else is a failure."""
-    if status == 0 and installed == version:
+def without_version(status, installed, version, own, asked, tool, published, now):
+    """What the command without a version gave: this version, or not yet because of mise's age rule. The command itself has
+    to show the last, by its own words about this version or by a success with an older one. Only after such a success it
+    counts what mise says when it is asked for this version. Everything else is a failure."""
+    if status == 0 and installed == [version]:
         return "installed"
+    older = status == 0 and len(installed) == 1 and re.fullmatch(r"\d+(\.\d+)*", installed[0]) and \
+        [*map(int, installed[0].split("."))] < [*map(int, version.split("."))]
+    said = asked() if older else own if status else ""
     eligible = published + datetime.timedelta(hours=24)
     reason = (rf"no versions found for {re.escape(tool)} matching minimum_release_age \(24h\): it hid \d+ releases?, the newest being "
               rf"{re.escape(version)} \(released {published:%Y-%m-%d}, eligible {eligible:%Y-%m-%d %H:%M} UTC\)")
     need(re.search(reason, " ".join(said.split())) and now < eligible,
-         f"without a version mise gave {installed or 'nothing'} (status {status}), and not because of its age rule: {said[-600:]}")
+         f"without a version mise gave {installed or 'nothing'} (status {status}), and not because of its age rule: {(said or own)[-600:]}")
     return f"pending until {eligible:%Y-%m-%d %H:%M} UTC"
 
 
@@ -139,20 +143,22 @@ class Public(verify.Verification):
         place, env = home("mise-exact")
         status = self.shell("set -eu\n" + self.documented(f"mise use -g github:{DOCUMENTED}@"), place, "mise-exact", env)
         need(status == 0, f"the documented command with a version ended with status {status}: {self.read('mise-exact')[-800:]}")
-        program = pathlib.Path(self.ask("mise", "which", "repoconductor", env=env, cwd=place)).resolve()
-        self.installed("mise", program.parent.parent)
+
+        def compared(name):
+            self.installed(name, pathlib.Path(self.ask("mise", "which", "repoconductor", env=env, cwd=place)).resolve().parent.parent)
+        compared("mise")
         if latest != self.given.version:  # the command is about that one now, and nothing here can judge it
             self.record["mise without a version"] = f"superseded by {latest}"
             return
         place, env = home("mise-latest")
         status = self.shell(self.documented(f"mise use -g github:{DOCUMENTED}\n"), place, "mise-latest", env)
-        said, listing = self.read("mise-latest"), json.loads(self.ask("mise", "ls", "--json", env=env, cwd=place))
-        chosen = [entry["version"] for entry in listing.get(tool, []) if entry.get("installed")]
-        if chosen != [self.given.version]:  # ask for this version's own reason, also when an older one came
-            self.answer("mise", "install", "--dry-run", f"{tool}@prefix:{self.given.version}", env=env, cwd=place)
-            said += self.read("answer") + self.read("answer.err")
-        self.record["mise without a version"] = without_version(status, ", ".join(chosen), self.given.version, said, tool, published,
-                                                                datetime.datetime.now(datetime.timezone.utc))
+        chosen = [entry["version"] for entry in json.loads(self.ask("mise", "ls", "--json", env=env, cwd=place)).get(tool, []) if entry.get("installed")]
+        result = self.record["mise without a version"] = without_version(
+            status, chosen, self.given.version, self.read("mise-latest"),
+            lambda: "".join(self.answer("mise", "install", "--dry-run", f"{tool}@prefix:{self.given.version}", env=env, cwd=place)[1:]),
+            tool, published, datetime.datetime.now(datetime.timezone.utc))
+        if result == "installed":
+            compared("mise without a version")
 
     def check(self):
         head = run("git", "rev-parse", "HEAD", cwd=ROOT).strip()

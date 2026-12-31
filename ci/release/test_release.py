@@ -126,6 +126,7 @@ class Publisher(unittest.TestCase):
             (self.files / name).write_bytes(name.encode() * 3)
         (self.files / "SHA256SUMS").write_text("".join(f"{common.sha256(self.files / name)}  {name}\n" for name in publish.FILES[1:]))
         self.digest = common.sha256(self.files / "SHA256SUMS")
+        self.said = io.StringIO()
         self.checkout = {"rev-parse": COMMIT + "\n", "status": "", "show": "# Changelog\r\n\r\n## Unreleased\r\n\r\n## %s\r\n\r\n- New.\r\n\r\n## 1.4.0\r\n\r\n- Old.\r\n" % VERSION}
         patch = mock.patch.object(publish, "run", lambda *command, cwd: self.checkout[command[1]])
         guard = mock.patch.object(publish, "patient", self.only_reads)
@@ -149,7 +150,8 @@ class Publisher(unittest.TestCase):
         given = argparse.Namespace(version=VERSION, commit=COMMIT, digest=self.digest, tag_object=getattr(self, "tag", None),
                                    release=getattr(self, "release", None), files=self.files)
         vars(given).update(changes)
-        return publish.perform(name, self.github, given)
+        with contextlib.redirect_stderr(self.said), contextlib.redirect_stdout(io.StringIO()):
+            return publish.perform(name, self.github, given)
 
     def until(self, name):
         for step in ("tag", "draft", "attach", "publish"):
@@ -158,12 +160,13 @@ class Publisher(unittest.TestCase):
             answer = self.step(step)
             self.tag, self.release = answer.get("tag object", getattr(self, "tag", None)), answer.get("release", getattr(self, "release", None))
         self.github.writes.clear()
+        self.said = io.StringIO()
 
     def refuses(self, name, reason, writes=0, **changes):
         with self.assertRaisesRegex(common.Refused, reason) as caught:
             self.step(name, **changes)
         self.assertEqual(len(self.github.writes), writes)
-        self.assertTrue(writes or not self.github.pauses)  # nothing is waited for before a write
+        self.assertTrue(writes or not (self.github.pauses or self.said.getvalue()))  # before a write nothing is waited for or announced
         return str(caught.exception)
 
     def test_the_whole_sequence_and_what_each_step_writes(self):
@@ -259,6 +262,48 @@ class Publisher(unittest.TestCase):
         self.github.lose = None
         self.refuses("draft", "has a release", writes=1)
 
+    def test_no_way_out_after_a_write_lacks_the_warning(self):
+        faults = (subprocess.TimeoutExpired("gh", 900), OSError("gh cannot be started"), common.Refused("status 1"), KeyboardInterrupt(), AttributeError("a null"))
+        for name in publish.WRITES:
+            for fault in faults:
+                for looks in (True, False):
+                    with self.subTest(name=name, fault=fault, looks=looks):
+                        self.setUp()
+                        self.until(name)
+                        original, after = self.github.call, 2 if name == "tag" else 1
+
+                        def call(method, *given, **named):
+                            if len(self.github.writes) >= after and not looks:
+                                raise fault
+                            answer = original(method, *given, **named)
+                            if method != "GET" and len(self.github.writes) == after:
+                                raise fault
+                            return answer
+                        with mock.patch.object(self.github, "call", call):
+                            said = self.refuses(name, "may have happened, in part or as a whole", writes=after)
+                        self.assertRegex(said, r"GitHub shows: \{" if looks else r"GitHub shows: nothing certain")
+
+    def test_the_warning_is_there_before_the_write_and_until_the_answer_is_out(self):
+        for name in publish.WRITES:
+            with self.subTest(name):
+                self.setUp()
+                self.until(name)
+                self.github.then = {1: lambda _: self.assertRegex(self.said.getvalue(), f"^The {publish.WRITES[name]} begins\\. .* may have happened")}
+                self.step(name)
+                self.setUp()
+                self.until(name)
+                with mock.patch("builtins.print", side_effect=[None, BrokenPipeError()]):  # the answer has nowhere to go
+                    self.refuses(name, "may have happened", writes={"tag": 2, "attach": 4}.get(name, 1))
+
+    def test_the_program_says_refused_only_if_it_changed_nothing(self):
+        self.github.lose = 1
+        for self.github.push, start in ((False, "publish: refused: "), (True, "publish: stopped: ")):
+            with self.subTest(start), mock.patch.object(publish, "GitHub", lambda _: self.github), contextlib.redirect_stderr(self.said), \
+                    mock.patch.object(sys, "argv", ["publish.py", "tag", "someone/scratch", VERSION, COMMIT, self.digest]), self.assertRaises(SystemExit) as end:
+                publish.main()
+            said, changed = end.exception.code, bool(self.github.writes)
+            self.assertEqual((said.startswith(start), changed, "may have happened" in said), (True, self.github.push, self.github.push))
+
     def test_only_the_complete_draft_with_the_approved_files_is_published(self):
         self.until("publish")
         row, = self.github.rows
@@ -286,7 +331,8 @@ class Publisher(unittest.TestCase):
     def test_a_contradiction_after_a_write_is_refused_at_once(self):
         for name, writes, reason, change in (
                 ("draft", 1, "not only", lambda row: self.github.rows.append({**row, "id": 1})), ("draft", 1, "was changed", lambda row: row.update(body="other")),
-                ("draft", 1, "not the given object", lambda _: self.github.tag()), ("attach", 4, "was changed", lambda row: row.update(draft=False)),
+                *((name, writes, "not the given object", lambda _: self.github.tag()) for name, writes in (("draft", 1), ("attach", 4), ("publish", 1))),
+                ("attach", 4, "was changed", lambda row: row.update(draft=False)),
                 ("attach", 4, "has the files", lambda row: row["assets"].append({"id": 5, "name": "extra", "state": "uploaded"})),
                 ("publish", 1, "has the files", lambda row: row["assets"].pop()), ("publish", 1, "404", lambda _: self.github.rows.clear())):
             with self.subTest(name=name, reason=reason):
@@ -419,15 +465,73 @@ class PublicCheck(unittest.TestCase):
         reason = (f"mise ERROR no versions found for {tool} matching minimum_release_age (24h): it hid 1 release, the newest\n being "
                   f"{VERSION} (released 2026-12-30, eligible 2026-12-31 17:00 UTC)")
 
-        def judged(status, installed, said, now=soon):
-            return public.without_version(status, installed, VERSION, said, tool, self.published, now)
-        self.assertEqual(judged(0, VERSION, ""), "installed")
-        for status, installed in ((1, ""), (0, "1.4.0")):
-            self.assertEqual(judged(status, installed, reason), "pending until 2026-12-31 17:00 UTC")
-        for status, installed, said, now in ((1, "", "error sending request: timed out", soon), (0, "1.4.0", "", soon), (1, "", reason, late), (1, VERSION, "", soon),
-                                             (1, "", reason.replace(VERSION, "1.4.0"), soon), (1, "", reason.replace("scratch", "other"), soon), (0, "", "", soon)):
-            with self.subTest(said=said, installed=installed), self.assertRaisesRegex(common.Refused, "not because of its age rule"):
-                judged(status, installed, said, now)
+        def judged(status, installed, own, extra="", now=soon):
+            return public.without_version(status, installed, VERSION, own, lambda: extra, tool, self.published, now)
+        self.assertEqual(judged(0, [VERSION], ""), "installed")
+        for given in ((1, [], reason), (0, ["1.4.0"], "", reason)):  # by its own words, or by a success with an older version
+            self.assertEqual(judged(*given), "pending until 2026-12-31 17:00 UTC")
+        for given in (*((1, [], own, reason) for own in ("error sending request: timed out", "403 Forbidden", "checksum mismatch", "")), (137, ["1.4.0"], "", reason),
+                      (0, [], "", reason), (0, ["1.4.0"], reason, "timed out"), (0, ["9.0.0"], "", reason), (0, ["nightly"], "", reason), (0, ["1.3.0", "1.4.0"], "", reason),
+                      (1, [], reason, "", late), (1, [VERSION], ""), (1, [], reason.replace(VERSION, "1.4.0")), (1, [], reason.replace("scratch", "other"))):
+            with self.subTest(given), self.assertRaisesRegex(common.Refused, "not because of its age rule"):
+                judged(*given)
+
+    def whole(self, extra="nowhere", latest=VERSION, approved=True, sums=None, client=None, changed=False):
+        """The whole check: its real order, shell and documented commands. GitHub, the downloads, mise and the program are
+        stand-ins, so this shows nothing about the real mise, its words or GitHub. The rehearsal does."""
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        place, target, published = pathlib.Path(directory.name), common.native(), datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(hours=1)
+        eligible, stage, archive = published + datetime.timedelta(hours=24), place / "stage", place / common.asset(target)
+        for name, text in ((check.PROGRAM, f"env >> {place}/seen; case $0 in {extra}) : > ${{0%/bin/*}}/extra;; esac\ncase $1 in --version) echo repoconductor {VERSION};;"
+                            f" --help) echo '{' '.join(verify.OPTIONS_SHOWN)}';; *) echo \"Invalid option \\`$1'\" >&2; exit 1;; esac"), (f"lib/{common.LIBRARY[target]}", "")):
+            (stage / name).parent.mkdir(parents=True)
+            (stage / name).write_text(f"#!/bin/sh\n{text}\n")
+            (stage / name).chmod(0o755)
+        build.pack(stage, archive, 0)
+        (place / "mise").write_text(f"""#!/bin/sh
+env >> {place}/seen
+put() {{ at="$HOME/.local/share/mise"; mkdir -p "$at/$1" "$at/shims"; tar -xf {archive} -C "$at/$1"; case $HOME in {extra}) : > "$at/$1/extra";; esac
+  ln -s "$at/$1/bin/repoconductor" "$at/shims/"; echo "$at/$1/bin/repoconductor" > "$HOME/which"; echo '{{"github:someone/scratch": [{{"version": "'$1'", "installed": true}}]}}' > "$HOME/ls"; }}
+case "$*" in "use -g github:someone/scratch@{VERSION}") put {VERSION};; "which repoconductor") cat "$HOME/which";; "ls --json") cat "$HOME/ls" 2>/dev/null || echo '{{}}';;
+"use -g github:someone/scratch") [ '{latest}' ] || {{ echo 403 Forbidden; exit 1; }}; put '{latest}';;
+"install --dry-run github:someone/scratch@prefix:{VERSION}") echo "no versions found for github:someone/scratch matching minimum_release_age (24h): it hid 1 release, the newest being {VERSION} \\
+(released {published:%Y-%m-%d}, eligible {eligible:%Y-%m-%d %H:%M} UTC)"; exit 1;; *) echo "unexpected: $*"; exit 99;; esac
+""")
+        (place / "SHA256SUMS").write_text(sums or f"{common.sha256(archive)}  {archive.name}\n")
+        files = {f"https://github.com/someone/scratch/releases/download/{TAG}/{name}": place / name for name in ("SHA256SUMS", archive.name)}
+        files[f"https://github.com/jdx/mise/releases/download/v0/mise-v0-{target}"] = place / "mise"
+        head = common.run("git", "rev-parse", "HEAD", cwd=common.ROOT).strip()
+        given = {**vars(self.given), "check_commit": head, "evidence": place / "evidence", "digest": common.sha256(place / "SHA256SUMS") if approved else "e" * 64}
+        moments = iter([published, published + datetime.timedelta(seconds=int(changed))])
+
+        def api(_, path):
+            answer = self.answers()(path)
+            return {**answer, "published_at": f"{next(moments):%Y-%m-%dT%H:%M:%SZ}"} if path.endswith("releases/7") else answer
+        verify.take_signals()
+        with mock.patch.dict(os.environ, {"GH_TOKEN": "planted", "GITHUB_SHA": head}), mock.patch.object(public, "download", lambda url, path, _: shutil.copyfile(files[url], path)), \
+                mock.patch.object(public, "components", lambda: {"mise": {"version": "0", "sha256": {target: client or common.sha256(place / "mise")}}}), \
+                mock.patch.object(session, "dashboard", lambda program, _place, _git, env: common.run(program, "--version", cwd=place, env=env)), \
+                mock.patch.object(public.Public, "api", api), contextlib.redirect_stdout(io.StringIO()):
+            subject = public.Public(argparse.Namespace(**given))
+            try:
+                subject.check()
+            finally:
+                self.assertTrue(subject.close())
+        seen = (place / "seen").read_text()  # the environments of mise, of the program and so of the documented scripts
+        self.assertEqual((seen.count("\nHOME=") > 9, "planted" in seen), (True, False))
+        return subject.record
+
+    def test_the_whole_check_with_stand_ins(self):
+        for latest, result in ((VERSION, "^as approved, and works$"), ("1.4.0", "^pending until ")):
+            record = self.whole(latest=latest)
+            self.assertEqual((record["by hand"], record["mise"], record["program"]["version"]), ("as approved, and works",) * 2 + (f"repoconductor {VERSION}",))
+            self.assertRegex(record["mise without a version"], result)
+        for reason, change in (("SHA256SUMS is not the approved", {"approved": False}), ("not that of SHA256SUMS", {"sums": f"{'0' * 64}  x\n"}), ("mise is not the pinned", {"client": "0" * 64}),
+                               ("by hand: other files", {"extra": "*/opt/*"}), ("mise: other files", {"extra": "*/mise-exact"}), ("without a version: other files", {"extra": "*/mise-latest"}),
+                               ("changed during the check", {"changed": True}), ("status 1.*403 Forbidden", {"latest": ""})):
+            with self.subTest(reason), self.assertRaisesRegex(common.Refused, reason):
+                self.whole(**change)
 
     def test_the_documented_commands_are_there_once(self):
         text = (common.ROOT / "docs/installation.md").read_text()
@@ -491,7 +595,6 @@ class Transfers(unittest.TestCase):
                 self.assertEqual((len(answers) + 1 - len(waiting), pauses), (asked, [5, 20, 60][:asked - 1]))
                 self.assertEqual(re.findall(r"error: (\d+)", log.getvalue()), [str(answer) for answer in answers[:asked - 1]])
 
-
     def test_all_downloads_together_have_one_time_limit(self):
         def busy(*_, **__):
             return subprocess.CompletedProcess([], 22, "", "error: 503")
@@ -509,6 +612,7 @@ class Wiring(unittest.TestCase):
     def test_no_job_may_write_and_only_a_person_starts_one(self):
         self.assertEqual(re.findall(r"^ *permissions:.*\n(?: +.*\n)*", self.workflow, re.M), ["permissions:\n  contents: read\n"])
         self.assertNotRegex(self.workflow, r"\bwrite\b(?!s nothing)|secrets\.")
+        self.assertNotIn("continue-on-error", self.workflow + self.verification)
         self.assertEqual(re.findall(r"^on:\n((?: +.*\n)+)", self.workflow, re.M)[0].splitlines()[0].strip(), "workflow_dispatch:")
         self.assertEqual(len(re.findall(r"^  \w+:$", self.workflow.split("\non:\n")[1].split("\npermissions:")[0], re.M)), 1)
         self.assertIn("options: [candidate, public]", self.workflow)
@@ -699,7 +803,7 @@ LOAD linker stubs
 
 class OneRun(unittest.TestCase):
     """How the archive check goes through its steps, which are stand-ins here."""
-    FIRST = ["layout", "files", "loads", "notices"]
+    FIRST = ["layout", "recorded", "files", "loads", "notices"]
     THEN = ["program_itself", "loader", "replacement", "rebuilt", "short", "archives", "programs", "texts", "terminal"]  # and without or oldest
 
     def run_with(self, *broken):
@@ -717,7 +821,7 @@ class OneRun(unittest.TestCase):
             place, archive = pathlib.Path(directory), common.asset(common.native())
             (place / "record").mkdir()
             (place / archive).touch()
-            (place / "record/build.txt").write_text(f"commit x\nclean True\nversion {VERSION}\ntarget {common.native()}\nrun 7/1\nprivate /none\nsystem x\nindex x\n")
+            (place / "record/build.txt").write_text(f"commit x\nclean True\nversion {VERSION}\ntarget {common.native()}\nrun 7/1\nprogram x\nlibrary x\nprivate /none\nsystem x\nindex x\n")
             with mock.patch.multiple(check.Check, without=lambda *_: None, oldest=lambda *_: None, **{name: step(name) for name in self.FIRST[1:] + self.THEN}), \
                     mock.patch.multiple(check, members=lambda _: {}, layout=step("layout"), unpack=lambda *_: None, inventory=lambda _: {}), \
                     mock.patch.object(sys, "argv", ["check.py", str(place / archive), "--out", directory, "--sources", directory, "--evidence", str(place / "evidence")]), \
@@ -738,6 +842,27 @@ class OneRun(unittest.TestCase):
                 ran, status, record, kept = self.run_with(*broken)
                 self.assertEqual((ran, status, record["outcome"], kept), (expected, 1, "failed", True))
                 self.assertEqual(record["problems"], [f"{name} is wrong" for name in broken])
+
+
+    def test_a_counterexample_has_to_be_refused_for_its_own_reason(self):
+        def refusing():
+            raise common.Refused("the mode is wrong")
+        subject = mock.Mock(place="/p", record={})
+        check.Check.refused(subject, "mode", "mode is wrong", refusing)
+        self.assertEqual(subject.record, {"counterexamples": {"mode": "the mode is wrong"}})
+        for reason, action, problem in ((".", lambda: None, "was accepted"), ("another", refusing, "for another reason")):
+            self.assertRaisesRegex(common.Refused, problem, check.Check.refused, subject, "x", reason, action)
+        self.assertEqual(list(subject.record["counterexamples"]), ["mode"])
+
+    def test_the_start_through_a_link_is_judged_like_the_other_one(self):
+        for wrong in ("neither", "link", "repoconductor"):
+            with self.subTest(wrong), tempfile.TemporaryDirectory() as directory:
+                place = pathlib.Path(directory).resolve()
+                (place / "work").mkdir()
+                own = place / "tree/lib" / common.LIBRARY[common.native()]
+                subject = mock.Mock(place=place, tree=place / "tree", target=common.native(), loaded=lambda start: (["/usr/lib/libgmp.so.10" if start.name == wrong else own], ""))
+                with contextlib.nullcontext() if wrong == "neither" else self.assertRaisesRegex(common.Refused, "the loader took"):
+                    check.Check.loader(subject, place / "tree/bin/repoconductor")
 
 
 class Statements(unittest.TestCase):

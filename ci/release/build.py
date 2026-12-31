@@ -190,7 +190,8 @@ class Build:
         pack(stage, archive, int(run("git", "show", "-s", "--format=%ct", commit, cwd=ROOT)))
         (self.out / "record/build.txt").write_text(
             f"commit {commit}\nclean {clean}\nversion {version()}\ntarget {self.target}\n"
-            f"run {os.environ.get('GITHUB_RUN_ID', 'none')}/{os.environ.get('GITHUB_RUN_ATTEMPT', '0')}\nprivate {self.private}\n"
+            f"run {os.environ.get('GITHUB_RUN_ID', 'none')}/{os.environ.get('GITHUB_RUN_ATTEMPT', '0')}\n"
+            f"program {sha256(stage / 'bin/repoconductor')}\nlibrary {sha256(stage / 'lib' / self.linked.name)}\nprivate {self.private}\n"
             f"system {platform.platform()}\nindex {INDEX_STATE}\ncabal {self.run('cabal', '--numeric-version')}{self.run('ghc', '--info')}\n")
         print(archive, sha256(archive), flush=True)
 
