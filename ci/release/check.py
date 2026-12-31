@@ -181,8 +181,8 @@ class Check(verify.Verification):
             need(lowest == [MACOS], f"{path.name} demands macOS {lowest} and not {MACOS}")
             said.append(f"{path.name}: macOS {lowest[0]}, loads {asked}")
         need(self.tool("otool", "-D", library).splitlines()[1:] == [name], f"{library.name} has another install name")
-        dynamic = [line.split()[-3:] for line in symbols if "dynamically looked up" in line]
-        need(not dynamic, f"left to dynamic lookup: {dynamic[:5]}")
+        lost = [line.strip() for line in symbols if "(undefined)" in line and not re.search(r" \(from [\w.+-]+\)$", line)]
+        need(not lost, f"left to dynamic lookup or from nowhere: {lost[:5]}")
         imported = {match[1] for line in symbols for match in [re.search(r"\(undefined\).* (___gmp\w*) \(from libgmp\.10\)$", line)] if match}
         exported = {line.split()[-1] for line in self.tool("nm", "-gU", library).splitlines() if line}
         need(imported and imported <= exported, f"GMP functions that the library lacks: {sorted(imported - exported) or 'none is imported'}")

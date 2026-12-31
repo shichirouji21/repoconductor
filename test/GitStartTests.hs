@@ -8,6 +8,7 @@ import Data.ByteString (ByteString)
 import qualified Data.ByteString as B
 import qualified Data.ByteString.Char8 as C
 import System.Directory
+import System.Environment (getExecutablePath)
 import System.Exit (ExitCode(..))
 import System.FilePath ((</>))
 import System.Posix.Files (createSymbolicLink, setFileMode)
@@ -125,7 +126,8 @@ gitStartTests = testGroup "the user's Git"
   , testCase "a refusal of our own at the first question says nothing about git" $
       withSandbox $ \sandbox -> do
         many sandbox
-        withPathBy "trap '' CHLD; /bin/stty rows 24 cols 80" sandbox [sandboxRoot sandbox </> "bin"] $ \terminal -> do
+        self <- getExecutablePath  -- becomes the product with its children ignored, which not every shell can pass on
+        withPathBy ("/bin/stty rows 24 cols 80 && set -- '" ++ self ++ "' --ignoring-children \"$@\"") sandbox [sandboxRoot sandbox </> "bin"] $ \terminal -> do
           menu terminal
           settled terminal ["Cannot keep ownership of child processes"]
           readDetails terminal ["Cannot keep ownership of child processes"]

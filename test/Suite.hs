@@ -27,7 +27,9 @@ import System.Environment (getArgs, lookupEnv)
 import System.Exit (die)
 import System.Info (os)
 import System.Posix.IO (FdOption(CloseOnExec), queryFdOption)
+import System.Posix.Process (executeFile)
 import System.Posix.Resource
+import System.Posix.Signals (Handler(Ignore), installHandler, sigCHLD)
 import System.Posix.Types (Fd(..))
 import Sandbox (withSharedTools)
 import SandboxTests (commitHost, sandboxTests)
@@ -86,6 +88,7 @@ main = do
     ["--fresh-key-host", directory]     -> freshKeyHost getKeyAtQuestion directory
     ["--linux-key-host", directory]     -> freshKeyHost getAcknowledgedKey directory
     "--keep-program" : directory : rest -> keepProgram directory rest
+    "--ignoring-children" : program : rest -> installHandler sigCHLD Ignore Nothing >> executeFile program False rest Nothing
     ["--commit-host", directory]        -> commitHost directory
     ["--capture-host", mode]             -> captureHost mode
     ["--capture-isolation-worker", mode, descriptor, terminal] ->
